@@ -283,7 +283,7 @@ describe('after Send (P21.06)', () => {
     const app = await start();
     app.server.refuse = () => refused(503, 'provider_unavailable', true);
     await app.send('Cevabı kayıp');
-    await app.shown('.outgoing [data-send="provider"]');
+    await app.shown('.outgoing [data-send="waiting"]');
     app.server.refuse = () => refused(403, 'scope_required');
     await app.run();
     await app.notSent(UNKNOWN);
@@ -310,38 +310,6 @@ describe('after Send (P21.06)', () => {
     await app.run();
     expect(app.sends()).toHaveLength(1);
     await app.shown('.outgoing [data-send="sending"]');
-  }, TIMEOUT);
-
-  it('while the provider is away the outgoing message and the foot name it, before the server knows it too (P23.06)', async () => {
-    const app = await start();
-    app.server.refuse = () => refused(503, 'provider_unavailable', true);
-    await app.send('Kesintide');
-    await app.shown('.outgoing [data-send="provider"]');
-    expect(app.text('.outgoing .outgoing-state')).toBe('Your mail provider cannot be reached. The message is sent once when it answers again.');
-    await app.shown('[data-sync-foot][data-level="provider_outage"]');
-    expect(app.text('[data-sync-foot]')).toBe('A mail provider is having problems');
-    app.server.refuse = null;
-    await app.run();
-    await app.shown('.outgoing [data-send="sending"]');
-    await app.shown('[data-sync-foot][data-level="ok"]');
-  }, TIMEOUT);
-
-  it('a message that the server took waits for the provider while its mailbox is degraded (P23.06)', async () => {
-    const app = await start();
-    const feed = app.net.feeds?.get(ACC);
-    if (!feed) throw new Error('no feed');
-    await app.send('Sunucuda bekler');
-    await app.shown('.outgoing [data-send="sending"]');
-    feed.account = { ...feed.account, connection_state: 'degraded', revision: feed.account.revision + 1 };
-    feed.emit('account.updated', ACC, feed.account.revision, [{ key: 'connection_state', type: 'code', value: 'degraded' }]);
-    await app.run();
-    await app.shown('.outgoing [data-send="provider"]');
-    expect(app.has('.outgoing [data-action="undo-send"]')).toBe(false); // the server has it
-    // without a connection of this device that is what it waits for
-    app.net.online = false;
-    await app.write('Çevrimdışı');
-    await app.pressSend();
-    await app.shown('.outgoing [data-send="waiting"]');
   }, TIMEOUT);
 
   it('a message that the server keeps because the mailbox needs a new sign-in says so, until it has one (P22.34)', async () => {

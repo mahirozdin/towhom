@@ -36,7 +36,7 @@
 | P20 | IN_PROGRESS | Live MVP: trust | P20.28 |
 | P21 | DONE | Live MVP: wiring | — |
 | P22 | IN_PROGRESS | Live MVP: design, direction B | P22.27 |
-| P23 | IN_PROGRESS | Live MVP: live acceptance | P23.02, P23.07 |
+| P23 | IN_PROGRESS | Live MVP: live acceptance | P23.06, P23.07 |
 
 ## Sıradaki iş
 
@@ -786,7 +786,7 @@ P23 runs on the finished screens.
 Full specification per task: [p23-live-acceptance.md](docs/development/live-mvp/p23-live-acceptance.md).
 - [x] **P23.01 — Live test kit in the repository.** [Detail](docs/todo/archive.md).
 - [x] ⛓P23.01 **P23.05 — The local-server part of the acceptance.** [Detail](docs/todo/archive.md).
-- [x] ⛓P23.05 **P23.06 — Close F1 and F2 before the live run.** The app names an unreachable provider within a 1-minute outage and never says "Up to date" then; Archive is not offered, or works, without an Archive folder. Repeat steps 5 and 7. [Findings](docs/quality/live-acceptance.md#findings).
+- [ ] ⛓P23.05 **P23.06 — Close F1 and F2 before the live run.** The app names an unreachable provider within a 1-minute outage and never says "Up to date" then; Archive is not offered, or works, without an Archive folder. Repeat steps 5 and 7. [Findings](docs/quality/live-acceptance.md#findings).
 - [ ] ⛓P23.06 **P23.02 — The acceptance checklist and its run on web and desktop.** Steps 9–32 on the live account, each with a recorded result; needs the ignored `.env.live`. Also closes the open live acceptance of P23.01b. [Spec](docs/development/live-mvp/p23-live-acceptance.md#p2302--the-acceptance-checklist-and-its-run-on-web-and-desktop).
 - [ ] ⛓P23.02 **P23.03 — Fix findings, update docs and the record.** No open blocker or major finding; the docs match the product. [Spec](docs/development/live-mvp/p23-live-acceptance.md#p2303--fix-findings-update-docs-and-the-record).
 - [ ] ⛓P23.03 **P23.04 — The owner's trial address.** Private-network address with a passphrase sign-in and closed registration. [Spec](docs/development/live-mvp/p23-live-acceptance.md#p2304--the-owners-trial-address). Kritik yol.

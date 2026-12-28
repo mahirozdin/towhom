@@ -22,7 +22,7 @@
 //!   exists; a running submission is never cut; a sink that wants no bodies costs no fetch (P20.07);
 //! * the worker writes the connection state (P20.13, ADR-0033): `connected` after a sync that succeeded, `auth_required`
 //!   after one refused mailbox sign-in, which also ends every attempt and costs the waiting work nothing, `degraded`
-//!   after two provider failures in a row, the second one soon after the first (P23.06); the API process signs in neither for such an account;
+//!   after three provider failures in a row; the API process signs in neither for such an account;
 //! * a message that ToWhom moved keeps its row (P20.10, ADR-0031): the row takes the provider's new key and folder with
 //!   the operation's result, so the next sync neither deletes nor creates anything and an undo names the new place;
 //! * a Gmail message is one row whatever its labels (P20.11): archive, delete and their undo keep it, before and after
@@ -3187,7 +3187,6 @@ fn process_with<B: BodySink + Send + Sync + 'static>(
         claim_every: Duration::from_millis(20),
         poll: Duration::from_millis(20),
         retry_after,
-        first_retry_after: Duration::from_millis(10),
         heartbeat: Duration::from_millis(5),
         account: quick(),
         ..WorkerConfig::default()
@@ -4370,7 +4369,7 @@ async fn a_refusal_by_the_submission_server_alone_leaves_the_account_as_it_is() 
 }
 
 #[tokio::test]
-async fn two_provider_failures_in_a_row_say_degraded_and_a_success_says_connected() {
+async fn three_provider_failures_in_a_row_say_degraded_and_a_success_says_connected() {
     let server = TestServer::start().await.expect("test database");
     let db = server.fresh_db().await.expect("db");
     setup(&db).await;
@@ -4384,13 +4383,14 @@ async fn two_provider_failures_in_a_row_say_degraded_and_a_success_says_connecte
 
     env.list_down.store(true, Ordering::SeqCst);
     assert_eq!(drive_once(&a).await, failed(ProviderErrorKind::Transient));
-    assert_eq!(state(&db).await, "connected", "one failure says nothing");
     // Throttled while connecting (JMAP opens its session there).
     *env.connect_fails.lock().unwrap() = Some(ConnectError::Unavailable(throttled));
     assert_eq!(drive_once(&a).await, failed(ProviderErrorKind::RateLimited));
-    assert_eq!(state(&db).await, "degraded");
+    assert_eq!(state(&db).await, "connected", "two failures say nothing");
     *env.connect_fails.lock().unwrap() = None;
     assert_eq!(drive_once(&a).await, failed(ProviderErrorKind::Transient));
+    assert_eq!(state(&db).await, "degraded");
+    drive_once(&a).await;
     assert_eq!(
         announced(&db).await,
         ["degraded"],
@@ -4413,44 +4413,8 @@ async fn two_provider_failures_in_a_row_say_degraded_and_a_success_says_connecte
     assert_eq!(driven.await.unwrap(), Ended::Shutdown);
     env.list_down.store(true, Ordering::SeqCst);
     drive_once(&a).await;
+    drive_once(&a).await;
     assert_eq!(announced(&db).await, ["degraded", "connected"]);
-}
-
-#[tokio::test]
-async fn a_first_failure_is_checked_again_soon_and_the_next_ones_wait_their_time() {
-    let server = TestServer::start().await.expect("test database");
-    let db = server.fresh_db().await.expect("db");
-    setup(&db).await;
-    let pool = app_pool(&db).await;
-    let now = Arc::new(AtomicI64::new(T0));
-    let env = Env::new();
-    give_back(&pool, synced(&pool, &env, &now, 1).await).await;
-    env.list_down.store(true, Ordering::SeqCst);
-    // The pause after a failure is longer than this test waits for anything.
-    let retry_after = Duration::from_secs(3_600);
-    let a = process_with(
-        &pool,
-        "worker-a",
-        &env,
-        &now,
-        CountingBodies::default(),
-        retry_after,
-    );
-    let (stop, stopped) = watch::channel(false);
-    let run = tokio::spawn(async move { a.run(stopped).await });
-    eventually("the outage is said", || async {
-        state(&db).await == "degraded"
-    })
-    .await;
-    let lists = || {
-        let log = env.calls.log.lock().unwrap();
-        log.iter().filter(|c| **c == "list").count()
-    };
-    let asked = lists();
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert_eq!(lists(), asked, "no hammering after that");
-    stop.send(true).unwrap();
-    run.await.unwrap().unwrap();
 }
 
 #[tokio::test]

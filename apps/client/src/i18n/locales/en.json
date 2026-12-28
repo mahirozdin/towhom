@@ -284,7 +284,6 @@
   "mail.outgoing.countdown": "{seconds} s left to undo.",
   "mail.outgoing.sending": "Sending…",
   "mail.outgoing.waiting": "Waiting for the connection. It is sent once when the connection is back.",
-  "mail.outgoing.provider": "Your mail provider cannot be reached. The message is sent once when it answers again.",
   "mail.outgoing.signIn": "Waits until you sign in to this mailbox again.",
   "mail.outgoing.sent": "Sent. Your provider accepted the message.",
   "mail.outgoing.failed": "Not sent.",

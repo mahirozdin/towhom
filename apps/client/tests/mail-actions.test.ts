@@ -433,21 +433,11 @@ describe('batch actions (P11.06)', () => {
   it('only messages that would go somewhere else count as archived or deleted (P22.17)', () => {
     const moved = (kind: 'archive' | 'trash', folders: Parameters<typeof movedBy>[2], ...m: StoredMessage[]) => movedBy({ kind }, m, folders).map((x) => x.messageId);
     expect(moved('trash', plain, at('g-inbox'), at('g-trash'), at('g-junk'))).toEqual(['g-inbox', 'g-junk']);
-    const archive = [...plain, { accountId: 'acc-g', folderId: 'g-archive', name: 'Arşiv', role: 'archive' as const, unread: 0, total: 0 }];
-    expect(moved('archive', archive, at('g-inbox'), at('g-archive'), at('g-trash'))).toEqual(['g-inbox', 'g-trash']);
+    // no archive folder: out of the inbox and out of Trash, and nothing else
+    expect(moved('archive', plain, at('g-inbox'), at('g-label'), at('g-trash'))).toEqual(['g-inbox', 'g-trash']);
     expect(moved('archive', gmail, at('g-all', 'g-inbox'), at('g-all', 'g-label'), at('g-trash'))).toEqual(['g-all,g-inbox']);
     // each by the folders of its own mailbox; where they are not known yet, every message counts
     expect(moved('trash', plain, at('g-trash'), { ...at('g-trash'), accountId: 'acc-b', messageId: 'other' })).toEqual(['other']);
-  });
-
-  it('without a folder to archive to nothing is archived; the other mailboxes of the selection are (P23.06)', () => {
-    const moved = (folders: Parameters<typeof movedBy>[2], ...m: StoredMessage[]) => movedBy({ kind: 'archive' }, m, folders).map((x) => x.messageId);
-    // the server refuses it there; All Mail of a server without Gmail's labels is no archive either
-    expect(moved(plain, at('g-inbox'), at('g-label'), at('g-trash'))).toEqual([]);
-    expect(moved(gmail.filter((f) => f.role !== 'all'), at('g-inbox'))).toEqual([]);
-    const other = { ...at('b-in'), accountId: 'acc-b' };
-    const b = (['inbox', 'archive'] as const).map((role) => ({ accountId: 'acc-b', folderId: role === 'inbox' ? 'b-in' : 'b-ar', name: role, role, unread: 0, total: 0 }));
-    expect(moved([...plain, ...b], at('g-inbox'), other)).toEqual(['b-in']);
   });
 
   it('spam (P21.02): outside Spam it reports, all in Spam takes back, a mixed or cross-mailbox selection offers neither', () => {

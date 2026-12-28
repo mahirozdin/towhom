@@ -2,7 +2,7 @@
 // Outgoing messages (P21.06, UX-04; docs/product/ux.md "What becomes of a send"): what the user sent and no provider is
 // known to have accepted yet, one of the notices of the shell (P22.02), so it is there without the composer and in Settings.
 // It reads the local store, the only place that knows: held for Undo Send (with the countdown), on its way, waiting for
-// the connection, for a provider that is away (P23.06), or for a new sign-in to its mailbox (P22.34). Messages that were not sent, or that may have been, are one line that leads to the list "Not sent"
+// the connection, or for a new sign-in to its mailbox (P22.34). Messages that were not sent, or that may have been, are one line that leads to the list "Not sent"
 // (UnsentList.tsx, P22.03). A send scheduled for later belongs to the Scheduled view until its time. "Sent" says that the provider
 // accepted the message, never that anybody received it.
 import { useContext, useEffect, useId, useRef, useState } from 'react';
@@ -10,8 +10,7 @@ import { restFocus } from '../../design/controls/layer';
 import { secondsLeft } from '../../composer/undoSend';
 import { OpenDraftsContext } from '../../composer/openDrafts';
 import { useT } from '../../i18n/I18nProvider';
-import { holdRunning, isUnsent, type LocalDraft, scheduledLater, waitsForProvider } from '../../store/drafts';
-import type { MailboxAccount } from '../../store/importance';
+import { holdRunning, isUnsent, type LocalDraft, scheduledLater } from '../../store/drafts';
 import type { MailStoreCaller } from '../../store/mailbox';
 import { useLeaveAfter } from '../shell/useLeaveAfter';
 import { draftRecipients } from './DraftsView';
@@ -31,19 +30,12 @@ export interface OutgoingBarProps {
   onShown?(shown: boolean): void;
 }
 
-type Phase = 'held' | 'sending' | 'waiting' | 'provider' | 'signIn';
-type States = ReadonlyMap<string, MailboxAccount['connectionState']>;
+type Phase = 'held' | 'sending' | 'waiting' | 'signIn';
 
-/**
- * `signIn`: the provider refused the sign-in of the mailbox; the server keeps its messages until it is renewed (P22.34).
- * `provider`: the server says that the provider is away (P23.06); a try that got no answer waits for the connection.
- */
-function phaseOf(d: LocalDraft, now: number, states: States): Phase {
+/** `signIn`: the mailboxes whose provider refused the sign-in; the server keeps their messages until it is renewed (P22.34). */
+function phaseOf(d: LocalDraft, now: number, signIn: ReadonlySet<string>): Phase {
   if (d.status === 'pending_send' && holdRunning(d, new Date(now).toISOString())) return 'held';
-  const state = states.get(d.accountId);
-  if (state === 'auth_required') return 'signIn';
-  const unanswered = d.status === 'pending_send' && d.waiting === true && !d.waitCode;
-  if (waitsForProvider(d) || (state === 'degraded' && !unanswered)) return 'provider';
+  if (signIn.has(d.accountId)) return 'signIn';
   if (d.status !== 'pending_send') return 'sending';
   return d.waiting ? 'waiting' : 'sending';
 }
@@ -80,7 +72,7 @@ export function OutgoingBar({ store, refreshKey, kick, onOpen, onUnsent, onShown
   const openDrafts = useContext(OpenDraftsContext);
   const [turn, setTurn] = useState(0);
   const [sends, setSends] = useState<readonly LocalDraft[]>([]);
-  const [states, setStates] = useState<States>(new Map());
+  const [signIn, setSignIn] = useState<ReadonlySet<string>>(new Set());
   const [now, setNow] = useState(() => Date.now());
   const [sent, setSent] = useState<readonly LocalDraft[]>([]);
   const [tooLate, setTooLate] = useState(false);
@@ -101,7 +93,7 @@ export function OutgoingBar({ store, refreshKey, kick, onOpen, onUnsent, onShown
       setSends(all.filter(isUnsent));
       setNow(Date.now());
     }, () => undefined);
-    store.call('listAccounts').then((all) => live && setStates(new Map(all.map((a) => [a.accountId, a.connectionState]))), () => undefined);
+    store.call('listAccounts').then((all) => live && setSignIn(new Set(all.filter((a) => a.connectionState === 'auth_required').map((a) => a.accountId))), () => undefined);
     return () => {
       live = false;
     };
@@ -120,10 +112,10 @@ export function OutgoingBar({ store, refreshKey, kick, onOpen, onUnsent, onShown
   const held = useRef(new Set<string>());
   useEffect(() => {
     for (const d of sends) {
-      if (phaseOf(d, now, states) === 'held') held.current.add(d.draftId);
+      if (phaseOf(d, now, signIn) === 'held') held.current.add(d.draftId);
       else if (held.current.delete(d.draftId) && d.status === 'pending_send') kick?.(d.accountId);
     }
-  }, [sends, now, states, kick]);
+  }, [sends, now, signIn, kick]);
 
   // Focus stays in the page when the row or button that had it goes away.
   const section = useRef<HTMLElement>(null);
@@ -151,7 +143,7 @@ export function OutgoingBar({ store, refreshKey, kick, onOpen, onUnsent, onShown
   // what can still be undone comes first: a long list scrolls inside its card
   const unsent = open.filter(isNotSent).length;
   const all = open.filter((d) => !isNotSent(d) && !scheduledLater(d, now));
-  const shown = [...all.filter((d) => phaseOf(d, now, states) === 'held'), ...all.filter((d) => phaseOf(d, now, states) !== 'held')];
+  const shown = [...all.filter((d) => phaseOf(d, now, signIn) === 'held'), ...all.filter((d) => phaseOf(d, now, signIn) !== 'held')];
   const any = shown.length > 0 || unsent > 0 || sent.length > 0 || tooLate;
   useEffect(() => {
     onShown?.(any);
@@ -171,7 +163,7 @@ export function OutgoingBar({ store, refreshKey, kick, onOpen, onUnsent, onShown
       ) : null}
       <ul className="outgoing-list">
         {shown.map((d) => {
-          const phase = phaseOf(d, now, states);
+          const phase = phaseOf(d, now, signIn);
           const about = `${title}-${d.draftId}`;
           return (
             <li key={d.draftId} data-send={phase} data-draft-id={d.draftId}>

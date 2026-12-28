@@ -1362,12 +1362,12 @@ export class LocalStore {
     });
   }
 
-  /** Ends a claim without a send (the draft stays queued, `waiting`); `unpin` also forgets the recorded revision, `code`: the refusal. */
-  releaseSend(draftId: string, sendKey: string, unpin = false, code: string | null = null): Promise<void> {
+  /** Ends a claim without a send (the draft stays queued, `waiting`); `unpin` also forgets the recorded revision. */
+  releaseSend(draftId: string, sendKey: string, unpin = false): Promise<void> {
     return this.serial(async () => {
       const prev = await this.readDraft(draftId);
       if (!prev || prev.status !== 'pending_send' || prev.sendKey !== sendKey) return;
-      await this.writeDraft({ ...prev, claimedAt: null, waiting: true, waitCode: code, ...(unpin ? { sendRevision: null } : {}) });
+      await this.writeDraft({ ...prev, claimedAt: null, waiting: true, ...(unpin ? { sendRevision: null } : {}) });
     });
   }
 

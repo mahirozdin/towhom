@@ -104,8 +104,6 @@ pub enum IdleMode {
     Later(Duration, String),
     /// Sends nothing until `DONE`.
     Silent,
-    /// Never answers again, also not to `DONE`; the connection stays open (a cut network).
-    Mute,
     /// Closes the TCP connection without a word (NAT drop, server crash).
     Drop,
     /// Sends `* BYE` and closes.
@@ -679,7 +677,6 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
                     }
                 }
                 IdleMode::Silent => {}
-                IdleMode::Mute => std::future::pending().await,
             }
             let mut done = String::new();
             if s.read_line(&mut done).await? == 0 {

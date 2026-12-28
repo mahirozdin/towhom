@@ -1,6 +1,6 @@
 # Provider integrations (IMAP/SMTP and JMAP)
 
-> Last updated: 2026-12-28 — P23.06, P22.33, P20.26, P21.17, P20.20, P21.06, P20 root cause
+> Last updated: 2026-12-27 — P22.33, P20.26, P21.17, P20.20, P21.06, P20 root cause
 > Source: blueprint §7.1–§7.6 · Owner of: the canonical `ProviderAdapter` contract, provider presets, provider authentication reality, the Google Workspace path, and the IMAP + SMTP and JMAP adapters, and MIME parse/canonicalization, the server HTML pass and text extraction.
 
 Related: [system overview](overview.md) · [sync](sync.md) · [data model](data-model.md) · [threat model](../security/threat-model.md)
@@ -480,13 +480,6 @@ is cut into rounds of 5 s [TARGET] (`SHORT_ROUND`): `IDLE`, `DONE`, one `NOOP`, 
 - **INBOX first:** the delta after such a find serves an extra page (`more`) before the full one: INBOX alone; on Gmail also All Mail,
   Drafts, Trash and Spam, which name the canonical key ([ADR-0031](../adr/0031-gmail-one-message-one-row.md)). The full page reads every folder again.
 - JMAP ignores the hint: its EventSource pushes at once. Tests: `tests/delta_idle.rs`, `tests/gmail_dedupe.rs`.
-
-#### A wait that lost its connection (P23.06)
-
-A lost IDLE connection may mean nothing or that the server is away; only the next sync tells. So `wait_for_change` then ends
-after 5 s [TARGET] (`AFTER_LOSS`) and not at its bound, but only once in 60 s: a server that drops every IDLE is not asked more often.
-A server that does not answer `DONE` or `NOOP` within 10 s [TARGET] (`ANSWER_WITHIN`) is lost too, and the command connection,
-as old as that one, is given up with it. JMAP keeps the bound of its wait. Tests: `tests/delta_idle.rs`.
 
 <sub>Blueprint §7.5</sub>
 

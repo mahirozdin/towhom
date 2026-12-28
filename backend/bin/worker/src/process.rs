@@ -28,7 +28,7 @@ use std::time::{Duration, Instant};
 
 use connection_manager::lease::{AccountLease, LeaseError, LeaseManager};
 use domain::id::MailboxAccountId;
-use provider_core::{AccountRef, ProviderAdapter, ProviderErrorKind};
+use provider_core::{AccountRef, ProviderAdapter};
 use provider_sync::BodySink;
 use provider_sync::pg::{PgSendStore, SyncLease};
 use sqlx::postgres::PgPool;
@@ -41,9 +41,8 @@ use crate::jobs::{fence, tenant_tx};
 use crate::keys::FieldRoots;
 use crate::vitals::Vitals;
 
-/// Failed attempts in a row after which the account is `degraded` [PROPOSED]. The first one may be only a connection that the
-/// provider closed; the second one, soon after it, failed on a new connection (P23.06).
-pub const DEGRADED_AFTER: u32 = 2;
+/// Failed attempts in a row after which the account is `degraded` [PROPOSED].
+pub const DEGRADED_AFTER: u32 = 3;
 /// Longest wait for what the account's server says about the size of a message (P21.06).
 const LIMIT_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -58,10 +57,8 @@ pub struct WorkerConfig {
     pub claim_every: Duration,
     /// Poll interval when the provider sends no notice.
     pub poll: Duration,
-    /// Pause before a failed account is tried again (the lease is released after it).
+    /// Pause before a failed account is tried again (the lease is released meanwhile).
     pub retry_after: Duration,
-    /// The same after the first provider failure in a row (P23.06): it is soon known whether the provider is away. [TARGET]
-    pub first_retry_after: Duration,
     /// How often the heartbeat of a driven account looks (P20.07a); it renews once a third of the lease has passed.
     pub heartbeat: Duration,
     /// No sign of progress for this long [TARGET]: the heartbeat stops renewing, so a hung task loses the account (ms).
@@ -78,7 +75,6 @@ impl Default for WorkerConfig {
             claim_every: Duration::from_secs(5),
             poll: Duration::from_secs(60),
             retry_after: Duration::from_secs(30),
-            first_retry_after: Duration::from_secs(5),
             heartbeat: Duration::from_secs(5),
             stalled_after_ms: 300_000,
             account: AccountConfig::default(),
@@ -471,14 +467,14 @@ impl<C: Connector, B: BodySink + Send + Sync + 'static> Worker<C, B> {
                 self.stop_signing_in(worker.lease(), e, &mut shutdown).await
             }
             Err(e) => {
-                let pause = self.count_failure(worker.lease(), e).await;
+                self.count_failure(worker.lease(), e).await;
                 // Back off while still holding the lease (it expires on its own if this process dies), then give
                 // it back; the next claim retries. The user's due actions and sends still leave during the pause
                 // (P20.06).
                 let stop = async {
                     let _ = shutdown.changed().await;
                 };
-                match worker.pause(pause, stop).await {
+                match worker.pause(self.config.retry_after, stop).await {
                     Err(end) if end.sign_in_refused() => {
                         return self
                             .stop_signing_in(worker.lease(), end, &mut shutdown)
@@ -551,11 +547,10 @@ impl<C: Connector, B: BodySink + Send + Sync + 'static> Worker<C, B> {
     }
 
     /// Counts a failed attempt; the [`DEGRADED_AFTER`]th provider failure in a row makes the account `degraded`.
-    /// Returns the pause before the next attempt: short after the first one, unless the provider asked for patience.
-    async fn count_failure(&self, lease: &AccountLease, e: WorkerError) -> Duration {
-        let WorkerError::Provider(kind) = e else {
-            return self.config.retry_after;
-        };
+    async fn count_failure(&self, lease: &AccountLease, e: WorkerError) {
+        if !matches!(e, WorkerError::Provider(_)) {
+            return;
+        }
         let count = {
             let mut failures = self.failures();
             let n = failures.entry(lease.account).or_default();
@@ -567,11 +562,6 @@ impl<C: Connector, B: BodySink + Send + Sync + 'static> Worker<C, B> {
             let _ = self
                 .set_state(lease, &["pending", "connected"], "degraded")
                 .await;
-        }
-        if count == 1 && kind != ProviderErrorKind::RateLimited {
-            self.config.first_retry_after.min(self.config.retry_after)
-        } else {
-            self.config.retry_after
         }
     }
 
