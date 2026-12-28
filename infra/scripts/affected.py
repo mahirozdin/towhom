@@ -50,14 +50,14 @@ SMOKE_RULES = [(re.compile(p), set(s.split())) for p, s in [
     (r'\.md$|^docs/|^\.github/|^\.claude/|^spikes/|^(\.gitignore|\.gitattributes|\.env\.example|\.env\.live\.example|LICENSE|NOTICE)$', ''),
     (r'^infra/scripts/(smoke\.sh|webkit_host\.sh)$', 'app corpus surfaces bench selfhost'),
     (r'^infra/(scripts|observability|perf|deployment|dev|release)/|^infra/supply-chain\.json$|^infra/smoke/mobile\.sh$', ''),
-    (r'^infra/compose/live/', ''),  # P23.01: the live test kit, started by a person only
+    (r'^infra/compose/(live|trial)/', ''),  # P23.01, P23.04: the live test kit and the trial, started by a person only
     (r'^infra/(compose|images)/|^models/|^tools/model-fetch/|^\.dockerignore$', 'selfhost'),
     (r'^tools/|^tests/(load|chaos|drill|security|injection-suite)/', ''),
     (r'^backend/(crates|bin)/[^/]+/(tests|fuzz|benches)/', ''),
     (r'^backend/', 'app selfhost'),
     (r'^apps/shell-capacitor/|^apps/client/tests/|^apps/client/src/.*\.test\.[cm]?[jt]sx?$', ''),
     (r'^apps/client/(e2e/.*-android\.spec\.ts|e2e/android-support\.ts|playwright\.mobile\.config\.ts)$', ''),
-    (r'^apps/client/(e2e/live(\.spec|-support|-reporter|-local)\.ts|playwright\.live\.config\.ts)$', ''),
+    (r'^apps/client/(e2e/live(\.spec|-support|-reporter|-local|-run)\.ts|playwright\.live\.config\.ts)$', ''),
     (r'^apps/client/(e2e/selfhost\.spec\.ts|playwright\.selfhost\.config\.ts)$', 'selfhost'),
     (r'^apps/client/(e2e/html-corpus(-electron)?\.spec\.ts|e2e/corpus-support\.ts|playwright\.corpus\.config\.ts)$', 'corpus'),
     (r'^apps/client/(e2e/(perf|startup)(-electron)?\.spec\.ts|e2e/(perf|startup)-(support\.ts|baseline\.json)|e2e/bench-turn\.ts'

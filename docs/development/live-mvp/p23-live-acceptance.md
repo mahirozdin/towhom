@@ -1,6 +1,6 @@
 # P23 — Live acceptance: task specifications
 
-> Last updated: 2026-12-28 — P23.09, P23.07, P23.06, P23.05, P23.01
+> Last updated: 2026-12-28 — P23.04, P23.09, P23.07, P23.06, P23.05, P23.01
 > Source: owner-approved live MVP plan and decisions of 2026-12-24; [live run of 2026-12-24](../../quality/live-gmail-2026-12-24.md); code at `b7cbe69` · Owner of: the scope, first red tests and acceptance of P23.01–P23.04, and the numbered live acceptance checklist
 
 P23 answers one question with evidence: can a person use ToWhom for a real mailbox for a day, without losing mail or
@@ -294,7 +294,9 @@ mailbox can be connected, read, searched, sorted and answered from start to end,
 3. `gmail_audit.py probe` reports no `THROTTLED`; `snapshot` is written; the account's owner is not using the mailbox.
    Then, before the app is connected, `compare` exits 0 with equal unread counts (open acceptance of P23.01b).
 4. The peer has sent four tagged messages: **A** plain text with Turkish letters, an emoji and ₺; **B** HTML with a table and a
-   list; **C** a question to answer; **D** two attachments (a PDF and a file with Turkish letters in its name).
+   list; **C** a question to answer; **D** two attachments (a PDF and a file with Turkish letters in its name). Their exact
+   subjects, texts and files are fixed, so that the steps can compare: `live.sh walk web 0` writes them to
+   `.state/for-the-peer/` (P23.09).
 
 **Stop at once**, take the account off the stack and do not retry: login refused, quota or connection-limit answer,
 `THROTTLED` after P20.08, a change to an untagged message, a mail to a third address.
@@ -431,6 +433,22 @@ where nothing can be lost.
 - `live.sh walk --local` is green on web and desktop, twice in a row on one stack.
 - The record names the commit and says "local" for these results; the live cells stay `NOT RUN` until P23.02.
 
+**As built.**
+
+- `apps/client/e2e/live-run.ts` holds what differs between the two runs. The mailbox seen from outside: `gmail_audit.py` or its
+  twin `infra/compose/live/local_audit.py` (same commands and output; `count` is new in both). The peer: a person, or bob's
+  mailbox, which sends over SMTP and is read. On the live account a step prints `the peer sends now: …` or
+  `the peer confirms now: …`, the only sentences the reporter lets through. After a mail to the peer (23, 24, 26) the step passes
+  only when a person has confirmed it ([how](../../quality/testing.md#live-test-kit-real-mailbox-started-by-a-person)).
+- New guards in `live-support.ts`: `pressKey`, `reply`, `pressFile`, `openDraft`, `attach`, `discard`, `openNotified` (step 28: the notification of the tagged message, never the newest one). `test_live_kit.py` fails when a
+  step from 9 on presses an action on a message itself.
+- Step 11 is the stop step: until it has passed, no later step of that surface runs. A refusal of the provider,
+  also one that made the step fail, ends steps 9–32 on both surfaces until `live.sh down`.
+- Step 32 is the project `end` of the walk. It ends with `compare`; `live.sh down` stays a command of its own.
+- Local forms: 9 connects through "Other" and not through the Gmail screens; 13 counts folders, not labels; 18–20 and 26 use
+  an Archive folder, not All Mail; 23 and 24 see the Sent copy that ToWhom files itself; 32 compares by `Message-ID`. Before
+  step 9 `local_audit.py prepare` puts 16 untagged messages into the inbox, as somebody's real mail.
+
 **Depends on.** P23.05, P23.06.
 
 ### P23.03 — Fix findings, update docs and the record
@@ -541,6 +559,10 @@ finding is open.
 
 **Critical path rules.** [credentials.md](../../../.claude/rules/credentials.md) for the API setting; security review of the
 passphrase service and of the published ports.
+
+**Built (2026-12-28).** `infra/compose/trial/trial.sh`, guide: [Trial on one machine](../../self-hosting/deployment.md#trial-on-one-machine);
+[ADR-0036](../../adr/0036-closed-registration.md). The passphrase page is on the address of the app (`/trial-signin`), because the trial
+has one Serve port. The first real `up`, a second device and the owner's mailbox are the handover after P23.03: `NOT RUN` until then.
 
 **Docs to update.** `docs/self-hosting/deployment.md` (the new setting, a "Trial on one machine" section) ·
 `docs/security/threat-model.md` · `infra/compose/config.schema.json` + `check-config.py` tests.

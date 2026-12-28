@@ -1,0 +1,118 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# The owner's trial (P23.04, docs/self-hosting/deployment.md#trial-on-one-machine): layered over infra/compose/compose.yaml by
+# infra/compose/trial/trial.sh. It adds a sign-in that asks for a passphrase, closes the registration and publishes one port
+# on loopback, in front of which trial.sh puts Tailscale Serve. No port may ever be published on another address.
+#
+# Unlike the live test kit it is kept: the services come back after a reboot (compose.yaml, unless-stopped) and the volumes
+# stay until `trial.sh down --purge`. `towhom.trial.state` names the checkout a trial belongs to.
+#
+# Variables (trial.sh sets them): TOWHOM_TRIAL_STATE (the state directory), TOWHOM_TRIAL_ORIGIN (https://host:port),
+# TOWHOM_TRIAL_LOOPBACK_PORT, TOWHOM_DOMAIN (the host).
+
+x-labels: &labels
+  t3.project: towhom
+  towhom.trial.state: ${TOWHOM_TRIAL_STATE:?}
+
+services:
+  idp:
+    image: node:24.21.0-bookworm-slim@sha256:d6aa754f16b3197301076f047b5def2f02ea1dbbc2ca920407d46d7ec7f87b20
+    user: "1000:1000"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+    labels: *labels
+    command: ["node", "/trial/idp.mjs"]
+    environment:
+      IDP_ISSUER: https://idp.towhom.test:8443
+      IDP_CLIENT_ID: towhom-trial
+      IDP_REDIRECT_URI: ${TOWHOM_TRIAL_ORIGIN:?}/v1/auth/callback
+      IDP_CERT_FILE: /trial/certs/idp.pem
+      IDP_KEY_FILE: /trial/certs/idp.key
+      IDP_PASSPHRASE_FILE: /run/secrets/trial_passphrase
+    secrets: [trial_passphrase]
+    volumes:
+      # relative paths resolve against the first compose file's directory (infra/compose)
+      - ./trial/idp.mjs:/trial/idp.mjs:ro
+      - ${TOWHOM_TRIAL_STATE:?}/pki:/trial/certs:ro
+    networks:
+      signin:
+        aliases: [idp.towhom.test]
+    healthcheck:
+      test: ["CMD", "node", "-e", "require('https').get({host:'127.0.0.1',port:8443,path:'/health',rejectUnauthorized:false},r=>process.exit(r.statusCode===200?0:1)).on('error',()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
+    deploy:
+      resources:
+        # one passphrase check takes 32 MB, and at most five run at once
+        limits: {cpus: "1", memory: 384m, pids: 64}
+
+  postgres:
+    labels: *labels
+
+  decision-model:
+    labels: *labels
+
+  migrate:
+    labels: *labels
+
+  api:
+    labels: *labels
+    environment:
+      TOWHOM_INSTANCE_NAME: ToWhom trial
+      # the web client is served by this server; the desktop and the iOS app come from these origins
+      TOWHOM_CORS_ORIGINS: app://towhom,capacitor://localhost
+      TOWHOM_OIDC_ISSUER: https://idp.towhom.test:8443
+      TOWHOM_OIDC_CLIENT_ID: towhom-trial
+      TOWHOM_OIDC_AUTHORIZATION_ENDPOINT: ${TOWHOM_TRIAL_ORIGIN:?}/trial-signin
+      TOWHOM_OIDC_TOKEN_ENDPOINT: https://idp.towhom.test:8443/token
+      TOWHOM_OIDC_JWKS_URI: https://idp.towhom.test:8443/jwks
+      TOWHOM_OIDC_ISS_PARAMETER_SUPPORTED: "true"
+      TOWHOM_OIDC_REDIRECT_URI: ${TOWHOM_TRIAL_ORIGIN:?}/v1/auth/callback
+      TOWHOM_OIDC_CA_FILE: /run/towhom-trial/ca.pem
+      TOWHOM_SIGNIN_REDIRECT_URIS: ${TOWHOM_TRIAL_ORIGIN:?}/auth/callback towhom://auth/callback
+      TOWHOM_SIGNIN_DATA_REGION: trial
+      TOWHOM_SIGNIN_NEW_USERS: closed
+      TOWHOM_EGRESS_PRIVATE_ALLOW: ""
+    volumes:
+      - ${TOWHOM_TRIAL_STATE:?}/pki/ca.pem:/run/towhom-trial/ca.pem:ro
+    networks: [signin]
+    depends_on:
+      idp: {condition: service_healthy}
+
+  worker:
+    labels: *labels
+    environment:
+      TOWHOM_EGRESS_PRIVATE_ALLOW: ""
+
+  proxy:
+    labels: *labels
+    ports: !override
+      - "127.0.0.1:${TOWHOM_TRIAL_LOOPBACK_PORT:?}:8080"
+    volumes:
+      - ./trial/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ${TOWHOM_TRIAL_STATE:?}/pki/ca.pem:/run/towhom-trial/ca.pem:ro
+    networks: [signin]
+
+networks:
+  edge:
+    labels: *labels
+  data:
+    labels: *labels
+  egress:
+    labels: *labels
+  # the API and the proxy reach the passphrase service here; it reaches nothing itself
+  signin:
+    internal: true
+    labels: *labels
+
+volumes:
+  db_data:
+    labels: *labels
+  proxy_data:
+    labels: *labels
+
+secrets:
+  trial_passphrase: {file: "${TOWHOM_SECRETS_DIR:-./secrets}/trial_passphrase"}

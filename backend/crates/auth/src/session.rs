@@ -126,6 +126,9 @@ pub enum SessionError {
     /// The instance is not claimed yet and the sign-in did not present its one-time bootstrap code (missing or
     /// wrong, P16.10). 401; nothing is created.
     BootstrapRequired,
+    /// The identity is unknown and this instance takes no new users ([`NewUsers::Closed`], ADR-0036). 401; nothing is
+    /// created.
+    RegistrationClosed,
     /// Randomness unavailable. 500.
     Randomness,
     /// Database failure. 500; fails closed.
@@ -144,7 +147,8 @@ impl SessionError {
             | Self::StepUpRequired
             | Self::IdentityMismatch
             | Self::UserInactive
-            | Self::BootstrapRequired => (ApiErrorCode::Unauthorized, false),
+            | Self::BootstrapRequired
+            | Self::RegistrationClosed => (ApiErrorCode::Unauthorized, false),
             Self::SessionRevoked => (ApiErrorCode::SessionRevoked, false),
             Self::Randomness | Self::Database(_) => (ApiErrorCode::Internal, true),
         };
@@ -200,6 +204,16 @@ pub struct NewAccountDefaults {
     pub data_region: String,
 }
 
+/// Whether an identity this instance has never seen may create a user (`TOWHOM_SIGNIN_NEW_USERS`, ADR-0036).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum NewUsers {
+    /// Every identity the provider signs in gets a user and a personal organization at its first sign-in.
+    #[default]
+    Open,
+    /// Only the sign-in that claims a fresh instance with its bootstrap code creates a user.
+    Closed,
+}
+
 /// Fresh IDs for a sign-in (from the caller's UUIDv7 generator).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SignInIds {
@@ -222,6 +236,8 @@ pub struct SignInRequest<'a> {
     pub client: &'a ClientRequest,
     /// Values for a first sign-in.
     pub defaults: &'a NewAccountDefaults,
+    /// Whether an unknown identity may create a user.
+    pub new_users: NewUsers,
     /// Fresh IDs.
     pub ids: SignInIds,
     /// The instance's one-time bootstrap code the client presented (P16.10); only read while the instance is
@@ -239,7 +255,8 @@ pub enum BootstrapState {
     /// A fresh instance: every sign-in is refused unless it presents the one-time bootstrap code; the first that
     /// does becomes the instance admin.
     Unclaimed,
-    /// Claimed (or adopted with existing users): sign-in is open to every identity of the provider.
+    /// Claimed (or adopted with existing users): the bootstrap code no longer gates sign-in; whether an unknown
+    /// identity gets in is [`NewUsers`].
     Claimed,
 }
 
@@ -464,8 +481,8 @@ pub fn check_client_request(
     check_device(&client.device)
 }
 
-/// Signs in a verified identity: finds its user (creating user + personal organization on first sign-in) and
-/// issues a one-time code bound to the client's PKCE challenge and redirect URI.
+/// Signs in a verified identity: finds its user (creating user + personal organization on first sign-in, unless
+/// `new_users` is closed) and issues a one-time code bound to the client's PKCE challenge and redirect URI.
 pub async fn sign_in(
     pool: &PgPool,
     policy: &SessionPolicy,
@@ -476,6 +493,7 @@ pub async fn sign_in(
         identity,
         client,
         defaults,
+        new_users,
         ids,
         bootstrap_code,
         now,
@@ -504,6 +522,10 @@ pub async fn sign_in(
             return Err(SessionError::UserInactive);
         }
         Some((id, _, _)) => (UserId::from_uuid(parse_uuid(&id)?), false),
+        // Only a claim opens a closed instance; a wrong code or a lost race rolls the new user back below.
+        None if new_users == NewUsers::Closed && claim.is_none() => {
+            return Err(SessionError::RegistrationClosed);
+        }
         None => {
             let mut tx = tenancy::scoped(pool, ids.organization, Some(ids.user)).await?;
             tenancy::authz::create_personal_organization_in(

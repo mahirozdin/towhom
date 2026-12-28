@@ -24,9 +24,8 @@ use axum::response::{IntoResponse, Response};
 pub const OFFICIAL_WEB_ORIGINS: &[&str] = &[];
 
 const ALLOW_METHODS: &str = "GET, POST, PUT, PATCH, DELETE";
-/// Request headers of the contract (docs/api/rest.md §headers) a browser may send cross-origin.
-const ALLOW_HEADERS: &str =
-    "authorization, content-type, idempotency-key, if-match, x-organization-id, x-request-id";
+/// Request headers a browser may send cross-origin: every one the contract names (tests/custom_server.rs compares them).
+const ALLOW_HEADERS: &str = "authorization, content-type, idempotency-key, if-match, x-attachment-name, x-attachment-type, x-organization-id, x-request-id";
 /// Response headers of the contract the web client reads.
 const EXPOSE_HEADERS: &str = "x-request-id, etag, retry-after";
 const MAX_AGE_S: &str = "600";

@@ -247,6 +247,7 @@ impl MockIdp {
                 organization_name: "Personal".to_owned(),
                 data_region: "eu".to_owned(),
             },
+            new_users: auth::session::NewUsers::Open,
         }
     }
 
@@ -1225,6 +1226,109 @@ async fn an_unclaimed_instance_admits_only_the_bootstrap_code() {
         f.count("SELECT count(*) FROM users").await,
         users_before + 2
     );
+}
+
+/// P23.04 (ADR-0036): `TOWHOM_SIGNIN_NEW_USERS=closed`. An identity this server has never seen ends with
+/// `access_denied` and leaves no user, organization or code row; a known identity signs in as before; the first
+/// sign-in of a fresh server still needs, and gets through with, the bootstrap code.
+#[tokio::test(flavor = "multi_thread")]
+async fn closed_registration_admits_only_known_identities_and_the_first_claim() {
+    const CODE: &str = "twb_closed-registration-bootstrap-code-0123456789";
+    let f = ApiFixture::start().await.expect("fixture");
+    let idp = MockIdp::start().await;
+    let mut config = idp.config(true);
+    config.new_users = auth::session::NewUsers::Closed;
+    let service = f
+        .service
+        .clone()
+        .with_sign_in(config, Arc::new(idp.transport()));
+    let app = router(service, InstanceConfig::default());
+    let rows = async || {
+        [
+            f.count("SELECT count(*) FROM users").await,
+            f.count("SELECT count(*) FROM organizations").await,
+            f.count("SELECT count(*) FROM memberships").await,
+            f.count("SELECT count(*) FROM auth_codes").await,
+        ]
+    };
+    let sign_in = async |code: Option<&str>, idp_code: &str, subject: &str| {
+        let req = wire::authorize_sign_in_request(
+            "code",
+            CLIENT_REDIRECT,
+            &challenge(),
+            "S256",
+            CLIENT_STATE,
+            "device-1",
+            "web",
+            code,
+            None,
+            None,
+        );
+        let url = send(&app, req, None).await.location.expect("Location");
+        idp.approve(
+            &url,
+            idp_code,
+            idp.id_token(&query(&url)["nonce"], subject, &[]),
+        );
+        let cb = callback(&app, &url, Some(idp_code), Some(&idp.issuer), None).await;
+        assert_eq!(cb.status, 302, "{}", String::from_utf8_lossy(&cb.body));
+        query(&cb.location.expect("Location"))
+    };
+    let refused = |back: &HashMap<String, String>, why: &str| {
+        assert_eq!(
+            back.get("error").map(String::as_str),
+            Some("access_denied"),
+            "{why}"
+        );
+        assert_eq!(back["state"], CLIENT_STATE);
+        assert!(!back.contains_key("code"), "{why}");
+    };
+
+    // A database `towhom-migrate` never prepared has no claim to make: closed stays closed.
+    let before = rows().await;
+    refused(
+        &sign_in(None, "idp-c-1", "stranger").await,
+        "no bootstrap row",
+    );
+    assert_eq!(rows().await, before);
+
+    // Fresh server: the setup code decides, as with open registration.
+    f.texts(&format!(
+        "INSERT INTO instance_bootstrap (id, code_hash, issued_at)
+         VALUES (gen_random_uuid(), sha256(convert_to('{CODE}', 'UTF8')), now()) RETURNING id::text"
+    ))
+    .await;
+    refused(&sign_in(None, "idp-c-2", "owner").await, "no setup code");
+    refused(
+        &sign_in(Some("twb_wrong"), "idp-c-3", "owner").await,
+        "wrong code",
+    );
+    assert_eq!(rows().await, before);
+    let back = sign_in(Some(CODE), "idp-c-4", "owner").await;
+    assert!(back["code"].starts_with("twc_"), "{back:?}");
+    let claimed = rows().await;
+    assert_eq!(
+        claimed,
+        before.map(|n| n + 1),
+        "user, organization, membership, code"
+    );
+
+    // Claimed: a stranger is refused, with the used setup code too, and nothing is written.
+    refused(
+        &sign_in(None, "idp-c-5", "stranger").await,
+        "unknown identity",
+    );
+    refused(
+        &sign_in(Some(CODE), "idp-c-6", "stranger").await,
+        "used setup code",
+    );
+    assert_eq!(rows().await, claimed);
+
+    // The owner signs in again: one more code, nobody new.
+    let back = sign_in(None, "idp-c-7", "owner").await;
+    assert!(back["code"].starts_with("twc_"), "{back:?}");
+    let [users, organizations, memberships, codes] = claimed;
+    assert_eq!(rows().await, [users, organizations, memberships, codes + 1]);
 }
 
 /// P20 review r1: "Sign in again" for a step-up (`prompt=login`) asks the identity provider to authenticate the user now

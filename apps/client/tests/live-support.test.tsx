@@ -8,10 +8,12 @@ import { existsSync, mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { type LivePage, OutageWatch, TAG, act, compose, openMessage, ownAddresses, requireManualMarkOnOpen, send, shot } from '../e2e/live-support';
+import {
+  type LivePage, OutageWatch, TAG, act, attach, compose, discard, openDraft, openMessage, openNotified, ownAddresses, pressFile, pressKey, providerRefused, recordNotifications, reply, requireManualMarkOnOpen, send, shot,
+} from '../e2e/live-support';
 import { replySubject } from '../src/composer/reply';
 import { step } from './act-support';
-import { ACC, cleanUpApps, mailbox, openApp, type Mail, type MountedApp, type Net } from './app-support';
+import { ACC, ACC2, cleanUpApps, mailbox, openApp, unmount, type Mail, type MountedApp, type Net } from './app-support';
 import { folder } from './store-support';
 
 cleanUpApps();
@@ -335,6 +337,65 @@ describe('opening and changing mail', () => {
     await expect(act(a.page, 'move', undefined, OWN)).rejects.toThrow(/no such action/);
   }, TIMEOUT);
 
+  it('presses the archive and delete keys for the open tagged message only', async () => {
+    const a = await start([ours('m-1', 30), mail('m-2', 20)]);
+    await expect(pressKey(a.page, 'E', OWN)).rejects.toThrow(/manual/);
+    await requireManualMarkOnOpen(a.page);
+    await openMessage(a.page, 'Deneme m-1', OWN);
+    await a.shown('article.reader');
+    await pressKey(a.page, 'E', OWN);
+    await a.until(() => a.el.querySelector('#reader-subject')?.textContent === 'Fatura m-2');
+    for (const key of ['E', '#'] as const) await expect(pressKey(a.page, key, OWN)).rejects.toThrow(/not a tagged one/);
+    await a.until(() => a.actions().length > 0);
+    await a.settle();
+    expect(a.actions()).toHaveLength(1);
+    expect(JSON.stringify(a.actions()[0])).toContain('m-1');
+  }, TIMEOUT);
+
+  it('answers and saves the files of a tagged message of the run only', async () => {
+    const attachments = [{ part_id: '2', filename: 'Çizelge.txt', content_type: 'text/plain', size: 12, inline: false }];
+    const a = await start([ours('m-1', 30, `${TAG} Deneme m-1`, { attachments }), mail('m-2', 20, { attachments }), mail('m-3', 10, { subject: `${TAG} from a stranger` })]);
+    await requireManualMarkOnOpen(a.page);
+    for (const [id, why] of [['m-2', /not a tagged one/], ['m-3', /not from the live account/]] as const) {
+      await a.press(row(id));
+      await a.shown('article.reader');
+      await a.until(() => a.el.querySelector(row(id))?.getAttribute('aria-current') === 'true');
+      await expect(reply(a.page, OWN)).rejects.toThrow(why);
+      await expect(pressFile(a.page, 'Çizelge.txt', 'preview', OWN)).rejects.toThrow(why);
+    }
+    expect(a.el.querySelector('form.composer, .file-preview')).toBeNull();
+    await openMessage(a.page, 'Deneme m-1', OWN);
+    await a.until(() => a.el.querySelector('#reader-subject')?.textContent?.includes('m-1') === true);
+    await expect(pressFile(a.page, 'Başka.txt', 'preview', OWN)).rejects.toThrow(/absent/);
+    await pressFile(a.page, 'Çizelge.txt', 'preview', OWN);
+    await a.shown('.file-preview');
+    await a.press('[data-action="file-close"]');
+    await reply(a.page, OWN);
+    await a.shown('form.composer[data-mode="reply"]');
+  }, TIMEOUT);
+
+  it('clicks the notification of the tagged message, also when somebody\'s mail was announced after it', async () => {
+    vi.stubGlobal('Notification', undefined);
+    const a = await start([ours('m-1', 30), mail('m-2', 40), ours('m-3', 20, `${TAG} Yabancı`, { from: { name: '', address: 'x@stranger.example' } }), ours('m-4', 10)]);
+    await recordNotifications(Object.assign(a.page, { addInitScript: async () => undefined }) as never);
+    const clicked: string[] = [];
+    const announce = (tag: string) => Object.assign(new Notification('New mail', { tag }), { onclick: () => clicked.push(tag) });
+    announce('m-1');
+    announce('m-2');
+    announce('m-3');
+    await expect(openNotified(a.page, 'Deneme m-1', OWN)).rejects.toThrow(/manual/);
+    await requireManualMarkOnOpen(a.page);
+    await openNotified(a.page, 'Deneme m-1', OWN);
+    expect(clicked).toEqual(['m-1']);
+    await expect(openNotified(a.page, 'Fatura m-2', OWN)).rejects.toThrow(/absent/);
+    await expect(openNotified(a.page, 'Yabancı', OWN)).rejects.toThrow(/absent/);
+    await expect(openNotified(a.page, 'Deneme m-4', OWN)).rejects.toThrow(/absent/); // it was not announced
+    announce('m-1');
+    await expect(openNotified(a.page, 'Deneme m-1', OWN)).rejects.toThrow(/more than one/);
+    expect(clicked).toEqual(['m-1']);
+    vi.unstubAllGlobals();
+  }, TIMEOUT);
+
   it('refuses a tagged message of a stranger, and ticked rows', async () => {
     const a = await start([mail('m-1', 30, { subject: `${TAG} from a stranger` }), ours('m-2', 20)]);
     await requireManualMarkOnOpen(a.page);
@@ -368,6 +429,30 @@ describe('writing', () => {
     expect(a.el.querySelector('form.composer')).toBeNull();
   }, TIMEOUT);
 
+  it('opens, fills and discards a tagged draft only', async () => {
+    const a = await start([ours('m-1', 30)]);
+    const setInputFiles = vi.fn(async () => undefined);
+    Object.assign(a.page, { setInputFiles });
+    // a draft of the user
+    await a.press('[data-action="compose"]');
+    await a.shown('#composer-to');
+    await a.type('#composer-subject', 'Fatura cevabı');
+    await expect(attach(a.page, ['/x'], OWN)).rejects.toThrow(/no tag/);
+    await expect(discard(a.page, OWN)).rejects.toThrow(/no tag/);
+    expect(setInputFiles).not.toHaveBeenCalled();
+    await a.press('[data-action="composer-close"]');
+    await compose(a.page, { subject: `${TAG} Taslak`, to: PEER, body: 'Bizim gövde' }, OWN);
+    await attach(a.page, ['/x'], OWN);
+    expect(setInputFiles).toHaveBeenCalledOnce();
+    await a.press('[data-action="composer-close"]');
+    await expect(openDraft(a.page, 'Fatura', OWN)).rejects.toThrow(/absent/);
+    await openDraft(a.page, 'Taslak', OWN);
+    await a.until(() => a.el.querySelector<HTMLInputElement>('#composer-subject')?.value === `${TAG} Taslak`);
+    await discard(a.page, OWN);
+    await a.until(() => a.el.querySelectorAll('[data-draft-id]').length === 1);
+    expect((await a.store.call('listDrafts')).filter((d) => d.status === 'draft').map((d) => d.subject)).toContain('Fatura cevabı');
+  }, TIMEOUT);
+
   it('refuses to send to a third address, in Bcc too, or without the tag', async () => {
     const a = await start([ours('m-1', 30)]);
     await compose(a.page, { subject: `${TAG} Merhaba`, to: PEER, body: 'Bizim gövde' }, OWN);
@@ -382,6 +467,46 @@ describe('writing', () => {
     await expect(send(a.page, OWN)).rejects.toThrow(/no tag/);
     expect(drafts(a).filter((s) => s.path.endsWith('/send'))).toEqual([]);
     expect((await a.store.call('listDrafts')).filter((d) => d.status === 'pending_send')).toEqual([]);
+  }, TIMEOUT);
+});
+
+describe('the provider refuses the account', () => {
+  /** Connects Gmail as step 9 does; `answer`: what the server says to it. */
+  async function connects(answer?: () => Response) {
+    const net: Net = { online: true, accounts: [], ...(answer ? { routes: [{ method: 'POST', path: '/v1/accounts', answer }] } : {}) };
+    const refused = mailbox(net, ACC2, { folders: FOLDERS, mails: [] });
+    const app = await openApp(net);
+    const { page } = pageOf(app);
+    await app.click('Gmail');
+    await app.type('#gmail-email', OWNER);
+    await app.submit('#gmail-email');
+    for (const said of ['No', 'Yes, it is on', 'I copied the app password']) await app.click(said);
+    expect(await providerRefused(page), 'before the password is sent').toBe(false);
+    refused.feed.account = { ...refused.feed.account, connection_state: 'auth_required', revision: 2 };
+    await app.type('#gmail-secret', 'abcd efgh ijkl mnop');
+    await app.submit('#gmail-secret');
+    await app.settle();
+    return { ...app, page };
+  }
+
+  it('is seen on the page after the form, and in the mail after it', async () => {
+    const a = await connects();
+    await a.until(() => a.el.querySelector('[data-connection="auth_required"]') !== null);
+    expect(await providerRefused(a.page)).toBe(true);
+    await a.press('[data-action="open-inbox"]');
+    await a.until(() => a.el.querySelector('.workspace [data-section="mailbox"][data-state="auth_required"]') !== null);
+    expect(a.el.querySelector('[data-connection]')).toBeNull();
+    expect(await providerRefused(a.page)).toBe(true);
+  }, TIMEOUT);
+
+  it('is seen in the form; a server that is busy is no refusal', async () => {
+    const refused = await connects(() => new Response('{}', { status: 400 }));
+    expect(refused.el.querySelector('#gmail-secret')).not.toBeNull();
+    expect(await providerRefused(refused.page)).toBe(true);
+    await unmount();
+    const busy = await connects(() => new Response('{}', { status: 429 }));
+    expect(busy.el.querySelector('[role="alert"]')).not.toBeNull();
+    expect(await providerRefused(busy.page)).toBe(false);
   }, TIMEOUT);
 });
 

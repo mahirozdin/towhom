@@ -154,6 +154,7 @@ async fn sign_in(
             client: &client,
             defaults: &defaults,
             ids,
+            new_users: auth::session::NewUsers::Open,
             bootstrap_code: None,
             now: 1_800_000_000,
         },

@@ -1,6 +1,6 @@
 # ToWhom architecture
 
-> Last updated: 2026-12-26 — P22.06, P20.00, P16.22 · Not auto-loaded by agents; read it before touching a module boundary.
+> Last updated: 2026-12-28 — P23.04, P22.06, P20.00, P16.22 · Not auto-loaded by agents; read it before touching a module boundary.
 > Binding sources: [`AGENTS.md`](AGENTS.md) (invariants), [ADRs](docs/adr/README.md), the frozen
 > [blueprint](docs/blueprint/email-client-blueprint-v2.0.md).
 
@@ -130,6 +130,7 @@ Detail: [client architecture](docs/architecture/client.md), [conventions](docs/d
 | [0033](docs/adr/0033-mailbox-credential-renewal.md) | Mailbox credential renewal: a refused sign-in stops the account, a new password resumes it | Accepted |
 | [0034](docs/adr/0034-client-caches-sanitized-html.md) | The client caches server-sanitized HTML, sealed | Accepted |
 | [0035](docs/adr/0035-onboarding-four-steps.md) | Sign-in in one click, onboarding in four steps | Accepted |
+| [0036](docs/adr/0036-closed-registration.md) | A server can be closed to new users | Accepted |
 
 ## Deferred decisions
 

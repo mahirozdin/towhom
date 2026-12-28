@@ -217,6 +217,16 @@
       "description": "A first sign-in's personal organization name (empty: Personal).",
       "default": ""
     },
+    "TOWHOM_SIGNIN_NEW_USERS": {
+      "type": "string",
+      "description": "open: an identity unknown to this server gets a user at its first sign-in; closed: only the first sign-in with the bootstrap code does (empty: open).",
+      "default": "",
+      "enum": [
+        "",
+        "open",
+        "closed"
+      ]
+    },
     "TOWHOM_MCP_PUBLIC_ORIGIN": {
       "type": "string",
       "description": "https://<api> origin without a path; set = the remote MCP server is served.",
@@ -273,6 +283,9 @@
       "TOWHOM_OIDC_ISSUER"
     ],
     "TOWHOM_SIGNIN_ORGANIZATION_NAME": [
+      "TOWHOM_OIDC_ISSUER"
+    ],
+    "TOWHOM_SIGNIN_NEW_USERS": [
       "TOWHOM_OIDC_ISSUER"
     ],
     "TOWHOM_MCP_AUTHORIZATION_SERVERS": [

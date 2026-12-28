@@ -1,6 +1,6 @@
 # Architecture Decision Records
 
-> Last updated: 2026-12-26 — P22.06, P20.00, P16.22
+> Last updated: 2026-12-28 — P23.04, P22.06, P20.00, P16.22
 > Source: blueprint §19.3, §0.2 · Owner of: the ADR index and how to add an ADR
 
 An ADR records a binding architectural decision for ToWhom, or a deviation from the frozen
@@ -47,6 +47,7 @@ needs an ADR. The same table (without summaries) appears in [`ARCHITECTURE.md`](
 | 0033 | [Mailbox credential renewal: a refused sign-in stops the account, a new password resumes it](0033-mailbox-credential-renewal.md) | Accepted | The worker writes `connection_state`; one refusal stops all sign-ins, in the API process too; `PUT /v1/accounts/{id}/credential` keeps the account | — |
 | 0034 | [The client caches server-sanitized HTML, sealed](0034-client-caches-sanitized-html.md) | Accepted | HTML of the server pass is sealed beside the text and goes through the client pass and the sandbox on every render; no images; amends 0002 and 0003 | — |
 | 0035 | [Sign-in in one click, onboarding in four steps](0035-onboarding-four-steps.md) | Accepted | Server, sign-in, mailbox, first sync; the storage note and the password on one screen; server address in the sign-in column; amends 0009 and 0013 | — |
+| 0036 | [A server can be closed to new users](0036-closed-registration.md) | Accepted | `TOWHOM_SIGNIN_NEW_USERS=closed`: an identity without a user is refused and nothing is written; the first claim with the bootstrap code still works; default open | — |
 
 ## Blueprint numbering
 

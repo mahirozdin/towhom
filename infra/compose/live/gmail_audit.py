@@ -325,6 +325,12 @@ def do_list(box, args, state):
     return 0
 
 
+def do_count(box, args, state):
+    folders = box.folders(EVERYTHING)
+    print(sum(box.status(folders[role])['MESSAGES'] for role in EVERYTHING))
+    return 0
+
+
 def do_clean(box, args, state):
     folders = box.folders(('INBOX', 'All', 'Trash'))
     moved = refused = 0
@@ -356,7 +362,7 @@ def do_clean(box, args, state):
     return 1 if refused or spam else 0
 
 
-COMMANDS = {'probe': do_probe, 'snapshot': do_snapshot, 'list': do_list, 'clean': do_clean, 'compare': do_compare}
+COMMANDS = {'probe': do_probe, 'snapshot': do_snapshot, 'list': do_list, 'count': do_count, 'clean': do_clean, 'compare': do_compare}
 
 
 def gmail():
@@ -367,7 +373,7 @@ def main(argv, connect=gmail, state=STATE):
     command, args = (argv[0] if argv else ''), argv[1:]
     allowed = {'snapshot': args in ([], ['--replace']), 'list': len(args) < 2}.get(command, not args)
     if command not in COMMANDS or not allowed:
-        print('usage: gmail_audit.py probe | snapshot [--replace] | list [text] | clean | compare', file=sys.stderr)
+        print('usage: gmail_audit.py probe | snapshot [--replace] | list [text] | count | clean | compare', file=sys.stderr)
         return 2
     values = [os.environ.get(n, '') for n in (ADDRESS, PASSWORD, PEER)]
     if not all(values):

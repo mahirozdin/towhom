@@ -10,3 +10,4 @@
 .env.live
 infra/compose/live/.state
 infra/compose/live/.state-local
+infra/compose/trial/.state

@@ -12,7 +12,9 @@ x-guard: &guard
 
 services:
   idp: *guard
-  stalwart: *guard
+  stalwart:
+    <<: *guard
+    ports: ["127.0.0.1::465"]  # added to the e2e's: the peer of steps 9–32 sends from his own mailbox (P23.09)
   postgres: *guard
   decision-model: *guard
   migrate: *guard

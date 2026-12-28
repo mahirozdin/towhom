@@ -1,6 +1,6 @@
 # Threat model and credential security
 
-> Last updated: 2026-12-27 — P20.27, P20.19, P20.18, P20.17, P20.15
+> Last updated: 2026-12-28 — P23.04, P20.27, P20.19, P20.18, P20.17, P20.15
 > Source: blueprint §14.1–14.3 · Owner of: threats and their controls, the credential vault design, product-account auth and operator access
 
 ToWhom's backend holds full-mailbox credentials for every user, which makes it the highest-value security
@@ -136,7 +136,8 @@ How credentials are collected (TLS only, never logged, explained before submissi
 Fresh self-hosted instance (P16.10, KR42): until claimed, sign-in admits only the identity presenting the one-time
 [admin bootstrap code](../self-hosting/deployment.md#admin-bootstrap-code) (256-bit, SHA-256 stored, shown once), so
 nobody else in the operator's identity provider can take the first account before the operator; no default password
-exists.
+exists. `TOWHOM_SIGNIN_NEW_USERS=closed` (P23.04, [ADR-0036](../adr/0036-closed-registration.md)) keeps the server to the users it has:
+an identity without one is refused before anything is written, whatever the identity provider admits. A misspelt value stops the API.
 
 Crate [`auth`](../../backend/crates/auth/src/lib.rs) (P5.07), two legs:
 
@@ -212,3 +213,20 @@ Crate [`auth`](../../backend/crates/auth/src/lib.rs) (P5.07), two legs:
 - **Storage:** tokens and codes are 256-bit random secrets, redacted in `Debug`, zeroized on drop and stored only
   as SHA-256 hashes; see [Auth sessions](../architecture/data-model.md#auth-sessions) for RLS and roles.
 
+### The owner's trial on one machine
+
+[`trial.sh`](../self-hosting/deployment.md#trial-on-one-machine) (P23.04) puts a real mailbox behind one passphrase in a private network.
+Its sign-in service (`infra/compose/trial/idp.mjs`) is no part of the product images.
+
+| Threat | Control |
+|---|---|
+| Somebody on the internet or the local network reaches the stack | One published port, on `127.0.0.1`; Tailscale Serve in front of it, never Funnel; a port with a Funnel mark is refused, and `up` fails when Serve does not show exactly the trial's entry afterwards |
+| Another device of the private network guesses the passphrase | At least 12 characters; scrypt; constant-time comparison; 5 wrong attempts per 15 minutes for everybody together, counted before the hash is computed, so parallel requests gain nothing |
+| Another website uses up the attempts or frames the page | A form sent from another site is refused uncounted (`Sec-Fetch-Site`); `frame-ancestors 'none'`; no script on the page |
+| A sign-in code goes to somebody else | One registered client and redirect URI, PKCE S256, `iss`, one-time codes of 2 minutes; the token endpoint is reachable from the API only |
+| A stolen identity service opens other systems | Own internal network without internet access, no other secret, read-only, no capabilities |
+| The passphrase leaks from the machine | Read without echo or from standard input; on no command line, in no log and no file, only its hash |
+| The trial damages other projects of the machine | Only its own Serve port is added and removed; no HSTS, which would bind the shared host name on every port |
+
+**Accepted for a trial:** any process of the same user can read the secrets; any device of the private network can make the owner wait
+15 minutes at the sign-in; restarting the sign-in container clears the count; there is no second factor and no backup.

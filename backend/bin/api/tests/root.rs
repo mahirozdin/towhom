@@ -25,6 +25,7 @@ use std::time::{Duration, Instant};
 
 use api::root::{RootConfig, parse_cursor_keys, parse_limit, parse_sign_in};
 use api::webhooks::parse_webhooks;
+use auth::session::NewUsers;
 use events::cursor::{CursorKey, CursorKeyring};
 use futures_util::{SinkExt, StreamExt};
 use service::harness::*;
@@ -81,6 +82,7 @@ fn api_command(envs: &[(&str, String)]) -> Command {
         "TOWHOM_SIGNIN_DATA_REGION",
         "TOWHOM_SIGNIN_LOCALE",
         "TOWHOM_SIGNIN_ORGANIZATION_NAME",
+        "TOWHOM_SIGNIN_NEW_USERS",
         "TOWHOM_VAULT_DATABASE_URL_FILE",
         "TOWHOM_KEK_FILE",
         "TOWHOM_FIELD_ROOTS_FILE",
@@ -1042,6 +1044,8 @@ fn configuration_errors_exit_2_and_a_dead_database_exits_1_without_secrets() {
     let dir = temp_dir("cfg");
     let keys = dir.join("keys");
     std::fs::write(&keys, KEYS).expect("keys");
+    let oidc_secret = dir.join("oidc_secret");
+    std::fs::write(&oidc_secret, OIDC_SECRET).expect("oidc secret");
     let dead = format!("postgres://u:{PASSWORD}@127.0.0.1:1/db");
     let cases: Vec<Case> = vec![
         // No cursor keys.
@@ -1081,6 +1085,19 @@ fn configuration_errors_exit_2_and_a_dead_database_exits_1_without_secrets() {
             ],
             2,
             "TOWHOM_QUOTA_ORGANIZATION",
+        ),
+        // Registration is neither open nor closed (P23.04): never a guess.
+        (
+            [
+                ("DATABASE_URL", dead.clone()),
+                ("TOWHOM_CURSOR_KEYS_FILE", keys.display().to_string()),
+                ("TOWHOM_SIGNIN_NEW_USERS", "close".into()),
+            ]
+            .into_iter()
+            .chain(sign_in_env(&oidc_secret))
+            .collect(),
+            2,
+            "TOWHOM_SIGNIN_NEW_USERS",
         ),
         // Unreachable database.
         (
@@ -1168,6 +1185,29 @@ fn configuration_parsing() {
     );
     assert_eq!(settings.config.defaults.data_region, "eu");
     assert_eq!(settings.config.defaults.locale, "en");
+    // P23.04: unset = open, today's behaviour; only the two words are values.
+    assert_eq!(settings.config.new_users, NewUsers::Open);
+    for (v, want) in [
+        ("open", Some(NewUsers::Open)),
+        (" closed ", Some(NewUsers::Closed)),
+        ("", None),
+        ("Closed", None),
+        ("false", None),
+    ] {
+        let mut with = full.clone();
+        with.push(("TOWHOM_SIGNIN_NEW_USERS", v.to_owned()));
+        let got = parse_sign_in(from(with)).map(|s| s.expect("configured").config.new_users);
+        match want {
+            Some(want) => assert_eq!(got.expect(v), want),
+            None => assert!(
+                got.unwrap_err().contains("TOWHOM_SIGNIN_NEW_USERS"),
+                "{v:?}"
+            ),
+        }
+    }
+    let err =
+        parse_sign_in(from(vec![("TOWHOM_SIGNIN_NEW_USERS", "closed".to_owned())])).unwrap_err();
+    assert!(err.contains("TOWHOM_OIDC_ISSUER"), "{err}");
     assert!(!format!("{settings:?}").contains(OIDC_SECRET));
     let err = parse_sign_in(from(vec![(
         "TOWHOM_OIDC_CLIENT_ID",
