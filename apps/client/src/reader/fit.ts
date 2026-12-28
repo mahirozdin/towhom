@@ -6,6 +6,17 @@
 /** A mail gets no smaller than this; what is still wider scrolls sideways. */
 export const MIN_ZOOM = 0.5;
 
+/** The height a browser gives a frame by itself: what a mail that is sized by the height of its window starts from. */
+const OWN_HEIGHT = 150;
+/** Steps to the height of such a mail: it grows with the frame. */
+const MAX_STEPS = 12;
+const HEIGHT_UNIT = /\d(?:[dls]?v(?:h|b|min|max))\b/i;
+
+/** Whether the styles of the message use the height of its window (vh and its kind). In no window such a text has no size. */
+function usesWindowHeight(root: Element): boolean {
+  return [...root.querySelectorAll('style, [style]')].some((el) => HEIGHT_UNIT.test(el.localName === 'style' ? el.textContent : el.getAttribute('style') ?? ''));
+}
+
 /** Measures the message again and sizes the frame. The place in what scrolls around the frame stays. */
 export function fitFrame(frame: HTMLIFrameElement, shrink: boolean): void {
   const root = frame.contentDocument?.documentElement;
@@ -14,7 +25,8 @@ export function fitFrame(frame: HTMLIFrameElement, shrink: boolean): void {
   const held = box?.style.minHeight ?? '';
   // The box keeps its height while the frame has none: what scrolls around it would lose its place.
   if (box) box.style.minHeight = `${box.offsetHeight}px`;
-  frame.style.height = '0'; // a document is never lower than its frame
+  const tall = usesWindowHeight(root);
+  frame.style.height = tall ? `${OWN_HEIGHT}px` : '0'; // a document is never lower than its frame
   root.style.zoom = '';
   root.style.overflowY = 'hidden'; // a vertical scrollbar would take width from the measure
   let zoom = 1;
@@ -26,8 +38,20 @@ export function fitFrame(frame: HTMLIFrameElement, shrink: boolean): void {
     }
   }
   // WebKit rounds the height of a smaller document down
-  const height = zoom === 1 ? root.scrollHeight : Math.max(root.scrollHeight, Math.ceil(root.getBoundingClientRect().height));
+  const measure = () => (zoom === 1 ? root.scrollHeight : Math.max(root.scrollHeight, Math.ceil(root.getBoundingClientRect().height)));
+  let height = measure();
   frame.style.height = `${height}px`;
+  // The frame follows a mail that grows with it as long as each step is smaller than the one before. Any other would grow
+  // without end: it keeps its first height and scrolls.
+  const first = height;
+  for (let step = 0, last = Infinity; tall && step < MAX_STEPS; step++) {
+    const grown = measure() - height;
+    if (grown <= 0) break;
+    height = grown < last ? height + grown : first;
+    frame.style.height = `${height}px`;
+    if (grown >= last) break;
+    last = grown;
+  }
   const bar = frame.clientHeight - root.clientHeight; // a horizontal scrollbar stands below the message, not on it
   if (bar > 0) frame.style.height = `${height + bar}px`;
   root.style.overflowY = '';

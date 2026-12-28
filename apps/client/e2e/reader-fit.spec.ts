@@ -4,6 +4,7 @@
 //   * the frame is as high as its message after every change of its width, narrower or wider, and keeps the place;
 //   * a mail of a fixed width is made smaller until it fits, to half its size at most; below that it scrolls sideways;
 //   * no second vertical scrollbar in a message, also where scrollbars take room; a short reply gets no empty room;
+//   * text and boxes sized by the height of the window (vh) are not made tiny by a frame that is as high as its message;
 //   * in plain text a web or mail address opens on a click, the source has no links, and each paragraph has its own direction;
 //   * sandbox, policy and document stay the same.
 import { expect, type Page } from '@playwright/test';
@@ -142,6 +143,48 @@ test('a very long line gets no smaller than half and scrolls sideways', async ({
 test('a short HTML reply takes no more room than it needs', async ({ page }) => {
   await start(page, 1440, 900);
   await open(page, 'short');
+  await whole(page);
+  expect((await measure(page)).height).toBeLessThan(60);
+});
+
+/** The size of the text of an element in the message, in pixels. */
+const fontOf = (page: Page, selector: string) => page.frameLocator(FRAME).locator(selector).first().evaluate((el) => Number.parseFloat(getComputedStyle(el).fontSize));
+
+test('text sized by the height of the window can be read, at every width', async ({ page }) => {
+  await start(page, 1440, 900);
+  await open(page, 'tall');
+  // 10 % of the 150 px that a frame has by itself
+  await expect.poll(() => fontOf(page, 'div')).toBeGreaterThanOrEqual(14);
+  for (const width of [390, 1100]) {
+    await page.setViewportSize({ width, height: 900 });
+    await expect.poll(async () => { const m = await measure(page); return [m.sideways, m.down, m.below >= 0]; }).toEqual([0, 0, true]);
+    expect(await fontOf(page, 'div'), `${width}`).toBeGreaterThanOrEqual(14);
+    expect((await measure(page)).height, `${width}`).toBeLessThanOrEqual(200);
+  }
+});
+
+test('a heading that grows with the frame leaves the message whole', async ({ page }) => {
+  await start(page, 390, 844);
+  await open(page, 'banner');
+  await whole(page);
+  expect(await fontOf(page, 'h1')).toBeGreaterThanOrEqual(15);
+  await scrollToEnd(page);
+});
+
+test('a box as high as the window does not grow without end', async ({ page }) => {
+  await start(page, 1440, 900);
+  await open(page, 'cover');
+  const first = (await measure(page)).height;
+  expect(first).toBeGreaterThanOrEqual(150);
+  expect(first).toBeLessThan(400);
+  await page.setViewportSize({ width: 700, height: 900 });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expect.poll(async () => (await measure(page)).height).toBe(first);
+});
+
+test('a share of the page, and the letters vh in a text, take no more room than they need', async ({ page }) => {
+  await start(page, 1440, 900);
+  await open(page, 'full');
   await whole(page);
   expect((await measure(page)).height).toBeLessThan(60);
 });

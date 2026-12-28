@@ -395,7 +395,9 @@ host puts a white ground with `color-scheme: light` behind it in both themes. Sa
 (a `ResizeObserver` in `ReaderFrame.tsx`), the frame becomes as high as its message, and what scrolls around it keeps its place. An
 HTML message wider than the frame gets a `zoom` on its root element, at least 0.5; what is still wider scrolls sideways. The document,
 CSP and sandbox stay byte for byte the same. When only the scrollbar beside the message leaves, nothing is measured again: height and
-width would change each other without end. In a `text` body `policy.ts` (`textToHtml`) makes at most 1000 http(s) and mail addresses
+width would change each other without end. A mail whose styles use the height of the window (`vh` and its kind) is measured from
+150 px, the height a browser gives a frame, never from none: its text would shrink with the frame. The frame follows such a mail while
+it comes to rest, else keeps its first height and scrolls. In a `text` body `policy.ts` (`textToHtml`) makes at most 1000 http(s) and mail addresses
 links, each part escaped by itself and the whole sanitized; the source of a message and a simplified copy have none, and each
 paragraph takes the direction of its own text (`apps/client/tests/reader-links.test.ts`, `apps/client/e2e/reader-fit.spec.ts`).
 
