@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// The local mail server of steps 1–8 of the live acceptance (P23.05, docs/development/live-mvp/p23-live-acceptance.md): a
+// The local mail server of the live acceptance (P23.05, P23.09, docs/development/live-mvp/p23-live-acceptance.md): a
 // Stalwart with the synthetic users alice (the mailbox of the run) and bob, started by infra/compose/live/live.sh up --local.
 // Wrong passwords, a password change, a stopped server and bulk actions would lock or change a real mailbox. So everything here
 // refuses to work outside `live.sh walk --local`, and it reaches the server only through the container of that stack.
@@ -17,7 +17,7 @@ export const HOST = 'mail.towhom.test';
 const PROJECT = 'towhom-live-local';
 
 function local(name: string): string {
-  if (process.env['LIVE_LOCAL'] !== '1') throw new Error('steps 1–8 run on the local mail server only (live.sh walk --local)');
+  if (process.env['LIVE_LOCAL'] !== '1') throw new Error('this is for the local mail server only (live.sh walk --local)');
   return join(stateDir(), name);
 }
 const secret = (name: string) => readFileSync(local(name), 'utf8').trim();
@@ -35,6 +35,8 @@ function container(): string {
 }
 /** The published port; it changes with every start of the server. */
 const port = (inside: number) => docker('port', container(), `${inside}/tcp`).split('\n').find((l) => l.startsWith('127.0.0.1:'))?.slice('127.0.0.1:'.length) ?? '';
+
+export const mailPort = () => port(993);
 
 function provision(command: string, args: string[], o: { user?: string; input?: string; password?: string } = {}): string {
   return execFileSync('python3', ['-I', resolve(CLIENT, '../../infra/compose/e2e/provision.py'), command, ...args], {
@@ -69,11 +71,17 @@ export interface Held {
   folder: string;
   subject: string;
   id: string;
+  from: string;
+  /** The Message-ID it answers. */
+  answers: string;
   flags: string[];
   text: string;
+  files: { name: string; sha256: string }[];
 }
 /** What the mail server holds, read without changing a flag. */
 export const held = (user = USER): Held[] => JSON.parse(provision('dump', [port(993), local('pki/ca.pem')], { user })) as Held[];
+/** Sends a whole message from bob to alice, over the mail server's own submission. */
+export const submitFromPeer = (raw: string) => void provision('submit', [port(465), local('pki/ca.pem'), USER], { user: PEER, input: raw });
 /** The folders that hold a message whose subject contains `part`, one entry per copy. */
 export const foldersOf = (part: string, user = USER): string[] => held(user).filter((m) => m.subject.includes(part)).map((m) => m.folder.toUpperCase() === 'INBOX' ? 'INBOX' : m.folder).sort();
 
@@ -110,6 +118,29 @@ export const bodyOf = (page: Page) => page.frameLocator('article.reader iframe.r
 export async function openInbox(page: Page): Promise<void> {
   await expect(page.locator(MAILBOX)).toHaveAttribute('data-state', 'connected', { timeout: 120_000 });
   await openFolder(page, 'inbox');
+}
+
+/**
+ * How long the list is, not how many of its rows are drawn. Of a list longer than a page the app keeps only the first page
+ * after new mail and gives no length (-1): that is no lost row, so it counts as endless.
+ */
+export async function listLength(page: Page): Promise<number> {
+  const item = page.locator('.mail-list .inbox-item').first();
+  const size = await item.count() === 0 ? 0 : Number(await item.getAttribute('aria-setsize'));
+  return size === -1 ? Infinity : size;
+}
+
+/** Loads the whole list on the screen, page by page, and goes back to its top; how many rows it has. */
+export async function wholeList(page: Page): Promise<number> {
+  const list = page.locator('.mail-list .inbox');
+  await expect(async () => {
+    await list.evaluate((el) => { el.scrollTop = el.scrollHeight; });
+    const size = await listLength(page);
+    expect(size > 0 && size < Infinity, 'every page is there').toBe(true);
+  }).toPass({ timeout: 300_000, intervals: [100] });
+  const size = await listLength(page);
+  await list.evaluate((el) => { el.scrollTop = 0; });
+  return size;
 }
 
 /** Ticks these rows and nothing else. */

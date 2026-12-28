@@ -787,7 +787,7 @@ Full specification per task: [p23-live-acceptance.md](docs/development/live-mvp/
 - [x] **P23.01 — Live test kit in the repository.** [Detail](docs/todo/archive.md).
 - [x] ⛓P23.01 **P23.05 — The local-server part of the acceptance.** [Detail](docs/todo/archive.md).
 - [x] ⛓P23.05 **P23.06 — Close F1 and F2 before the live run.** [Detail](docs/todo/archive.md).
-- [ ] ⛓P23.06 **P23.09 — Steps 9–32 written and tried on the local server.** Web and desktop, with the guards for tagged mail; no real account. [Spec](docs/development/live-mvp/p23-live-acceptance.md#p2309--steps-932-written-and-tried-on-the-local-server).
+- [x] ⛓P23.06 **P23.09 — Steps 9–32 written and tried on the local server.** Web and desktop, with the guards for tagged mail; no real account. [Spec](docs/development/live-mvp/p23-live-acceptance.md#p2309--steps-932-written-and-tried-on-the-local-server).
 - [ ] ⛓P23.09 **P23.02 — The acceptance checklist and its run on web and desktop.** Steps 9–32 on the live account, each with a recorded result; needs the ignored `.env.live`. Also closes the open live acceptance of P23.01b. [Spec](docs/development/live-mvp/p23-live-acceptance.md#p2302--the-acceptance-checklist-and-its-run-on-web-and-desktop).
 - [ ] ⛓P23.02 **P23.03 — Fix findings, update docs and the record.** No open blocker or major finding; the docs match the product. [Spec](docs/development/live-mvp/p23-live-acceptance.md#p2303--fix-findings-update-docs-and-the-record).
 - [x] ⛓P23.05 **P23.04 — The owner's trial address.** Private-network address with a passphrase sign-in and closed registration. [Spec](docs/development/live-mvp/p23-live-acceptance.md#p2304--the-owners-trial-address). Kritik yol.

@@ -6,12 +6,13 @@
 #
 #   live.sh up                         check .env.live, build the images, start the stack; prints its address and nothing else
 #   live.sh status                     service states, number of messages in the ToWhom database, time left of the keepalive
-#   live.sh walk [web|desktop [STEP]]  the acceptance spec on that surface (default: both); needs a snapshot (gmail_audit.py)
+#   live.sh walk [web|desktop|end [STEP]]  the acceptance spec on that surface, `end` = step 32 (default: all three); needs a
+#                                      snapshot (gmail_audit.py). The step's number alone goes to the terminal
 #   live.sh down                       containers, volumes, networks, images and state; fails when anything is left
 #
-# --local after the command (P23.05): the same for steps 1–8, which could lock, train or bulk-change a real account. Its stack
-# is towhom-live-local, with the synthetic mail server of the self-host e2e; it neither needs nor reads .env.live. Both stacks
-# can stand side by side.
+# --local after the command (P23.05): steps 1–8, which could lock, train or bulk-change a real account, and steps 9–32 without
+# one (P23.09). Its stack is towhom-live-local, with the synthetic mail server of the self-host e2e; it neither needs nor reads
+# .env.live. Both stacks can stand side by side.
 #
 # Everything a run writes is in infra/compose/live/.state/ (.state-local/), 0700, git-ignored, outside the Docker build
 # context. `up` puts the one-time setup code there (setup-code). Exit 2 = refused before anything was changed.
@@ -262,9 +263,9 @@ cmd_status() {
 cmd_walk() {
   local surfaces=() only=() run=() s
   case "${1:-}" in
-    '') surfaces=(web desktop) ;;
-    web | desktop) surfaces=("$1") ;;
-    *) refuse "walk takes web or desktop" ;;
+    '') surfaces=(web desktop end) ;;
+    web | desktop | end) surfaces=("$1") ;;
+    *) refuse "walk takes web, desktop or end" ;;
   esac
   if [ -n "${2:-}" ]; then
     [[ "$2" =~ ^[0-9]{1,2}$ ]] || refuse "a step is a number"
@@ -306,5 +307,5 @@ case "$command" in
   status) cmd_status ;;
   walk) cmd_walk "$@" ;;
   down) cmd_down ;;
-  *) echo "usage: live.sh up | status | walk | down [--local] [web|desktop [STEP]]" >&2; exit 2 ;;
+  *) echo "usage: live.sh up | status | walk | down [--local] [web|desktop|end [STEP]]" >&2; exit 2 ;;
 esac

@@ -49,6 +49,15 @@ it('a failed step shows its number and no word of the page', () => {
   expect(statSync(join(work, 'state', 'walk.log')).mode & 0o777).toBe(0o600);
 }, TIMEOUT);
 
+it('a step can only ask for a message of the peer', () => {
+  const r = walk(`test('28 [W] x', () => {
+    console.log('the peer sends now: Yeni web 2');
+    console.log('the peer sends now: ${MAIL}');
+    console.log('the peer sends now: Yeni web 2\\n${MAIL}');
+  });`);
+  expect(r.out, r.err).toBe('the peer sends now: Yeni web 2\nweb step 28 PASS\n');
+}, TIMEOUT);
+
 it('an error outside a step says only that the run failed', () => {
   const r = walk(`test('5 [W] x', () => {});\nthrow new Error('${MAIL}');`);
   expect(r.out, r.err).toBe('the run itself FAILED\n');

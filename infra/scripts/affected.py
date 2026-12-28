@@ -57,7 +57,7 @@ SMOKE_RULES = [(re.compile(p), set(s.split())) for p, s in [
     (r'^backend/', 'app selfhost'),
     (r'^apps/shell-capacitor/|^apps/client/tests/|^apps/client/src/.*\.test\.[cm]?[jt]sx?$', ''),
     (r'^apps/client/(e2e/.*-android\.spec\.ts|e2e/android-support\.ts|playwright\.mobile\.config\.ts)$', ''),
-    (r'^apps/client/(e2e/live(\.spec|-support|-reporter|-local)\.ts|playwright\.live\.config\.ts)$', ''),
+    (r'^apps/client/(e2e/live(\.spec|-support|-reporter|-local|-run)\.ts|playwright\.live\.config\.ts)$', ''),
     (r'^apps/client/(e2e/selfhost\.spec\.ts|playwright\.selfhost\.config\.ts)$', 'selfhost'),
     (r'^apps/client/(e2e/html-corpus(-electron)?\.spec\.ts|e2e/corpus-support\.ts|playwright\.corpus\.config\.ts)$', 'corpus'),
     (r'^apps/client/(e2e/(perf|startup)(-electron)?\.spec\.ts|e2e/(perf|startup)-(support\.ts|baseline\.json)|e2e/bench-turn\.ts'

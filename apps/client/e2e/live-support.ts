@@ -4,15 +4,17 @@
 // here, because a mistake would touch or show somebody's mail:
 //   * openMessage and act work only once "When I open a message" was set to manual and read back in this profile: the
 //     default marks a message read, and archiving opens the next one, which is usually real mail;
-//   * act, openMessage and send check their target and press the button in one task of the page: nothing can be rendered in between;
+//   * act, pressKey, reply, pressFile, openMessage, openDraft, attach, discard and send check their target and press the button in one task of the page: nothing can be rendered in between;
 //   * compose writes the subject first: autosave could otherwise put an untagged draft into the mailbox;
 //   * shot hides everything, shows only what is proven (our tagged mail, the app's own texts), looks again after the picture
 //     was taken, and only then writes the file. What appears in between was never shown, so it is hidden.
 // A message is ours when its subject starts with `[ToWhom test]` after reply and forward prefixes, and its sender, where the
 // app shows an address, is the live account or the peer. Errors name the rule that refused, never what was on the screen.
 // tests/live-support.test.tsx runs all of this over the real <App/>; infra/compose/live/live.sh walk runs it live.
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { X509Certificate, createHash } from 'node:crypto';
+import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { connect } from 'node:tls';
 import { chromium, expect, request, type Page } from '@playwright/test';
 import en from '../src/i18n/locales/en.json' with { type: 'json' };
 import tr from '../src/i18n/locales/tr.json' with { type: 'json' };
@@ -24,7 +26,7 @@ export const TAG = '[ToWhom test]';
 const PREFIX = /^(?:\s*(?:re|fwd?|aw|wg|ynt|[iİ]\u0307?lt)\s*(?:\[\d+\])?\s*:\s*)+/iu;
 
 /** What this file needs of a page; the test gives one over jsdom. */
-export type LivePage = Pick<Page, 'evaluate' | 'click' | 'fill' | 'selectOption' | 'waitForSelector' | 'waitForTimeout' | 'frames' | 'screenshot'>;
+export type LivePage = Pick<Page, 'evaluate' | 'click' | 'fill' | 'selectOption' | 'waitForSelector' | 'waitForTimeout' | 'frames' | 'screenshot' | 'setInputFiles'>;
 
 export class LiveRefusal extends Error {
   override name = 'LiveRefusal';
@@ -46,13 +48,20 @@ export function ownAddresses(env: NodeJS.ProcessEnv = process.env): readonly str
 const ACTIONS = ['archive', 'trash', 'star', 'unstar', 'read', 'unread', 'move'] as const;
 export type LiveAction = (typeof ACTIONS)[number];
 
+/** As a Turkish Q keyboard types them (P21.10): `#` is AltGr+3. */
+const KEYS = { E: { key: 'e', code: 'KeyE' }, '#': { key: '#', code: 'Digit3', modifierAltGraph: true } } as const;
+export type LiveKey = keyof typeof KEYS;
+
 type Task =
   | { do: 'open'; subject: string }
+  | { do: 'draft'; subject: string }
   | { do: 'act'; press: string }
+  | { do: 'key'; key: LiveKey }
+  | { do: 'composer'; press: string | null }
   | { do: 'send'; press: string }
   | { do: 'cover' | 'check'; app: readonly string[]; frames: readonly string[] }
   | { do: 'uncover' };
-type Job = Task & { tag: string; prefix: string; own: readonly string[] };
+type Job = Task & { keys: typeof KEYS; tag: string; prefix: string; own: readonly string[] };
 /** `ok`, `absent` (the button is not there now), or why it was refused. */
 type Answer = string;
 
@@ -91,7 +100,15 @@ export function inPage(job: Job): Answer {
     return rows.length > 1 ? 'more than one tagged row has this subject' : press(rows[0]);
   }
 
-  if (job.do === 'act') {
+  if (job.do === 'draft') {
+    const rows = all('.draft-list [data-draft-id]').filter((r) => {
+      const subject = r.querySelector('.inbox-subject')?.textContent;
+      return tagged(subject) && subject?.includes(job.subject);
+    });
+    return rows.length > 1 ? 'more than one tagged draft has this subject' : press(rows[0]?.querySelector<HTMLElement>('button.inbox-row'));
+  }
+
+  if (job.do === 'act' || job.do === 'key') {
     if (all('.mail-actions-bulk').length > 0) return 'rows are ticked: the action would not be for the open message';
     const [reader, second] = all('article.reader');
     if (!reader || second) return 'not exactly one message is open';
@@ -100,13 +117,17 @@ export function inPage(job: Job): Answer {
     const card = openedCard(reader);
     if (!card) return 'which message is open is not certain';
     if (!fromUs(card)) return 'the open message is not from the live account or the peer';
-    return press(document.querySelector<HTMLElement>(`.reader-bar ${job.press}`));
+    if (job.do === 'act') return press(document.querySelector<HTMLElement>(job.press));
+    if (all('form.composer, [aria-modal="true"]').length > 0) return 'something else takes the keys';
+    document.body.dispatchEvent(new KeyboardEvent('keydown', { ...job.keys[job.key], bubbles: true, cancelable: true }));
+    return 'ok';
   }
 
-  if (job.do === 'send') {
+  if (job.do === 'send' || job.do === 'composer') {
     const [form, second] = all('form.composer');
     if (!form || second) return 'not exactly one composer is open';
     if (!tagged(form.querySelector<HTMLInputElement>('#composer-subject')?.value)) return 'the subject has no tag';
+    if (job.do === 'composer') return job.press === null ? 'ok' : press(form.querySelector<HTMLElement>(job.press));
     const field = (name: string) => form.querySelector(`[data-field="${name}"]`);
     if (!field('to')?.hasAttribute('data-value')) return 'the recipients cannot be read';
     const written = ['to', 'cc', 'bcc'].flatMap((name) => (field(name)?.getAttribute('data-value') ?? '').split(/[,;\n]/)).map((a) => a.trim()).filter((a) => a !== '');
@@ -198,7 +219,7 @@ export function inPage(job: Job): Answer {
 }
 
 const run = (page: LivePage, own: readonly string[], task: Task): Promise<Answer> =>
-  page.evaluate(inPage, { ...task, tag: TAG, prefix: PREFIX.source, own } as Job);
+  page.evaluate(inPage, { ...task, keys: KEYS, tag: TAG, prefix: PREFIX.source, own } as Job);
 
 /** Asks until the answer is not `absent` any more. */
 async function pressed(page: LivePage, own: readonly string[], task: Task, what: string, tries = 50): Promise<void> {
@@ -247,13 +268,51 @@ export async function openMessage(page: LivePage, subject: string, own = ownAddr
 export async function act(page: LivePage, action: LiveAction, folder?: string, own = ownAddresses()): Promise<void> {
   needManual(page);
   if (!ACTIONS.includes(action) || (action === 'move') !== (folder !== undefined && /^[\w-]+$/.test(folder))) refuse('no such action');
-  const button = `[data-action="${action}"]`;
+  const button = `.reader-bar [data-action="${action}"]`;
   const first = await run(page, own, { do: 'act', press: button });
   if (first === 'absent') { // in the More menu
-    await pressed(page, own, { do: 'act', press: '[data-action="more"]' }, 'more', 0);
+    await pressed(page, own, { do: 'act', press: '.reader-bar [data-action="more"]' }, 'more', 0);
     await pressed(page, own, { do: 'act', press: button }, action);
   } else if (first !== 'ok') refuse(`${action}: ${first}`);
-  if (folder !== undefined) await pressed(page, own, { do: 'act', press: `[data-folder-target="${folder}"]` }, action);
+  if (folder !== undefined) await pressed(page, own, { do: 'act', press: `.reader-bar [data-folder-target="${folder}"]` }, action);
+}
+
+/** A shortcut that changes the open message. */
+export async function pressKey(page: LivePage, key: LiveKey, own = ownAddresses()): Promise<void> {
+  needManual(page);
+  await pressed(page, own, { do: 'key', key }, `key ${key}`);
+}
+
+/** Answers the open message; its composer opens. */
+export async function reply(page: LivePage, own = ownAddresses()): Promise<void> {
+  needManual(page);
+  await pressed(page, own, { do: 'act', press: '.reply-actions [data-action="reply"]' }, 'reply');
+}
+
+/** Shows or saves a file of the open message. */
+export async function pressFile(page: LivePage, name: string, what: 'preview' | 'save', own = ownAddresses()): Promise<void> {
+  needManual(page);
+  if (/["\\]/.test(name)) refuse('no such file name');
+  const card = `article.reader .attachment:has(.attachment-open[title="${name}"])`;
+  await pressed(page, own, { do: 'act', press: `${card} [data-action="attachment-${what}"]` }, `file ${what}`);
+}
+
+/** Goes on with the one tagged draft whose subject contains `subject`. */
+export async function openDraft(page: LivePage, subject: string, own = ownAddresses()): Promise<void> {
+  await page.click('[data-library="drafts"]');
+  await pressed(page, own, { do: 'draft', subject }, 'draft');
+  await page.waitForSelector('#composer-subject');
+}
+
+/** Puts files into the open tagged draft. */
+export async function attach(page: LivePage, paths: string[], own = ownAddresses()): Promise<void> {
+  await pressed(page, own, { do: 'composer', press: null }, 'attach', 0);
+  await page.setInputFiles('#composer-attach', paths);
+}
+
+/** Deletes the open tagged draft. */
+export async function discard(page: LivePage, own = ownAddresses()): Promise<void> {
+  await pressed(page, own, { do: 'composer', press: '[data-action="composer-delete"]' }, 'discard', 0);
 }
 
 export interface LiveMail {
@@ -350,7 +409,12 @@ const stateFile = (name: string) => readFileSync(join(stateDir(), name), 'utf8')
 export interface Surface {
   page: Page;
   close(): Promise<void>;
+  /** Without a network, until it is called with false; it ends with the surface. */
+  offline(on: boolean): Promise<void>;
 }
+
+/** The next opening of this surface starts as on a device that never saw the app. */
+export const forgetProfile = (surface: 'web' | 'desktop') => rmSync(join(stateDir(), `profile-${surface}`), { recursive: true, force: true });
 
 /** The browser and the shell get no mail credential. */
 const withoutCredentials = (env: NodeJS.ProcessEnv): Record<string, string> =>
@@ -376,13 +440,35 @@ async function goOn(page: Page, left: () => Promise<boolean>): Promise<void> {
   await page.click(CONTINUE);
 }
 
+/**
+ * Accepts exactly the certificates the stack answers with: ToWhom's (signed by Caddy's own CA) and the identity provider's.
+ * Playwright's `ignoreHTTPSErrors` does not reach the service worker, and without that the app cannot be opened offline.
+ */
+async function acceptCertificates(): Promise<string> {
+  const { hostname, port } = new URL(stateFile('url'));
+  const idp = /^idp=(\d+)$/m.exec(stateFile('ports'))?.[1];
+  const pins = await Promise.all([port, idp].map(async (at) => {
+    const raw = await new Promise<Buffer>((resolve, reject) => {
+      const s = connect({ host: hostname, port: Number(at), servername: hostname, rejectUnauthorized: false }, () => {
+        const { raw: der } = s.getPeerCertificate();
+        s.destroy();
+        resolve(der);
+      });
+      s.on('error', reject);
+    });
+    return createHash('sha256').update(new X509Certificate(raw).publicKey.export({ type: 'spki', format: 'der' })).digest('base64');
+  }));
+  return `--ignore-certificate-errors-spki-list=${pins.join()}`;
+}
+
 /** The web client in Chromium. No remote-debugging port: Playwright talks to it over a pipe, so no other process can. */
 export async function openWeb(): Promise<Surface> {
   const context = await chromium.launchPersistentContext(join(stateDir(), 'profile-web'), {
-    ignoreHTTPSErrors: true, viewport: { width: 1440, height: 900 }, env: withoutCredentials(process.env),
+    args: [await acceptCertificates()], viewport: { width: 1440, height: 900 }, env: withoutCredentials(process.env),
     downloadsPath: join(stateDir(), 'downloads'), ...(chromePath ? { executablePath: chromePath } : {}),
   });
   const close = () => context.close();
+  const offline = (on: boolean) => context.setOffline(on);
   try {
     const page = context.pages()[0] ?? await context.newPage();
     await page.goto(`${stateFile('url')}/`);
@@ -390,12 +476,15 @@ export async function openWeb(): Promise<Surface> {
     const signedIn = page.locator(SIGNED_IN);
     if (!await signedIn.isVisible()) await goOn(page, () => signedIn.isVisible());
     await signedIn.waitFor({ timeout: 60_000 });
-    return { page, close };
+    return { page, close, offline };
   } catch (e) {
     await close();
     throw e;
   }
 }
+
+/** Built once in a run of Playwright. */
+let built = false;
 
 /** The desktop shell with the official build of the client; the server is entered as a self-hosting user does (as in selfhost.spec.ts). */
 export async function openDesktop(): Promise<Surface> {
@@ -404,7 +493,8 @@ export async function openDesktop(): Promise<Surface> {
   const dist = join(work, 'desktop-dist');
   for (const name of ['TOWHOM_BACKEND_ORIGIN', 'VITE_TOWHOM_BACKEND']) Reflect.deleteProperty(process.env, name);
   const { build } = await import('vite');
-  await build({ configFile: join(CLIENT, 'vite.config.ts'), root: CLIENT, logLevel: 'silent', build: { outDir: dist, emptyOutDir: true, sourcemap: false } });
+  if (!built) await build({ configFile: join(CLIENT, 'vite.config.ts'), root: CLIENT, logLevel: 'silent', build: { outDir: dist, emptyOutDir: true, sourcemap: false } });
+  built = true;
   const x = await virtualDisplay();
   const browserSide = await request.newContext({ ignoreHTTPSErrors: true });
   const app = await launchShell(withoutCredentials(shellEnv({ dist, userData: join(work, 'profile-desktop'), page: '/index.html', work, display: x?.display ?? null })))
@@ -417,6 +507,7 @@ export async function openDesktop(): Promise<Surface> {
     await browserSide.dispose();
     x?.stop();
   };
+  const offline = (on: boolean) => app.context().setOffline(on);
   try {
     await app.evaluate(({ session, shell }, host) => {
       // the certificate of the stack comes from Caddy's own CA: accepted for this host only
@@ -427,7 +518,7 @@ export async function openDesktop(): Promise<Surface> {
     }, new URL(url).hostname);
     const page = await app.firstWindow();
     await page.locator(`${SIGNED_IN}, ${CONTINUE}`).first().waitFor({ timeout: 60_000 });
-    if (await page.locator(SIGNED_IN).isVisible()) return { page, close };
+    if (await page.locator(SIGNED_IN).isVisible()) return { page, close, offline };
     const opened = () => app.evaluate(() => (globalThis as { __opened?: string[] }).__opened ?? []);
     await page.click('[data-action="server-change"]');
     await page.fill('#signin-server-address', `${url}/api`);
@@ -443,7 +534,7 @@ export async function openDesktop(): Promise<Surface> {
     }
     await app.evaluate(({ app: a }, to) => a.emit('open-url', { preventDefault: () => undefined }, to), next);
     await page.locator(SIGNED_IN).waitFor({ timeout: 60_000 });
-    return { page, close };
+    return { page, close, offline };
   } catch (e) {
     await close();
     throw e;

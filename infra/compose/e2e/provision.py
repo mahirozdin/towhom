@@ -9,20 +9,24 @@
   provision.py seed      IMAP_PORT CA_PEM SUBJECT TOKEN  one message in alice's INBOX over IMAPS (verified chain)
   provision.py find      IMAP_PORT CA_PEM SUBJECT        exit 0 when alice's INBOX holds a message with SUBJECT
   provision.py append    IMAP_PORT CA_PEM FOLDER EPOCH   the message on standard input into FOLDER (made if missing), received then (P23.05)
-  provision.py dump      IMAP_PORT CA_PEM                every message as JSON: folder, subject, Message-ID, flags, text (P23.05)
+  provision.py dump      IMAP_PORT CA_PEM                every message as JSON: folder, subject, sender, Message-ID, the one it
+                                                         answers, flags, text, files with their SHA-256 (P23.05, P23.09)
+  provision.py submit    SMTP_PORT CA_PEM RECIPIENT      sends the message on standard input over SMTPS (P23.09)
 
-Environment: STALWART_ADMIN (admin:password), E2E_MAIL_PASSWORD (both users' password), E2E_MAIL_USER (append and
-dump only: whose mailbox, default alice; seed and find are always alice's). The calls are the ones the provider contract
+Environment: STALWART_ADMIN (admin:password), E2E_MAIL_PASSWORD (both users' password), E2E_MAIL_USER (append,
+dump and submit only: whose mailbox, default alice; seed and find are always alice's). The calls are the ones the provider contract
 suites make (backend/crates/provider-imap/tests/stalwart_contract.rs). Stalwart applies the first two steps after a
 restart, which run.sh does in between.
 """
 import base64
 import email
 import email.policy
+import hashlib
 import imaplib
 import json
 import os
 import re
+import smtplib
 import ssl
 import sys
 import time
@@ -155,6 +159,14 @@ def append(port: str, ca_pem: str, folder: str, received: str) -> None:
         sys.exit(f'IMAP APPEND answered {typ}')
 
 
+def submit(port: str, ca_pem: str, recipient: str) -> None:
+    ctx = ssl.create_default_context(cafile=ca_pem)
+    ctx.check_hostname = False
+    with smtplib.SMTP_SSL('127.0.0.1', int(port), context=ctx, timeout=30) as conn:
+        conn.login(chosen_user(), os.environ['E2E_MAIL_PASSWORD'])
+        conn.sendmail(chosen_user(), [recipient], sys.stdin.buffer.read())
+
+
 def dump(port: str, ca_pem: str) -> None:
     conn = imap(port, ca_pem, chosen_user())
     out = []
@@ -170,7 +182,10 @@ def dump(port: str, ca_pem: str) -> None:
             msg = email.message_from_bytes(part[1], policy=email.policy.default)
             body = msg.get_body(('plain', 'html'))
             out.append({'folder': name.decode().strip('"'), 'subject': str(msg['Subject'] or ''), 'id': str(msg['Message-ID'] or ''),
-                        'flags': [f.decode() for f in imaplib.ParseFlags(part[0])], 'text': body.get_content() if body else ''})
+                        'from': str(msg['From'] or ''), 'answers': str(msg['In-Reply-To'] or ''),
+                        'flags': [f.decode() for f in imaplib.ParseFlags(part[0])], 'text': body.get_content() if body else '',
+                        'files': [{'name': a.get_filename() or '', 'sha256': hashlib.sha256(a.get_payload(decode=True) or b'').hexdigest()}
+                                  for a in msg.iter_attachments()]})
     conn.logout()
     print(json.dumps(out))
 
@@ -178,4 +193,4 @@ def dump(port: str, ca_pem: str) -> None:
 if __name__ == '__main__':
     cmd, args = sys.argv[1], sys.argv[2:]
     {'wait': wait, 'bootstrap': bootstrap, 'accounts': accounts, 'password': password, 'seed': seed, 'find': find,
-     'append': append, 'dump': dump}[cmd](*args)
+     'append': append, 'submit': submit, 'dump': dump}[cmd](*args)

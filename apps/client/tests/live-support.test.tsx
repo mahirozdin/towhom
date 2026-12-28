@@ -8,7 +8,9 @@ import { existsSync, mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { type LivePage, OutageWatch, TAG, act, compose, openMessage, ownAddresses, requireManualMarkOnOpen, send, shot } from '../e2e/live-support';
+import {
+  type LivePage, OutageWatch, TAG, act, attach, compose, discard, openDraft, openMessage, ownAddresses, pressFile, pressKey, reply, requireManualMarkOnOpen, send, shot,
+} from '../e2e/live-support';
 import { replySubject } from '../src/composer/reply';
 import { step } from './act-support';
 import { ACC, cleanUpApps, mailbox, openApp, type Mail, type MountedApp, type Net } from './app-support';
@@ -335,6 +337,43 @@ describe('opening and changing mail', () => {
     await expect(act(a.page, 'move', undefined, OWN)).rejects.toThrow(/no such action/);
   }, TIMEOUT);
 
+  it('presses the archive and delete keys for the open tagged message only', async () => {
+    const a = await start([ours('m-1', 30), mail('m-2', 20)]);
+    await expect(pressKey(a.page, 'E', OWN)).rejects.toThrow(/manual/);
+    await requireManualMarkOnOpen(a.page);
+    await openMessage(a.page, 'Deneme m-1', OWN);
+    await a.shown('article.reader');
+    await pressKey(a.page, 'E', OWN);
+    await a.until(() => a.el.querySelector('#reader-subject')?.textContent === 'Fatura m-2');
+    for (const key of ['E', '#'] as const) await expect(pressKey(a.page, key, OWN)).rejects.toThrow(/not a tagged one/);
+    await a.until(() => a.actions().length > 0);
+    await a.settle();
+    expect(a.actions()).toHaveLength(1);
+    expect(JSON.stringify(a.actions()[0])).toContain('m-1');
+  }, TIMEOUT);
+
+  it('answers and saves the files of a tagged message of the run only', async () => {
+    const attachments = [{ part_id: '2', filename: 'Çizelge.txt', content_type: 'text/plain', size: 12, inline: false }];
+    const a = await start([ours('m-1', 30, `${TAG} Deneme m-1`, { attachments }), mail('m-2', 20, { attachments }), mail('m-3', 10, { subject: `${TAG} from a stranger` })]);
+    await requireManualMarkOnOpen(a.page);
+    for (const [id, why] of [['m-2', /not a tagged one/], ['m-3', /not from the live account/]] as const) {
+      await a.press(row(id));
+      await a.shown('article.reader');
+      await a.until(() => a.el.querySelector(row(id))?.getAttribute('aria-current') === 'true');
+      await expect(reply(a.page, OWN)).rejects.toThrow(why);
+      await expect(pressFile(a.page, 'Çizelge.txt', 'preview', OWN)).rejects.toThrow(why);
+    }
+    expect(a.el.querySelector('form.composer, .file-preview')).toBeNull();
+    await openMessage(a.page, 'Deneme m-1', OWN);
+    await a.until(() => a.el.querySelector('#reader-subject')?.textContent?.includes('m-1') === true);
+    await expect(pressFile(a.page, 'Başka.txt', 'preview', OWN)).rejects.toThrow(/absent/);
+    await pressFile(a.page, 'Çizelge.txt', 'preview', OWN);
+    await a.shown('.file-preview');
+    await a.press('[data-action="file-close"]');
+    await reply(a.page, OWN);
+    await a.shown('form.composer[data-mode="reply"]');
+  }, TIMEOUT);
+
   it('refuses a tagged message of a stranger, and ticked rows', async () => {
     const a = await start([mail('m-1', 30, { subject: `${TAG} from a stranger` }), ours('m-2', 20)]);
     await requireManualMarkOnOpen(a.page);
@@ -366,6 +405,30 @@ describe('writing', () => {
     await expect(compose(a.page, { subject: 'Merhaba', to: PEER, body: '' }, OWN)).rejects.toThrow(/no tag/);
     await expect(compose(a.page, { subject: `${TAG} x`, to: 'third@towhom.test', body: '' }, OWN)).rejects.toThrow(/recipient/);
     expect(a.el.querySelector('form.composer')).toBeNull();
+  }, TIMEOUT);
+
+  it('opens, fills and discards a tagged draft only', async () => {
+    const a = await start([ours('m-1', 30)]);
+    const setInputFiles = vi.fn(async () => undefined);
+    Object.assign(a.page, { setInputFiles });
+    // a draft of the user
+    await a.press('[data-action="compose"]');
+    await a.shown('#composer-to');
+    await a.type('#composer-subject', 'Fatura cevabı');
+    await expect(attach(a.page, ['/x'], OWN)).rejects.toThrow(/no tag/);
+    await expect(discard(a.page, OWN)).rejects.toThrow(/no tag/);
+    expect(setInputFiles).not.toHaveBeenCalled();
+    await a.press('[data-action="composer-close"]');
+    await compose(a.page, { subject: `${TAG} Taslak`, to: PEER, body: 'Bizim gövde' }, OWN);
+    await attach(a.page, ['/x'], OWN);
+    expect(setInputFiles).toHaveBeenCalledOnce();
+    await a.press('[data-action="composer-close"]');
+    await expect(openDraft(a.page, 'Fatura', OWN)).rejects.toThrow(/absent/);
+    await openDraft(a.page, 'Taslak', OWN);
+    await a.until(() => a.el.querySelector<HTMLInputElement>('#composer-subject')?.value === `${TAG} Taslak`);
+    await discard(a.page, OWN);
+    await a.until(() => a.el.querySelectorAll('[data-draft-id]').length === 1);
+    expect((await a.store.call('listDrafts')).filter((d) => d.status === 'draft').map((d) => d.subject)).toContain('Fatura cevabı');
   }, TIMEOUT);
 
   it('refuses to send to a third address, in Bcc too, or without the tag', async () => {

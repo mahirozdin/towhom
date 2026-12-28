@@ -19,5 +19,6 @@ export default defineConfig({
   outputDir: join(state, 'playwright'),
   use: { actionTimeout: 60_000, trace: 'off', video: 'off', screenshot: 'off' },
   // the title of a step names its surfaces, `5 [W D] …`, as the checklist does
-  projects: [{ name: 'web', grep: /\[[^\]]*W/ }, { name: 'desktop', grep: /\[[^\]]*D/ }],
+  // and step 32, which has none, comes after both: `32 [ ] …`
+  projects: [{ name: 'web', grep: /\[[^\]]*W/ }, { name: 'desktop', grep: /\[[^\]]*D/ }, { name: 'end', grep: /\[ \]/ }],
 });

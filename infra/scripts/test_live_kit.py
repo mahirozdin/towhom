@@ -347,7 +347,10 @@ def test_the_local_stack_is_the_self_host_e2e_under_the_guards_of_the_kit():
         local = compose_model(state, 'compose.yaml', 'e2e/compose.e2e.yaml', 'live/compose.local.yaml')
     assert set(local['services']) == set(e2e['services']) and 'stalwart' in local['services']
     guarded(local, state)
-    for name, s in local['services'].items():  # labels and the restart policy, nothing else
+    # labels and the restart policy, and one more port on loopback: the peer sends from his own mailbox (P23.09)
+    ports = lambda model: {p['target'] for p in model['services']['stalwart'].pop('ports')}  # noqa: E731
+    assert ports(local) - ports(e2e) == {465}
+    for name, s in local['services'].items():
         assert {**s, 'labels': 0, 'restart': 0} == {**e2e['services'][name], 'labels': 0, 'restart': 0}, name
 
 
@@ -405,7 +408,7 @@ def test_walk_local_starts_without_settings_and_snapshot():
         assert k.run('walk', '--local').returncode == 0
         assert k.run('walk', '--local', 'web', '5').returncode == 0
         front = '1 .state-local test -c playwright.live.config.ts --project'
-        assert k.recorded('walks') == [f'{front} web', f'{front} desktop', rf'{front} web --grep \b5 \['], k.recorded('walks')
+        assert k.recorded('walks') == [f'{front} web', f'{front} desktop', f'{front} end', rf'{front} web --grep \b5 \['], k.recorded('walks')
         assert k.run('walk', '--local', 'web', '5; true').returncode == 2
 
 
@@ -448,6 +451,10 @@ def test_every_step_has_a_recorded_result():
     steps = checklist()
     record = text(os.path.join(ROOT, 'docs', 'quality', 'live-acceptance.md'))
     assert record_problems(record, steps) == [], record_problems(record, steps)
+    # the runs of steps 9–32 on the local server have a table of their own (P23.09): `| 9 local | … |`
+    local = '\n'.join(re.findall(r'^\| \d+ local \|.*$', record, re.M)).replace(' local |', ' |') + '\n' + '\n'.join(re.findall(r'^\| F\d+ \|.*$', record, re.M))
+    later = {n: where for n, where in steps.items() if n > 8}
+    assert record_problems(local, later) == [], record_problems(local, later)
     few = {1: {'W'}, 5: {'W', 'D'}, 32: set()}
     good = '| 1 | PASS | — | |\n| 5 | FAIL F1 | NOT RUN | no display |\n| 32 | PASS | — | |\n| F1 | major |\n'.replace('| |', '|  |')
     assert record_problems(good, few) == [], record_problems(good, few)
@@ -460,9 +467,19 @@ def test_the_run_has_a_test_for_every_step_it_claims():
     """The titles of live.spec.ts name the step and its surfaces, as the checklist does."""
     titles = re.findall(r"^\s*test\('(\d+) \[([WD ]+)\]", text(os.path.join(CLIENT, 'e2e', 'live.spec.ts')), re.M)
     steps = {**checklist(), 0: {'W', 'D'}}
-    assert set(range(9)) <= {int(n) for n, _ in titles} and len(titles) == len({n for n, _ in titles}), titles
+    assert [int(n) for n, _ in titles] == list(range(33)), titles
     for n, where in titles:
         assert set(where.split()) == steps[int(n)], (n, where)
+
+
+def test_the_live_steps_change_mail_only_through_the_guards():
+    """Steps 9–32 run on somebody's mailbox: what changes, opens or sends a message is pressed by live-support.ts alone."""
+    spec = text(os.path.join(CLIENT, 'e2e', 'live.spec.ts'))
+    steps = spec[spec.index('// Steps 9–32'):]
+    pressed = r'''row\([^\n]*\)\.click|bulk\(|tick\(|data-action="(?:archive|trash|star|unstar|read|unread|move|send|confirm-send|reply|reply-all|forward|composer-delete|delete-draft|attachment-save)"'''
+    assert not re.findall(pressed, steps), re.findall(pressed, steps)
+    assert re.search(pressed, spec), 'the pattern finds the presses of steps 1–8'
+    assert not re.search(r"from './live-local'", text(os.path.join(CLIENT, 'e2e', 'live-support.ts')))
 
 
 def test_nothing_automatic_starts_the_kit():
@@ -497,6 +514,7 @@ def load(path):
 
 
 audit = load(os.path.join(LIVE, 'gmail_audit.py'))
+local_audit = load(os.path.join(LIVE, 'local_audit.py'))
 FOLDERS = {'INBOX': rb'(\HasNoChildren) "/" "INBOX"', 'All': rb'(\All \HasNoChildren) "/" "[Gmail]/T&APw-m Postalar"',
            'Drafts': rb'(\Drafts \HasNoChildren) "/" "[Gmail]/Taslaklar"', 'Sent': rb'(\HasNoChildren \Sent) "/" "[Gmail]/G&APY-nderilmi&AV8- Postalar"',
            'Trash': rb'(\HasNoChildren \Trash) "/" "[Gmail]/&AMcA9g-p Kutusu"', 'Junk': rb'(\HasNoChildren \Junk) "/" "[Gmail]/Spam"'}
@@ -734,6 +752,83 @@ def test_compare_tells_arrived_mail_from_mail_the_app_made():
 def test_compare_does_not_guess_after_renumbering():
     code, out = compared(lambda b: b.validity.update(All=8))
     assert code == 1 and 'UIDVALIDITY' in out and 'All' in out, out
+
+
+def test_count_takes_every_message_once():
+    box = FakeGmail()
+    box.add('A', labels=('INBOX', 'Sent'))
+    box.add('B', labels=(), place='Trash')
+    box.add('C', labels=(), place='Junk')
+    assert run_audit(box, 'count') == (0, '3\n')
+
+
+class FakeServer(FakeGmail):
+    """The mail server of `up --local`: no labels, a message is in one folder."""
+    NAMES = {'INBOX': 'INBOX', 'Drafts': '"Drafts"', 'Sent': '"Sent Items"', 'Archive': '"Archive"', 'Trash': '"Deleted Items"', 'Other': '"Projeler"'}
+
+    def list(self):
+        special = {r: '' if r in ('INBOX', 'Other') else f'\\{r}' for r in self.NAMES}
+        return 'OK', [f'({special[r]}) "/" {name}'.encode() for r, name in self.NAMES.items()]
+
+    def within(self, role):
+        return [u for u, m in self.messages.items() if m['place'] == role]
+
+    def select(self, name, readonly=False):
+        self.commands.append(('EXAMINE' if readonly else 'SELECT') + ' ' + name)
+        self.opened = next(r for r, n in self.NAMES.items() if n == name)
+        return 'OK', [b'1']
+
+    def uid(self, command, *args):
+        if command != 'MOVE':
+            return super().uid(command, *args)
+        self.commands.append(' '.join(['UID', command, *args]))
+        assert int(args[0]) in self.within(self.opened) and args[1] == self.NAMES['Trash']
+        self.messages[int(args[0])]['place'] = 'Trash'
+        return 'OK', [b'']
+
+
+def run_local(box, *argv):
+    out = io.StringIO()
+    os.environ['E2E_MAIL_PASSWORD'] = 'local-synthetic'
+    try:
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            return local_audit.main(list(argv), connection=lambda: box), out.getvalue()
+    finally:
+        del os.environ['E2E_MAIL_PASSWORD']
+
+
+def test_the_local_audit_keeps_the_rules_of_the_gmail_one():
+    box = FakeServer()
+    user, peer = local_audit.USER, local_audit.PEER
+    ours = [box.add('[ToWhom test] A', peer, place='INBOX'), box.add('Re: [ToWhom test] A', user, place='Sent')]
+    real = box.add('Fatura', 'shop@posta.example', place='INBOX')
+    stranger = box.add('[ToWhom test] C', 'third@towhom.test', place='Other')
+    kept, local_audit.STATE = local_audit.STATE, tempfile.mkdtemp()
+    try:
+        assert run_local(box, 'snapshot')[0] == 0
+        assert run_local(box, 'count') == (0, '4\n')
+        code, out = run_local(box, 'list', 'test] a')
+        assert code == 0 and [x.split()[0] for x in out.splitlines()] == ['INBOX', 'Sent'], out
+        assert run_local(box, 'compare')[0] == 0 and writes(box) == []
+        code, out = run_local(box, 'clean')
+        assert code == 0 and 'moved 2' in out, out
+        assert writes(box) == [f'UID MOVE {u} {FakeServer.NAMES["Trash"]}' for u in ours], writes(box)
+        assert box.messages[real]['place'] == 'INBOX' and box.messages[stranger]['place'] == 'Other'
+        assert run_local(box, 'compare')[0] == 0
+        for change, undo in (({'flags': {'\\Seen'}}, {'flags': set()}), ({'place': 'Archive'}, {'place': 'INBOX'})):
+            box.messages[real].update(change)
+            assert run_local(box, 'compare')[0] == 1, change
+            box.messages[real].update(undo)
+        made = box.add('Untagged', user, place='Drafts')
+        code, out = run_local(box, 'compare')
+        assert code == 1 and 'made in Drafts or Sent 1' in out, out
+        box.messages[made]['place'] = 'INBOX'
+        assert run_local(box, 'compare')[0] == 0, 'new mail is no difference'
+        os.remove(os.path.join(local_audit.STATE, 'snapshot.json'))
+        assert run_local(box, 'compare')[0] == 1, 'nothing to compare with'
+    finally:
+        shutil.rmtree(local_audit.STATE)
+        local_audit.STATE = kept
 
 
 def test_a_large_mailbox_is_read_in_batches():

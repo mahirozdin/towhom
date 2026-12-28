@@ -294,7 +294,9 @@ mailbox can be connected, read, searched, sorted and answered from start to end,
 3. `gmail_audit.py probe` reports no `THROTTLED`; `snapshot` is written; the account's owner is not using the mailbox.
    Then, before the app is connected, `compare` exits 0 with equal unread counts (open acceptance of P23.01b).
 4. The peer has sent four tagged messages: **A** plain text with Turkish letters, an emoji and ₺; **B** HTML with a table and a
-   list; **C** a question to answer; **D** two attachments (a PDF and a file with Turkish letters in its name).
+   list; **C** a question to answer; **D** two attachments (a PDF and a file with Turkish letters in its name). Their exact
+   subjects, texts and files are fixed, so that the steps can compare: `live.sh walk web 0` writes them to
+   `.state/for-the-peer/` (P23.09).
 
 **Stop at once**, take the account off the stack and do not retry: login refused, quota or connection-limit answer,
 `THROTTLED` after P20.08, a change to an untagged message, a mail to a third address.
@@ -430,6 +432,20 @@ where nothing can be lost.
 
 - `live.sh walk --local` is green on web and desktop, twice in a row on one stack.
 - The record names the commit and says "local" for these results; the live cells stay `NOT RUN` until P23.02.
+
+**As built.**
+
+- `apps/client/e2e/live-run.ts` holds what differs between the two runs. The mailbox seen from outside: `gmail_audit.py` or its
+  twin `infra/compose/live/local_audit.py` (same commands and output; `count` is new in both). The peer: a person, or bob's
+  mailbox, which sends over SMTP and is read. On the live account a step prints `the peer sends now: …`, the only sentence the
+  reporter lets through, and what the peer must confirm is collected in `.state/ask-the-peer.txt`.
+- New guards in `live-support.ts`: `pressKey`, `reply`, `pressFile`, `openDraft`, `attach`, `discard`. `test_live_kit.py` fails when a
+  step from 9 on presses an action on a message itself.
+- Step 11 is the stop step: until it has passed, no later step of that surface runs. A refusal of the provider stops both.
+- Step 32 is the project `end` of the walk. It ends with `compare`; `live.sh down` stays a command of its own.
+- Local forms: 9 connects through "Other" and not through the Gmail screens; 13 counts folders, not labels; 18–20 and 26 use
+  an Archive folder, not All Mail; 23 and 24 see the Sent copy that ToWhom files itself; 32 compares by `Message-ID`. Before
+  step 9 `local_audit.py prepare` puts 16 untagged messages into the inbox, as somebody's real mail.
 
 **Depends on.** P23.05, P23.06.
 
