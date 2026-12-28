@@ -46,13 +46,13 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-async function start(width = 1440, textsWait = false) {
+async function start(width = 1440, textsWait = false, over: Partial<Mail> = {}) {
   vi.stubGlobal('innerWidth', width);
   globalThis.dispatchEvent(new Event('resize'));
   const net: Net = { online: true };
   const box = mailbox(net, ACC, {
     folders: [folder('f-inbox', 'INBOX', 'inbox'), folder('f-archive', 'Arşiv', 'archive'), folder('f-trash', 'Çöp', 'trash'), folder('f-drafts', 'Taslaklar', 'drafts')],
-    mails: [mail(A, 40), mail(B, 30), mail(C, 20), mail(D, 10)],
+    mails: [{ ...mail(A, 40), ...over }, mail(B, 30), mail(C, 20), mail(D, 10)],
   });
   /** The texts of the messages wait here while it is set. */
   const texts = { wait: null as Promise<void> | null, come: (): void => undefined };
@@ -245,6 +245,39 @@ describe('Send while the original is still loading (day-2)', () => {
     expect(app.text('.composer [data-part="waiting"]')).toContain('scheduled as soon as it is here');
     await app.textsCome();
     await app.shown('[data-notice="scheduled"]');
+  }, TIMEOUT);
+});
+
+describe('Send pressed in a forward whose files cannot be listed (P22 review r1)', () => {
+  /** Forward of `A` to one person, sent while the text is on the way; the server has no answer about the files. */
+  const forwarded = async () => {
+    const app = await start(1440, true, { headersOnly: true });
+    await app.open(A);
+    await app.tap('.reply-actions [data-action="forward"]');
+    await app.type('#composer-to', 'can@example.com, ');
+    await app.send();
+    await app.shown('.composer [data-part="waiting"]');
+    await app.textsCome();
+    return app;
+  };
+
+  it('it does not leave without a word: the user decides', async () => {
+    const app = await forwarded();
+    await app.shown('[data-review="missing-files"]');
+    expect(app.text('[data-review="missing-files"]')).toContain('could not be loaded, so they are not included');
+    expect((await app.drafts()).filter((d) => d.status !== 'draft')).toEqual([]);
+    await app.tap('[data-action="confirm-send"]');
+    await app.shown('.outgoing [data-send="held"]');
+    expect(await app.drafts()).toMatchObject([{ status: 'pending_send', to: ['can@example.com'] }]);
+  }, TIMEOUT);
+
+  it('"Back to editing" keeps it; the next Send is of a message whose warning was read', async () => {
+    const app = await forwarded();
+    await app.tap('[data-action="review-back"]');
+    expect(app.step()).toBe('editing');
+    expect(app.text('[data-part="attachments"]')).toContain('could not be loaded');
+    await app.send();
+    await app.shown('.outgoing [data-send="held"]');
   }, TIMEOUT);
 });
 

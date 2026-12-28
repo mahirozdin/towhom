@@ -110,12 +110,15 @@ export interface SendReview {
   readonly replyAll: Recipients | null;
   /** Reply all to a message the user got as Bcc. */
   readonly revealsBcc: boolean;
+  /** The files of the forwarded message are not in it, and Send was pressed before that was known (P22 review r1). */
+  readonly missingFiles?: true;
 }
 
 export interface ReviewContext {
   readonly own: readonly string[];
   /** The original when the draft is a Reply all. */
   readonly replyAllOf?: OriginalAddresses;
+  readonly missingFiles?: boolean;
 }
 
 /** The send review of a draft; null when nothing needs the user's confirmation. */
@@ -125,6 +128,7 @@ export function sendReview(r: Recipients, ctx: ReviewContext): SendReview | null
     bccLeak: bccLeak(r, ctx.own),
     replyAll: ctx.replyAllOf ? { to: uniq(r.to), cc: uniq(r.cc), ...(r.bcc ? { bcc: uniq(r.bcc) } : {}) } : null,
     revealsBcc: ctx.replyAllOf ? receivedAsBcc(ctx.replyAllOf, ctx.own) : false,
+    ...(ctx.missingFiles ? { missingFiles: true as const } : {}),
   };
-  return review.external.length || review.bccLeak || review.replyAll || review.revealsBcc ? review : null;
+  return review.external.length || review.bccLeak || review.replyAll || review.revealsBcc || review.missingFiles ? review : null;
 }

@@ -70,7 +70,8 @@
 // P22.36: a mailbox without a name for its recipients asks for one under From, once: a name, "Not now" and a sent message are
 // answers. Send in a message nobody changed is checked before it is saved, so it leaves no empty draft.
 // P22.44: Send pressed while the original is read is remembered (`waiting`): the fields are read-only from then on, and the
-// message goes the usual way once the original is in it, minimized too. The bar of a minimized one says that it was not sent.
+// message goes the usual way once the original is in it, minimized too; without the files of a forward the user is asked first (P22
+// review r1). The bar of a minimized one says that it was not sent.
 import { type ClipboardEvent, type FormEvent, type KeyboardEvent, type MutableRefObject, type ReactNode, type RefObject, useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { DateTimeFields, type DateTimeValue } from '../../design/controls/DateTimeFields';
 import { Dialog } from '../../design/controls/Dialog';
@@ -561,6 +562,7 @@ function Review({ review, sendAt, onConfirm, onBack }: { review: SendReview; sen
           <Notice tone="warning" role="note"><ReviewList label={t('mail.compose.review.external')} items={review.external} /></Notice>
         </div>
       ) : null}
+      {review.missingFiles ? <div data-review="missing-files"><Notice tone="warning" role="note">{t('mail.compose.attachments.originalUnknown')}</Notice></div> : null}
       {review.bccLeak ? <p data-review="bcc-leak">{t('mail.compose.review.bccLeak')}</p> : null}
       {sendAt ? <div data-review="send-time"><Notice icon={calendarClock} role="note">{t('mail.compose.schedule.notYet', { time: time(sendAt) })}</Notice></div> : null}
       </div>
@@ -1743,8 +1745,10 @@ export function Composer({
     });
   };
 
-  /** Send was pressed. */
-  const send = () => {
+  /** A forward whose files the server could not list: they are not in it. */
+  const filesUnknown = reply?.mode === 'forward' && (!draft || rest !== undefined) && reply.original.attachmentsUnknown === true;
+  /** Send was pressed; `before` the original was there, so nobody has read yet what is missing from it. */
+  const send = (before = false) => {
     if (waiting) { // P22.44: nothing leaves without the people and the text it answers
       setStatus({ step: 'waiting' });
       return;
@@ -1787,7 +1791,7 @@ export function Composer({
       const review = sendReview({
         to: parseRecipients(bareRecipients(f.to)), cc: parseRecipients(bareRecipients(f.cc)), bcc: parseRecipients(bareRecipients(f.bcc ?? '')),
       }, {
-        own, ...(replyAllBase ? { replyAllOf: replyAllBase } : {}),
+        own, ...(replyAllBase ? { replyAllOf: replyAllBase } : {}), missingFiles: before && filesUnknown,
       });
       if (review) setStatus({ step: 'review', review });
       else hold();
@@ -1802,7 +1806,7 @@ export function Composer({
   });
   const here = !waiting && status.step === 'waiting';
   useEffect(() => {
-    if (here) sendNow.current();
+    if (here) sendNow.current(true);
   }, [here]);
 
   const queued = status.step === 'queued' || status.step === 'holding' || status.step === 'scheduled';
@@ -1881,7 +1885,7 @@ export function Composer({
       attachments={{
         list: attachments ?? [],
         ...(offered.length ? { original: offered, originalAway: accountId !== startAccount } : {}),
-        ...(reply?.mode === 'forward' && (!draft || rest) && reply.original.attachmentsUnknown ? { originalUnknown: true } : {}),
+        ...(filesUnknown ? { originalUnknown: true } : {}),
         onAdd: (files) => {
           changed(); // picked: unsaved from here on, not only once the files are read
           const added = Promise.all(files.map((f) => attachFile(f, newId()))).then((read) => {
@@ -1944,7 +1948,7 @@ export function Composer({
         setStatus({ step: 'saving' });
         save().then(() => setStatus({ step: 'saved' }), fail);
       }}
-      onSend={send}
+      onSend={() => send()}
       onConfirmSend={hold}
       onBackToEdit={() => setStatus({ step: 'editing' })}
       onUndoSend={() => {

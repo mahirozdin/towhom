@@ -886,7 +886,8 @@ Locked by `apps/client/tests/{app-states,app-waiting}.test.tsx`, `apps/client/e2
 - **An answer opens before its original is read (P22.15).** What is typed is in it from the first letter; the recipients, the quoted text
   and a forward's files join it. Send waits for them (the text at most 30 s [PROPOSED], then it goes without a quote, as offline) and
   says so after half a second. Pressed before that, it is remembered (P22.44): the fields are read-only, the button says "Sending…", and the
-  message goes by itself once they are there, minimized too, with the usual checks and Undo; "Back to editing" takes the press back. Closed before that, the draft still gets them; opened again before that, it
+  message goes by itself once they are there, minimized too, with the usual checks and Undo; when the files of a forward
+  could not be listed, "Check before sending" says that they are not in it, and nothing leaves until the user sends it anyway; "Back to editing" takes the press back. Closed before that, the draft still gets them; opened again before that, it
   waits for them in the same way and Send with it (P22.22). Only a search result whose headers are not known
   opens its answer once they are: until then the button is busy, and single keys do nothing.
 - **Many recipients** (P22.47) scroll in their own field, so the place to write stays on screen.
