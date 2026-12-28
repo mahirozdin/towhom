@@ -129,8 +129,7 @@ test('web: the official web client signs in with the bootstrap code, connects St
 
   await page.goto(`${SERVER}/`);
   await expect(page.locator('#app-root')).toHaveAttribute('data-backend', 'ok', { timeout: 30_000 });
-  // the server this page comes from is new to this browser: it is shown first, with the field for the setup code
-  await page.getByRole('button', { name: 'Continue in your browser', exact: true }).click();
+  // the server this page comes from is new to this browser: it names itself, with the field for the setup code (P22.37)
   const setup = page.locator('#signin-setup-code');
   await expect(setup).toBeVisible({ timeout: 20_000 });
   await setup.fill(CODE);
@@ -277,7 +276,6 @@ test('web: a changed mailbox password is refused once, shown, and replaced in th
   page.on('pageerror', (e) => errors.push(e.message));
 
   await page.goto(`${SERVER}/`);
-  await page.getByRole('button', { name: 'Continue in your browser', exact: true }).click();
   await expect(page.locator('#signin-setup-code')).toBeVisible({ timeout: 20_000 });
   await page.getByRole('button', { name: 'Continue in your browser', exact: true }).click();
   await expect(page.locator('[data-session="signed-in"]')).toBeVisible({ timeout: 60_000 });
@@ -357,7 +355,7 @@ test('web: a changed mailbox password is refused once, shown, and replaced in th
         const state = await mailbox.getAttribute('data-state');
         seen.add(state);
         return state;
-      }, { timeout: 480_000, intervals: [500] }).toBe('degraded'); // three failed attempts: measured 269 s
+      }, { timeout: 120_000, intervals: [500] }).toBe('degraded'); // two failed attempts: 17–42 s on the live kit (P23.06)
       await expect(mailbox.locator('.tree-state')).toHaveText('Sync problems');
       degradedAfter = Math.round((Date.now() - cutAt) / 1000);
     } finally {

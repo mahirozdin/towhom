@@ -53,6 +53,7 @@ fn set_read(account: &str, messages: &[&str], value: bool) -> ActionRequest {
         value: Some(value),
         target_folder: None,
         also_folders: Vec::new(),
+        from_folder: None,
     }
 }
 
@@ -383,6 +384,7 @@ async fn actions_and_operations(f: &ApiFixture) {
         value: None,
         target_folder: Some(id(FOLDER_A_ARCHIVE)),
         also_folders: Vec::new(),
+        from_folder: None,
     };
     let mut handles = Vec::new();
     for _ in 0..6 {
@@ -457,6 +459,13 @@ async fn actions_and_operations(f: &ApiFixture) {
                 ..move_req.clone()
             },
         ),
+        (
+            "x-5",
+            ActionRequest {
+                from_folder: Some(id(FOLDER_B_INBOX)),
+                ..move_req.clone()
+            },
+        ),
     ] {
         assert_eq!(
             f.service.submit_action(&owner, key, &r).await,
@@ -489,6 +498,32 @@ async fn actions_and_operations(f: &ApiFixture) {
         assert_eq!(again.expect("replay").id, op.id);
         let row: Option<Vec<String>> = sqlx::query_scalar(
             "SELECT also_folder_ids::text[] FROM operation_dedupe WHERE id = $1::uuid",
+        )
+        .bind(op.id.to_string())
+        .fetch_one(f.admin_pool())
+        .await
+        .expect("row");
+        assert_eq!(row, stored, "{key}");
+    }
+    // P22.33: a move names the folder it leaves; one deleted since is left out.
+    for (key, from, stored) in [
+        ("from-1", FOLDER_A_INBOX, Some(FOLDER_A_INBOX.to_owned())),
+        ("from-2", gone, None),
+    ] {
+        let r = ActionRequest {
+            from_folder: Some(id(from)),
+            ..move_req.clone()
+        };
+        let op = f.service.submit_action(&owner, key, &r).await.expect(key);
+        let again = f.service.submit_action(&owner, key, &r).await;
+        assert_eq!(again.expect("replay").id, op.id);
+        assert_eq!(
+            f.service.submit_action(&owner, key, &move_req).await,
+            Err(ServiceError::Conflict),
+            "{key}: another payload"
+        );
+        let row: Option<String> = sqlx::query_scalar(
+            "SELECT from_folder_id::text FROM operation_dedupe WHERE id = $1::uuid",
         )
         .bind(op.id.to_string())
         .fetch_one(f.admin_pool())

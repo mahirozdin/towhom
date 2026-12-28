@@ -86,3 +86,21 @@ test('the sign-in deep link is accepted only as towhom://auth/callback', () => {
   assert.equal(p.authCallbackFromArgv(['/usr/bin/towhom', 'https://evil/']), null);
   assert.equal(p.authCallbackFromArgv(undefined), null);
 });
+
+test('the history keys of a browser: back and forward, as each system has them', () => {
+  const key = (k, held = {}, type = 'keyDown') => ({ type, key: k, alt: false, control: false, meta: false, shift: false, ...held });
+  for (const platform of ['linux', 'win32']) {
+    assert.equal(p.historyStep(key('ArrowLeft', { alt: true }), platform), -1);
+    assert.equal(p.historyStep(key('ArrowRight', { alt: true }), platform), 1);
+    assert.equal(p.historyStep(key('[', { meta: true }), platform), 0);
+    assert.equal(p.historyStep(key('ArrowLeft', { alt: true, control: true }), platform), 0);
+    assert.equal(p.historyStep(key('ArrowLeft', { alt: true }, 'keyUp'), platform), 0);
+  }
+  assert.equal(p.historyStep(key('[', { meta: true }), 'darwin'), -1);
+  assert.equal(p.historyStep(key(']', { meta: true }), 'darwin'), 1);
+  assert.equal(p.historyStep(key('ArrowLeft', { alt: true }), 'darwin'), 0, 'a word to the left');
+  assert.equal(p.historyStep(key('ArrowLeft'), 'linux'), 0);
+  assert.equal(p.historyStep(key('BrowserBack'), 'win32'), -1);
+  assert.equal(p.historyStep(key('BrowserForward'), 'linux'), 1);
+  assert.equal(p.historyStep(undefined, 'linux'), 0);
+});

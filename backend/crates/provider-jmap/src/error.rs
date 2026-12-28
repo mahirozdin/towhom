@@ -247,7 +247,7 @@ impl From<EgressError> for JmapError {
 
 impl From<JmapError> for ProviderError {
     fn from(e: JmapError) -> Self {
-        let err = ProviderError::new(e.kind());
+        let err = ProviderError::new(e.kind()).with_code(e.code());
         match e.retry_after() {
             Some(after) => err.with_retry_after(after),
             None => err,

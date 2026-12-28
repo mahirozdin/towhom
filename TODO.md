@@ -36,7 +36,7 @@
 | P20 | IN_PROGRESS | Live MVP: trust | P20.28 |
 | P21 | DONE | Live MVP: wiring | — |
 | P22 | IN_PROGRESS | Live MVP: design, direction B | P22.27 |
-| P23 | IN_PROGRESS | Live MVP: live acceptance | P23.06, P23.07 |
+| P23 | IN_PROGRESS | Live MVP: live acceptance | P23.02 |
 
 ## Sıradaki iş
 
@@ -224,13 +224,13 @@ Closed tasks keep their title here; full text: [docs/todo/archive.md](docs/todo/
 - [x] **P8.29 — New provider folders stay missing during normal sync.** Ayrıntı: [archive](docs/todo/archive.md#kapanmis-is-ayrintilari).
 - [x] **P8.30 — IMAP search silently drops matches and reports complete coverage.** Ayrıntı: [archive](docs/todo/archive.md#kapanmis-is-ayrintilari).
 - [x] **P8.31 — Completing a backfill drops its final progress counters.** Detail: [docs/todo/archive.md](docs/todo/archive.md#p8--closed-task-detail-moved-from-todomd-size-budget). Kaynak: P8 faz review.
-- [x] **P8.32 — Provider search skips newly synced IMAP folders.** `backend/bin/worker/src/routing.rs:113`: after the API adapter is warm, a newly synced IMAP folder with a match is missing from the old folder map until the five-minute cache expires, yet the search reports complete. Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
+- [x] **P8.32 — Provider search skips newly synced IMAP folders.** `backend/bin/worker/src/routing.rs:113`: after the API adapter is warm, a newly synced IMAP folder with a match is missing from the old folder map until the five-minute cache expires, yet the search reports complete. [Detail](docs/todo/archive.md).
 - [x] **P8.33 — Bilinen sorun: the shipped app still leaves offline sends queued.** Ayrıntı: [archive](docs/todo/archive.md#kapanmis-is-ayrintilari).
 - [x] **P8.34 — Bilinen sorun: Gmail provider search drops matches for synced messages.** Detail: [archive](docs/todo/archive.md#closed-task-detail). Kaynak: P8 faz review.
 - [x] **P8.35 — Sign-out wipe is skipped when the session never learned the organization.** Ayrıntı: [archive](docs/todo/archive.md#kapanmis-is-ayrintilari).
 - [x] **P8.36 — Offline sign-out leaves the cache of profiles opened before the record existed.** Detail: [docs/todo/archive.md](docs/todo/archive.md#p8--closed-task-detail-moved-from-todomd-size-budget). Kaynak: P8 faz review.
-- [x] **P8.37 — Bilinen sorun: SQLite still caches the rejected OPFS install.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
-- [x] **P8.38 — Bilinen sorun: offline sign-out retains the current server's legacy cache when it holds a draft.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
+- [x] **P8.37 — Bilinen sorun: SQLite still caches the rejected OPFS install.** [Detail](docs/todo/archive.md).
+- [x] **P8.38 — Bilinen sorun: offline sign-out retains the current server's legacy cache when it holds a draft.** [Detail](docs/todo/archive.md).
 
 ### Kabul kriterleri
 - Blueprint P2 exit gate: live suites green for all launch presets (unusable presets removed by ADR); chaos suite green.
@@ -307,14 +307,14 @@ Closed tasks keep their title here; full text: [docs/todo/archive.md](docs/todo/
 - [x] **P10.01 — Importance, overrides, virtual boxes.**
 - [x] **P10.02 — Provider-immutability test (I-07, E09).**
 - [x] **P10.03 — Custom box contract.**
-- [x] **P10.04 — Custom box scoring and API.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
+- [x] **P10.04 — Custom box scoring and API.** [Detail](docs/todo/archive.md).
 - [x] **P10.05 — Smart boxes UI (UX-07, E10).**
 - [x] **P10.06 — Screener (UX-10).**
 - [x] **P10.07 — Action views and safety net (UX-08).**
 - [x] **P10.08 — Push delivery (E07).**
 - [ ] ⏸M15 **P10.09 — EN+TR quality review.** Evaluator + latency run vs [TARGET] thresholds per language; report in `docs/benchmarks/` (E12 classification). Bilinen sorun P10-R1-4: `TODO.md:478` no evaluator/latency report in `docs/benchmarks/`, so "EN + TR quality/latency review recorded" is unmet; task failed in the phase run.
 - [x] **P10.10 — Classification to client.**
-- [x] **P10.11 — Box groups with consistent counts (§4.1).** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
+- [x] **P10.11 — Box groups with consistent counts (§4.1).** [Detail](docs/todo/archive.md).
 - [x] **P10.12 — Worker runs classification and `box.rescore` jobs.** Ayrıntı: [archive](docs/todo/archive.md#kapanmis-is-ayrintilari).
 - [x] **P10.13 — Push registration API, real Web Push sender, client wake-up.** Detail: [docs/todo/archive.md](docs/todo/archive.md#p8--closed-task-detail-moved-from-todomd-size-budget).
 - [x] **P10.14 — Bilinen sorun: Smart Boxes and Screener have no shipped entry point.** Ayrıntı: [archive](docs/todo/archive.md#kapanmis-is-ayrintilari).
@@ -324,9 +324,9 @@ Closed tasks keep their title here; full text: [docs/todo/archive.md](docs/todo/
 - [x] **P10.18 — Classification pass must not outrun the account lease.** Ayrıntı: [archive](docs/todo/archive.md#kapanmis-is-ayrintilari).
 - [x] **P10.19 — A model mismatch must not requeue `box.rescore` forever.** Ayrıntı: [archive](docs/todo/archive.md#kapanmis-is-ayrintilari).
 - [x] **P10.20 — Do not leave deferred messages queued in the model pool.** Ayrıntı: [archive](docs/todo/archive.md#kapanmis-is-ayrintilari).
-- [x] **P10.21 — A timeout exactly at the pass deadline must still cancel its queued request.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
-- [x] **P10.22 — The worker budget regression test must wait for the model thread to take its first request.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
-- [x] **P10.23 — The serving regression test must not hang after its timeout.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
+- [x] **P10.21 — A timeout exactly at the pass deadline must still cancel its queued request.** [Detail](docs/todo/archive.md).
+- [x] **P10.22 — The worker budget regression test must wait for the model thread to take its first request.** [Detail](docs/todo/archive.md).
+- [x] **P10.23 — The serving regression test must not hang after its timeout.** [Detail](docs/todo/archive.md).
 
 ### Kabul kriterleri
 - Blueprint P3 exit gate: EN + TR quality/latency review recorded; E09 green (boxes never mutate the provider).
@@ -419,7 +419,7 @@ Closed tasks keep their title here; full text: [docs/todo/archive.md](docs/todo/
 - [ ] ⏸M07,M08,M10 **P15.05 — Store purchases.** StoreKit + Play Billing server-side receipt validation, restore, per-region rules; device checks in MV-05. Kritik yol.
 - [x] **P15.06 — Limits, trial, plan UI (E14, E18).**
 - [x] **P15.07 — Self-host entitlements and abuse controls.**
-- [x] **P15.08 — Wire the free-tier abuse controls.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
+- [x] **P15.08 — Wire the free-tier abuse controls.** [Detail](docs/todo/archive.md).
 - [x] **P15.09 — Idempotent send replay skips the abuse check.** Ayrıntı: [archive](docs/todo/archive.md#kapanmis-is-ayrintilari).
 - [x] **P15.10 — Writer for account_standing.** Ayrıntı: [archive](docs/todo/archive.md#kapanmis-is-ayrintilari).
 
@@ -453,13 +453,13 @@ P17 runs E13/E14/E18 fully.
 - [x] **P16.01 — Images and production compose.** Non-root pinned images (api serves web client) + §15.2 production compose; boot test.
 - [x] **P16.02 — Backup and restore CLI.** Encrypted metadata/secrets/billing backup; restore re-applies tombstones and revocations; tested drill script.
 - [x] **P16.03 — Custom server address (E03, I-12).** CORS allowlist, compat window (current + previous minor), egress spy; a deliberate official call fails.
-- [x] ⛓P16.01,P16.16,P16.17 **P16.04 — Fresh self-host e2e.** Clean compose up → official web client + Electron sign in, connect Stalwart, read, send; in `verify:smoke`. Full text: [docs/todo/open-detail.md](docs/todo/open-detail.md#p1604).
+- [x] ⛓P16.01,P16.16,P16.17 **P16.04 — Fresh self-host e2e.** [Detail](docs/todo/archive.md).
 - [x] **P16.05 — Push degraded mode.** Capability flag + documented degraded notifications per surface (option C); Web Push with the instance's own VAPID keys.
 - [ ] ⏸M17 **P16.06 — Push relay.** Chosen relay option per ADR-0013 (A: consent, opaque wake-ups, scoped installation token, rate limits); tests.
 - [x] **P16.07 — Web and desktop packaging.** §15.4 web and Electron targets (macOS arch decision, Flatpak evaluated); signed auto-update + rollback.
 - [x] **P16.08 — Release metadata.** Hashes, SBOM, source tag, changelog, migration notes, provenance signing; minimum OS/browser pins; own-build guide.
 - [x] **P16.09 — Store-ready apps.**
-- [x] **P16.10 — Config schema and admin bootstrap credential.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
+- [x] **P16.10 — Config schema and admin bootstrap credential.** [Detail](docs/todo/archive.md).
 - [ ] ⏸M07,M09,M12 **P16.11 — Desktop installers and official feed.** P16.07 remainder: AppImage/deb/NSIS/dmg, signing, macOS/Windows self-install + rollback, feed host, I-12 check call, `autoUpdate` on.
 - [x] **P16.12 — Web app-shell service worker.** P16.07 remainder: precache the hashed build in the P16.05 worker; tests.
 - [x] ⛓P12.11 **P16.13 — In-app account deletion in the store builds.** P16.09 remainder (S-04). Full text: [docs/todo/open-detail.md](docs/todo/open-detail.md#p1613). Kritik yol.
@@ -478,10 +478,10 @@ P17 runs E13/E14/E18 fully.
 - [x] **P16.26 — Resumed server check keeps the sign-in callback error.** Ayrıntı: [archive](docs/todo/archive.md#p16-closed-task-detail).
 - [x] **P16.27 — Config checker matches the API's CORS origin normalization.** Ayrıntı: [archive](docs/todo/archive.md#p16-closed-task-detail).
 - [x] **P16.28 — Failed CSP write surfaces on server selection.** Ayrıntı: [archive](docs/todo/archive.md#p16-closed-task-detail).
-- [x] **P16.29 — Smoke teardown only removes what this run started.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
-- [x] **P16.30 — Self-hosted API accepts the iOS `capacitor://localhost` origin.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
-- [x] **P16.31 — Oversized JMAP header block no longer fails a header fetch.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
-- [x] **P16.32 — JMAP header truncation no longer depends on response chunk boundaries.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
+- [x] **P16.29 — Smoke teardown only removes what this run started.** [Detail](docs/todo/archive.md).
+- [x] **P16.30 — Self-hosted API accepts the iOS `capacitor://localhost` origin.** [Detail](docs/todo/archive.md).
+- [x] **P16.31 — Oversized JMAP header block no longer fails a header fetch.** [Detail](docs/todo/archive.md).
+- [x] **P16.32 — JMAP header truncation no longer depends on response chunk boundaries.** [Detail](docs/todo/archive.md).
 
 ### Kabul kriterleri
 - Blueprint P6 exit gate: fresh self-host works with official apps in `verify:smoke`; E03 green.
@@ -511,41 +511,41 @@ P17 hardens the packaged builds.
 
 ### Alt işler
 - [x] **P17.01 — Load, capacity, chaos.** `tests/load` + `tests/chaos`: connections, inference, §16.1 backend budgets, restarts, outages; measurements replace §16.2 examples.
-- [x] **P17.02 — Performance budget (E19).** All §16.1 metrics with recorded setup; mobile gates in MV-07; regressions block release. Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
-- [x] **P17.03 — Privacy lifecycle (E08).** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
+- [x] **P17.02 — Performance budget (E19).** All §16.1 metrics with recorded setup; mobile gates in MV-07; regressions block release. [Detail](docs/todo/archive.md).
+- [x] **P17.03 — Privacy lifecycle (E08).** [Detail](docs/todo/archive.md).
 - [x] **P17.04 — Restore-with-purge drill.** Backup → delete user → restore → purge re-applied; RPO/RTO 1 h / 4 h [PROPOSED] measured.
 - [x] **P17.05 — Security suite.** §17.1 security class in `tests/security` (SAST, scans, scopes, SSRF, replay, vault, leaks); signatures verified.
-- [x] **P17.06 — Observability, telemetry, environments (I-15).** §18.3 redacted OTel metrics, alerts, cost kill switches, runbooks; opt-in §1.6 telemetry allowlist (violation fails); env isolation, canaries. Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
-- [x] **P17.07 — Accessibility audit.** Full axe, keyboard-only and screen-reader scripts; fixes; VoiceOver/TalkBack/NVDA in MV-04. Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
+- [x] **P17.06 — Observability, telemetry, environments (I-15).** §18.3 redacted OTel metrics, alerts, cost kill switches, runbooks; opt-in §1.6 telemetry allowlist (violation fails); env isolation, canaries. [Detail](docs/todo/archive.md).
+- [x] **P17.07 — Accessibility audit.** Full axe, keyboard-only and screen-reader scripts; fixes; VoiceOver/TalkBack/NVDA in MV-04. [Detail](docs/todo/archive.md).
 - [ ] ⏸M18 **P17.08 — Penetration test.** Scope document, external test, fixes and retest; no open critical vulnerability.
 - [ ] ⏸M22 **P17.09 — Staged beta.** Cohort rollout, crash-free and override-burden metrics, findings triaged into TODO.
 - [ ] ⏸M17,M18,M22,M23 ⛓P17.14 **P17.10 — E01–E20 run.** `docs/quality/acceptance-matrix.md` with pass/fail/approved exception; E19 passes only on a passing `perf:release --final` report (no unmeasured §16.1 metric); free-tier cost go/no-go data pack.
-- [x] **P17.11 — Message list at scale within the metadata budget.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
-- [x] **P17.12 — Start-up and desktop memory benches.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
-- [x] **P17.13 — Provider change → classified bench.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
+- [x] **P17.11 — Message list at scale within the metadata budget.** [Detail](docs/todo/archive.md).
+- [x] **P17.12 — Start-up and desktop memory benches.** [Detail](docs/todo/archive.md).
+- [x] **P17.13 — Provider change → classified bench.** [Detail](docs/todo/archive.md).
 - [ ] ⏸M23 **P17.14 — Reference-device client run.** Client benches with `PERF_ENFORCE_BUDGET=1` on the §16.1 reference devices (Apple Silicon Mac, Windows x64, Linux x64, current Chrome/Safari/Firefox), the 1M-message complex search, keyboard-navigation frames and the 120 Hz track, action feedback and composer typing in real engines; the start-up benches (`playwright.startup.config.ts`) with Safari's warm start and the Electron idle/active memory on the Mac and Windows (the Linux development host measured 542 / 570 MB working-set sum, over the 300 / 500 MB budget: docs/benchmarks/startup-memory.md); records in docs/benchmarks/client-perf.md and startup-memory.md. Kaynak: P17.02 coverage.
-- [x] **P17.15 — Observability wiring.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
-- [x] **P17.16 — Reminder dialog keeps focus against workspace shortcuts.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
-- [x] **P17.17 — Restore keeps deletion requests of users with zero membership rows.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
-- [x] **P17.18 — Load record binds binary to its build configuration.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
-- [x] **P17.19 — Account erase unmarks the user inside the same transaction as the failed jobs.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
-- [x] **P17.20 — Web warm-start bench requires the app-shell worker.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
-- [x] **P17.21 — Provider connection gauge never publishes an older count.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
-- [x] **P17.22 — Warm-start gate requires app-shell cache hits.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
-- [x] **P17.23 — A replayed save never swaps an uploaded file for a forwarded one.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
-- [x] **P17.24 — Warm-start gate proves the worker served the files.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
-- [x] **P17.25 — Backup drill works or refuses clearly before Bash 5.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
-- [x] **P17.26 — Phase gate within 15 minutes.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
-- [x] **P17.27 — Attachment replay test independent of the autosave timer.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
-- [x] **P17.28 — Backup drill test passes on a real Bash 4.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
-- [x] **P17.29 — Bash 4 drill never passes an exceeded RTO.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
-- [x] **P17.30 — Red smoke lane shows every failure.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
-- [x] **P17.31 — Selfhost smoke survives the host's Docker idle stop.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
-- [x] **P17.32 — Old and new model fetch scripts never share a partial file.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
-- [x] **P17.33 — An old model build cannot remove the cache file a new build verified.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
-- [x] **P17.34 — Coloured Playwright output keeps its failure blocks in the smoke report.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
-- [x] **P17.35 — Chromium warm start marks the cached inbox on a loaded host.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
-- [x] **P17.36 — Smoke accepts every ready Electron path that Electron accepts.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
+- [x] **P17.15 — Observability wiring.** [Detail](docs/todo/archive.md).
+- [x] **P17.16 — Reminder dialog keeps focus against workspace shortcuts.** [Detail](docs/todo/archive.md).
+- [x] **P17.17 — Restore keeps deletion requests of users with zero membership rows.** [Detail](docs/todo/archive.md).
+- [x] **P17.18 — Load record binds binary to its build configuration.** [Detail](docs/todo/archive.md).
+- [x] **P17.19 — Account erase unmarks the user inside the same transaction as the failed jobs.** [Detail](docs/todo/archive.md).
+- [x] **P17.20 — Web warm-start bench requires the app-shell worker.** [Detail](docs/todo/archive.md).
+- [x] **P17.21 — Provider connection gauge never publishes an older count.** [Detail](docs/todo/archive.md).
+- [x] **P17.22 — Warm-start gate requires app-shell cache hits.** [Detail](docs/todo/archive.md).
+- [x] **P17.23 — A replayed save never swaps an uploaded file for a forwarded one.** [Detail](docs/todo/archive.md).
+- [x] **P17.24 — Warm-start gate proves the worker served the files.** [Detail](docs/todo/archive.md).
+- [x] **P17.25 — Backup drill works or refuses clearly before Bash 5.** [Detail](docs/todo/archive.md).
+- [x] **P17.26 — Phase gate within 15 minutes.** [Detail](docs/todo/archive.md).
+- [x] **P17.27 — Attachment replay test independent of the autosave timer.** [Detail](docs/todo/archive.md).
+- [x] **P17.28 — Backup drill test passes on a real Bash 4.** [Detail](docs/todo/archive.md).
+- [x] **P17.29 — Bash 4 drill never passes an exceeded RTO.** [Detail](docs/todo/archive.md).
+- [x] **P17.30 — Red smoke lane shows every failure.** [Detail](docs/todo/archive.md).
+- [x] **P17.31 — Selfhost smoke survives the host's Docker idle stop.** [Detail](docs/todo/archive.md).
+- [x] **P17.32 — Old and new model fetch scripts never share a partial file.** [Detail](docs/todo/archive.md).
+- [x] **P17.33 — An old model build cannot remove the cache file a new build verified.** [Detail](docs/todo/archive.md).
+- [x] **P17.34 — Coloured Playwright output keeps its failure blocks in the smoke report.** [Detail](docs/todo/archive.md).
+- [x] **P17.35 — Chromium warm start marks the cached inbox on a loaded host.** [Detail](docs/todo/archive.md).
+- [x] **P17.36 — Smoke accepts every ready Electron path that Electron accepts.** [Detail](docs/todo/archive.md).
 
 ### Kabul kriterleri
 - Blueprint P7 exit gate: E01–E20 passed or explicitly approved; no critical vulnerability; restore-with-purge drill done.
@@ -656,23 +656,28 @@ Full specification per task: [p20-trust.md](docs/development/live-mvp/p20-trust.
 - [x] ⛓P20.10 **P20.11 — One Gmail message is one row.** [Spec](docs/development/live-mvp/p20-trust.md#p2011--one-gmail-message-is-one-row).
 - [x] ⛓P20.11 **P20.12 — A temporary error never empties or drops a folder.** [Spec](docs/development/live-mvp/p20-trust.md#p2012--a-temporary-error-never-empties-or-drops-a-folder).
 - [x] ⛓P20.02,P20.03,P20.05,P20.06 **P20.13 — Connection state and password renewal.** [Spec](docs/development/live-mvp/p20-trust.md#p2013--connection-state-and-password-renewal).
-- [x] **P20.14 — Bilinen sorun: a takeover save changes who a reviewed send goes to.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
-- [x] **P20.15 — A missing `auth_time` never counts as a recent authentication.** [Spec](docs/development/live-mvp/p20-trust.md#p2015--a-missing-auth_time-never-counts-as-a-recent-authentication).
-- [x] **P20.16 — A withdrawn takeover keeps the first tab open.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
-- [x] **P20.17 — A late retry still learns that the user ended the session.** [Spec](docs/development/live-mvp/p20-trust.md#p2017--a-late-retry-still-learns-that-the-user-ended-the-session).
-- [x] ⛓P20.16 **P20.18 — A wipe is finished, and an unreadable app lock stays locked.** [Spec](docs/development/live-mvp/p20-trust.md#p2018--a-wipe-is-finished-and-an-unreadable-app-lock-stays-locked).
+- [x] **P20.14 — Bilinen sorun: a takeover save changes who a reviewed send goes to.** [Detail](docs/todo/archive.md).
+- [x] **P20.15 — A missing `auth_time` never counts as a recent authentication.** [Detail](docs/todo/archive.md).
+- [x] **P20.16 — A withdrawn takeover keeps the first tab open.** [Detail](docs/todo/archive.md).
+- [x] **P20.17 — A late retry still learns that the user ended the session.** [Detail](docs/todo/archive.md).
+- [x] ⛓P20.16 **P20.18 — A wipe is finished, and an unreadable app lock stays locked.** [Detail](docs/todo/archive.md).
 - [x] **P20.19 — Refused and failed credential renewals are audited.** [Spec](docs/development/live-mvp/p20-trust.md#p2019--refused-and-failed-credential-renewals-are-audited).
-- [x] ⛓P20.11 **P20.20 — A missing Sent copy is appended again after acceptance.** [Spec](docs/development/live-mvp/p20-trust.md#p2020--a-missing-sent-copy-is-appended-again-after-acceptance).
+- [x] ⛓P20.11 **P20.20 — A missing Sent copy is appended again after acceptance.** [Detail](docs/todo/archive.md).
 - [x] **P20.21 — A partly failed delete is never shown as undone.** Kaynak: P20 faz review. Kritik yol.
 - [x] **P20.22 — The first tab reopens when the asking tab is gone.** Kaynak: P20 faz review. Kritik yol.
 - [x] **P20.23 — A move outside Gmail is not shown as a label change.** Kaynak: P20 faz review. Kritik yol.
-- [x] **P20.24 — Undo after a lost answer moves the mail back.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
-- [x] **P20.25 — Undo of an action refused with 429 queues no move.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
+- [x] **P20.24 — Undo after a lost answer moves the mail back.** [Detail](docs/todo/archive.md).
+- [x] **P20.25 — Undo of an action refused with 429 queues no move.** [Detail](docs/todo/archive.md).
 - [x] **P20.26 — Undo gives back every folder the message had.** [Detail](docs/todo/archive.md#closed-task-details-of-the-open-phase-p20). Kaynak: P20 faz review. Kritik yol.
-- [x] **P20.27 — The separate security reviews of the phase are recorded.** For P20.02a, P20.03a, P20.04 and P20.13b. The finished text is commit `77f35fc4` on `park/towhom-202612261633-P20`; bring it back and check that it still matches the code. Kaynak: P20 faz review.
+- [x] **P20.27 — The separate security reviews of the phase are recorded.** [Detail](docs/todo/archive.md).
 - [ ] **P20.28 — A deleted main target does not block the undo to the other folders.** An undo names folder A as target and B as a further one: with A deleted it answers 404 and the mail stays in Archive (`backend/crates/service/src/actions.rs:404`). Kaynak: P20 faz review.
 - [ ] **P20.29 — An undo does not cut folders beyond 101 without saying so.** The client sends the target and 100 further folders and drops the rest (`apps/client/src/store/outboxApply.ts:588`). Kaynak: P20 faz review.
 - [ ] **P20.30 — A firm refusal of a move stays firm when the folder lookup fails.** After `forbidden`, a 429 from `Mailbox/get` turns it into a temporary error that is retried (`backend/crates/provider-jmap/src/adapter.rs:676`). Kaynak: P20 faz review. Kritik yol.
+- [x] **P20.31 — A pause does not cost the first request.** [Detail](docs/todo/archive.md).
+- [ ] **P20.32 — Two smoke cases that failed once are stable.** The tr-TR shortcut dialog contrast (`apps/client/e2e/a11y.spec.ts:589`) and the web sign-in journey (`apps/client/e2e/journeys.spec.ts:12`) each failed one smoke run and passed a later one. Kaynak: P20 faz review.
+- [ ] **P20.33 — A repeated delete or move of a large message makes no second copy.** Without `MOVE`, a lost answer to `UID COPY` still copies twice above the read limit or past the newest 20 candidates (`backend/crates/provider-imap/src/unfinished.rs`). Kaynak: P20 faz review. Kritik yol.
+- [ ] **P20.34 — A read mark on the copy does not cause a second copy.** A retry rejects the `COPYUID` copy whose flags changed and copies again (`backend/crates/provider-imap/src/unfinished.rs:210`). Kaynak: P20 faz review. Kritik yol.
+- [ ] **P20.35 — A restart does not make a half-done move copy twice.** The note of the copy lives in memory only (`backend/crates/provider-imap/src/unfinished.rs:162`). Kaynak: P20 faz review. Kritik yol.
 
 ### Kabul kriterleri
 - Every part is merged with its red-then-green tests; no open blocker or major finding.
@@ -706,35 +711,49 @@ P21.02 connects mail actions only after P20.09, P20.10 and P20.11.
 
 ### Alt işler
 Full specification per task: [p22-design.md](docs/development/live-mvp/p22-design.md).
-- [x] **P22.01 — Tokens, icons, controls.** Colours, icons, buttons and fields of direction B, light and dark, with a contrast test. [Spec](docs/development/live-mvp/p22-design.md#p2201--tokens-icons-controls).
-- [x] ⛓P22.01 **P22.02 — App shell, one screen at a time.** Mail, Settings and onboarding each fill the screen alone; finished onboarding never returns. [Spec](docs/development/live-mvp/p22-design.md#p2202--app-shell-one-screen-at-a-time).
-- [x] ⛓P22.02 **P22.03 — List and sidebar.** Date, attachment mark and account dot; airy rows by default, dense as an option. [Spec](docs/development/live-mvp/p22-design.md#p2203--list-and-sidebar).
+- [x] **P22.01 — Tokens, icons, controls.** [Detail](docs/todo/archive.md).
+- [x] ⛓P22.01 **P22.02 — App shell, one screen at a time.** [Detail](docs/todo/archive.md).
+- [x] ⛓P22.02 **P22.03 — List and sidebar.** [Detail](docs/todo/archive.md).
 - [x] ⛓P22.02 **P22.04 — Reader.** One toolbar, conversation, attachments and warnings. [Spec](docs/development/live-mvp/p22-design.md#p2204--reader). Kritik yol.
 - [x] ⛓P22.02 **P22.05 — Composer.** Aligned fields; draft and send states; can be minimized. [Spec](docs/development/live-mvp/p22-design.md#p2205--composer).
-- [x] ⛓P22.02 **P22.06 — Sign-in and onboarding.** No required screen after the password was accepted; Back works. [Spec](docs/development/live-mvp/p22-design.md#p2206--sign-in-and-onboarding).
-- [x] ⛓P22.02 **P22.07 — Settings with appearance, language, density, devices, approvals.** Also text size and default sender; choices survive a reload. [Spec](docs/development/live-mvp/p22-design.md#p2207--settings-with-appearance-language-density-devices-approvals).
-- [x] ⛓P22.03,P22.04,P22.05,P22.06,P22.07 **P22.08 — Phone width and empty, loading, error, offline states.** No sideways scrolling at 360 px. [Spec](docs/development/live-mvp/p22-design.md#p2208--phone-width-and-empty-loading-error-offline-states).
-- [x] **P22.09 — The merge gate is green on a busy machine.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
-- [x] **P22.10 — A first search that fails says "no results".** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
-- [x] **P22.11 — The smoke run deletes the Vite cache of a running dev server.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
-- [x] **P22.12 — Undo pressed right after an action is not lost.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
-- [x] **P22.13 — Bilinen sorun: an undo started while the notice still says it is saving can overwrite a later action.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
-- [x] **P22.14 — Bilinen sorun: the last action can overtake a waiting bulk action.** Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
-- [x] **P22.15 — What is typed never acts on mail and never sends by accident.** Letters typed right after Reply act as shortcuts and can archive the message; Enter in Subject sends; a chosen send time sounds final. [Points](docs/development/live-mvp/p22-walk.md#p2215--what-is-typed-never-acts-on-mail-and-never-sends-by-accident).
-- [x] ⛓P22.15 **P22.16 — A large attachment: Send says what it does, and the time to undo starts after the save.** Send looks frozen while a large file is stored, and the time to undo runs out meanwhile. [Points](docs/development/live-mvp/p22-walk.md#p2216--a-large-attachment-send-says-what-it-does-and-the-time-to-undo-starts-after-the-save). Kritik yol.
-- [x] ⛓P22.14 **P22.17 — Undo and the keys always mean the last action.** After a snooze, Undo takes back an older action; Delete in Trash reports success; J and K are dead in some lists. [Points](docs/development/live-mvp/p22-walk.md#p2217--undo-and-the-keys-always-mean-the-last-action).
-- [x] ⛓P22.16 **P22.18 — The composer in daily use.** Send jumps on a phone; Reply all writes to oneself; a reopened reply loses its form. [Points](docs/development/live-mvp/p22-walk.md#p2218--the-composer-in-daily-use).
-- [x] **P22.19 — First sign-in and settings say what happened.** A refused password shows no visible reason in "Other (IMAP)"; typed signatures are lost. [Points](docs/development/live-mvp/p22-walk.md#p2219--first-sign-in-and-settings-say-what-happened).
-- [x] **P22.20 — Phone: gestures, targets and heads.** Swipes do nothing on a touch screen; small targets; broken words. [Points](docs/development/live-mvp/p22-walk.md#p2220--phone-gestures-targets-and-heads).
-- [x] **P22.21 — Texts in English and Turkish.** "1 messages", two names for Spam, a lock button that reads as unlock. [Points](docs/development/live-mvp/p22-walk.md#p2221--texts-in-english-and-turkish).
-- [x] **P22.22 — An answer reopened while its original loads lacks recipients, quote and forwarded files.** `apps/client/src/features/mail/Composer.tsx:1267`: the reopened draft gets no `rest`, so Send is not held back. Kaynak: P22 faz review.
-- [x] **P22.23 — The sign-out test does not prove that the question opens a second time.** `apps/client/e2e/p22-k2-repro.spec.ts:98` can pass without any retry. Kaynak: P22 faz review.
+- [x] ⛓P22.02 **P22.06 — Sign-in and onboarding.** [Detail](docs/todo/archive.md).
+- [x] ⛓P22.02 **P22.07 — Settings with appearance, language, density, devices, approvals.** [Detail](docs/todo/archive.md).
+- [x] ⛓P22.03,P22.04,P22.05,P22.06,P22.07 **P22.08 — Phone width and empty, loading, error, offline states.** [Detail](docs/todo/archive.md).
+- [x] **P22.09 — The merge gate is green on a busy machine.** [Detail](docs/todo/archive.md).
+- [x] **P22.10 — A first search that fails says "no results".** [Detail](docs/todo/archive.md).
+- [x] **P22.11 — The smoke run deletes the Vite cache of a running dev server.** [Detail](docs/todo/archive.md).
+- [x] **P22.12 — Undo pressed right after an action is not lost.** [Detail](docs/todo/archive.md).
+- [x] **P22.13 — Bilinen sorun: an undo started while the notice still says it is saving can overwrite a later action.** [Detail](docs/todo/archive.md).
+- [x] **P22.14 — Bilinen sorun: the last action can overtake a waiting bulk action.** [Detail](docs/todo/archive.md).
+- [x] **P22.15 — What is typed never acts on mail and never sends by accident.** [Detail](docs/todo/archive.md).
+- [x] ⛓P22.15 **P22.16 — A large attachment: Send says what it does, and the time to undo starts after the save.** [Detail](docs/todo/archive.md).
+- [x] ⛓P22.14 **P22.17 — Undo and the keys always mean the last action.** [Detail](docs/todo/archive.md).
+- [x] ⛓P22.16 **P22.18 — The composer in daily use.** [Detail](docs/todo/archive.md).
+- [x] **P22.19 — First sign-in and settings say what happened.** [Detail](docs/todo/archive.md).
+- [x] **P22.20 — Phone: gestures, targets and heads.** [Detail](docs/todo/archive.md).
+- [x] **P22.21 — Texts in English and Turkish.** [Detail](docs/todo/archive.md).
+- [x] **P22.22 — An answer reopened while its original loads lacks recipients, quote and forwarded files.** [Detail](docs/todo/archive.md).
+- [x] **P22.23 — The sign-out test does not prove that the question opens a second time.** [Detail](docs/todo/archive.md).
 - [x] **P22.24 — A long self-host lock wait can time out the performance tests.** `infra/smoke/run.sh:146`: they give up after 1,000 s without progress. Kaynak: P22 faz review.
-- [x] **P22.25 — Another density keeps the place in a list that is still loading.** Compact before the second page is there cuts the scroll position to the end (`apps/client/src/features/mail/InboxList.tsx`). `e2e/health.spec.ts` counts 3 changes instead of 2 when it runs slower than the 3 s of mark-as-read. Kaynak: P20 hakem.
-- [x] **P22.26 — The gate's own smoke test leaves no process behind.** Each run of `infra/scripts/test_smoke.py` leaves about 16 `smoke.sh` processes and a fake `towhom-api`. Kaynak: 2026-12-27.
+- [x] **P22.25 — Another density keeps the place in a list that is still loading.** [Detail](docs/todo/archive.md).
+- [x] **P22.26 — The gate's own smoke test leaves no process behind.** [Detail](docs/todo/archive.md).
 - [ ] **P22.27 — Bilinen sorun: a SIGKILL while a smoke test starts can leave its processes running.** `infra/scripts/test_smoke.py:111`: the run starts before the watchdog has a session of its own. Kaynak: P22 faz review.
 - [ ] **P22.28 — A lock wait with a leading zero is refused.** `SELFHOST_LOCK_WAIT=060` exits 2 in `infra/compose/e2e/run.sh:57`; it waited 60 s before. Kaynak: P22 faz review.
-- [ ] **P22.29 — A smaller window can leave the end of a loading list empty.** `apps/client/src/features/mail/InboxList.tsx:95` does not measure the kept room again. Kaynak: P22 faz review.
+- [x] **P22.29 — A smaller window can leave the end of a loading list empty.** [Detail](docs/todo/archive.md).
+- [x] **P22.30 — Back closes what is open.** [Detail](docs/todo/archive.md).
+- [x] **P22.31 — The open message is whole at every width.** [Detail](docs/todo/archive.md). Kritik yol.
+- [x] **P22.32 — Lists tell the truth on Gmail.** [Detail](docs/todo/archive.md).
+- [x] ⛓P22.32 **P22.33 — Undo of a move takes the label away again.** [Detail](docs/todo/archive.md). Kritik yol.
+- [x] **P22.34 — What waits, what was sent, what failed.** [Detail](docs/todo/archive.md). Kritik yol.
+- [x] ⛓P22.31 **P22.35 — A conversation can be read and answered in place.** [Detail](docs/todo/archive.md).
+- [x] **P22.36 — The composer says the right thing.** [Detail](docs/todo/archive.md).
+- [x] **P22.37 — Snooze, sign-in and narrow heads.** [Detail](docs/todo/archive.md).
+- [ ] **P22.38 — Bilinen sorun: Continue writing can open a shorter draft instead of the open one.** `apps/client/src/features/mail/DraftsView.tsx:87`: same account, recipient and subject, a 199-character draft and a longer one with the same start; the preview cut at a word equals the short body, so the long copy opens the short draft. Kaynak: P22 faz review.
+- [ ] **P22.39 — A retry can skip the wait a 503 asked for.** `apps/client/src/sync/outbox.ts:74`: after `Retry-After: 120`, an `online` event sends the action again at once, because only 429 pauses are kept. Kritik yol. Kaynak: P22 faz review.
+- [ ] **P22.40 — A reply in a conversation can dock under the wrong message.** `apps/client/src/features/mail/MailWorkspace.tsx:366` uses the last message's id for a reply to an older one. Kaynak: P22 faz review.
+- [ ] **P22.41 — A confirmed snooze is lost by an offline restart.** `apps/client/src/features/reminders/Reminders.tsx:217` keeps it only in React state, so the message is back in the inbox too early. Kaynak: P22 faz review.
+- [ ] **P22.42 — The sender name can move to another mailbox.** `apps/client/src/features/mail/Composer.tsx:1462`: a name typed for one account stays in the field after From changes and is saved for the other. Kaynak: P22 faz review.
+- [ ] **P22.43 — An address with an apostrophe in plain text goes to someone else.** `apps/client/src/reader/policy.ts:170`: `o'neil@example.com` opens a message to `neil@example.com`. Kritik yol. Kaynak: P22 faz review.
 
 ### Kabul kriterleri
 - The specification is in the detail file before the first task starts.
@@ -765,13 +784,15 @@ P23 runs on the finished screens.
 
 ### Alt işler
 Full specification per task: [p23-live-acceptance.md](docs/development/live-mvp/p23-live-acceptance.md).
-- [x] **P23.01 — Live test kit in the repository.** Parts a, b, c: one command starts and removes a live stack; scripts touch only tagged test mail. [Spec](docs/development/live-mvp/p23-live-acceptance.md#p2301--live-test-kit-in-the-repository).
-- [x] ⛓P23.01 **P23.05 — The local-server part of the acceptance.** Part P23.02a of the spec: `live.sh up --local` and steps 1–8, run and recorded; needs no real account. [Spec](docs/development/live-mvp/p23-live-acceptance.md#p2302--the-acceptance-checklist-and-its-run-on-web-and-desktop).
-- [ ] ⛓P23.05 **P23.06 — Close F1 and F2 before the live run.** The app names an unreachable provider within a 1-minute outage and never says "Up to date" then; Archive is not offered, or works, without an Archive folder. Repeat steps 5 and 7. [Findings](docs/quality/live-acceptance.md#findings).
-- [ ] ⛓P23.06 **P23.02 — The acceptance checklist and its run on web and desktop.** Steps 9–32 on the live account, each with a recorded result; needs the ignored `.env.live`. Also closes the open live acceptance of P23.01b. [Spec](docs/development/live-mvp/p23-live-acceptance.md#p2302--the-acceptance-checklist-and-its-run-on-web-and-desktop).
+- [x] **P23.01 — Live test kit in the repository.** [Detail](docs/todo/archive.md).
+- [x] ⛓P23.01 **P23.05 — The local-server part of the acceptance.** [Detail](docs/todo/archive.md).
+- [x] ⛓P23.05 **P23.06 — Close F1 and F2 before the live run.** [Detail](docs/todo/archive.md).
+- [ ] ⛓P23.06 **P23.09 — Steps 9–32 written and tried on the local server.** Web and desktop, with the guards for tagged mail; no real account. [Spec](docs/development/live-mvp/p23-live-acceptance.md#p2309--steps-932-written-and-tried-on-the-local-server).
+- [ ] ⛓P23.09 **P23.02 — The acceptance checklist and its run on web and desktop.** Steps 9–32 on the live account, each with a recorded result; needs the ignored `.env.live`. Also closes the open live acceptance of P23.01b. [Spec](docs/development/live-mvp/p23-live-acceptance.md#p2302--the-acceptance-checklist-and-its-run-on-web-and-desktop).
 - [ ] ⛓P23.02 **P23.03 — Fix findings, update docs and the record.** No open blocker or major finding; the docs match the product. [Spec](docs/development/live-mvp/p23-live-acceptance.md#p2303--fix-findings-update-docs-and-the-record).
-- [ ] ⛓P23.03 **P23.04 — The owner's trial address.** Private-network address with a passphrase sign-in and closed registration. [Spec](docs/development/live-mvp/p23-live-acceptance.md#p2304--the-owners-trial-address). Kritik yol.
-- [ ] **P23.07 — `down` must not report `removed` while the keep-alive container remains.** A failed `docker rm -f` is ignored and the leftover list omits it (`infra/compose/live/live.sh:143`). Kaynak: P23 faz review.
+- [ ] ⛓P23.05 **P23.04 — The owner's trial address.** Private-network address with a passphrase sign-in and closed registration. [Spec](docs/development/live-mvp/p23-live-acceptance.md#p2304--the-owners-trial-address). Kritik yol.
+- [x] **P23.07 — `down` must not report `removed` while the keep-alive container remains.** [Detail](docs/todo/archive.md).
+- [ ] **P23.08 — A silently cut provider network is named within a minute.** When packets vanish without an error, two connection attempts of 30 s pass before the account is `degraded`. Only the check after a failure may get a shorter limit; no race between addresses: that way was tried and brought new faults (`park/towhom-202612271501-P23`). Kaynak: P23 faz review.
 
 ### Kabul kriterleri
 - All 32 steps recorded for one commit; every untagged message is as it was before.

@@ -5,7 +5,9 @@
 //   * the first visible message stays the first when the height changes;
 //   * a higher window shows more rows without a scroll;
 //   * lower rows before the next page is there do not cut the place (P22.25): the message at the top stays there before and
-//     after the page comes, no empty space is left behind, and a list that is over ends at its last row.
+//     after the page comes, no empty space is left behind, and a list that is over ends at its last row;
+//   * a window that changes while that room is kept has it measured again (P22.29): a lower one leaves no empty space below
+//     the rows, a higher one still keeps the place, and a list hidden meanwhile loses neither.
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -84,14 +86,14 @@ describe('row height (P22.03a)', () => {
   }, TIMEOUT);
 });
 
-/** The list alone in a pane 640 px high that, like a browser, never stands below the end of its content. */
+/** The list alone in a pane, 640 px high until `resize`, that, like a browser, never stands below the end of its content. */
 async function pane(count: number, hasMore: boolean) {
-  const HEIGHT = 640;
+  let height = 640;
   const rows = (n: number) => Array.from({ length: n }, (_, i): StoredMessage => ({
     messageId: id(i), accountId: ACC, threadId: `t-${i}`, receivedAt: new Date(Date.parse('2026-12-01T00:00:00Z') - i * 60_000).toISOString(),
     size: 1, revision: 1, flags: { seen: true, flagged: false, answered: false, draft: false }, folderIds: ['f-inbox'], envelope: null, pending: false, importance: pendingImportance(),
   }));
-  vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(HEIGHT);
+  vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(() => height);
   const host = document.body.appendChild(document.createElement('div'));
   const root = createRoot(host);
   const more = vi.fn();
@@ -105,7 +107,7 @@ async function pane(count: number, hasMore: boolean) {
     return Math.max(parseFloat(ul.style.height), parseFloat(ul.style.minHeight) || 0);
   };
   let stands = 0;
-  const cut = () => (stands = Math.max(0, Math.min(stands, content() - HEIGHT)));
+  const cut = () => (stands = Math.max(0, Math.min(stands, content() - height)));
   Object.defineProperty(list, 'scrollHeight', { get: content });
   Object.defineProperty(list, 'scrollTop', { get: cut, set: (v: number) => { stands = v; cut(); } });
   /** The browser tells of a place it changed itself. */
@@ -118,8 +120,14 @@ async function pane(count: number, hasMore: boolean) {
     list.scrollTop = top;
     await frame();
   };
+  const resize = async (to: number, order?: 'scroll first') => {
+    height = to;
+    if (order) await frame();
+    await act(async () => void window.dispatchEvent(new Event('resize')));
+    await frame();
+  };
   const close = () => act(async () => root.unmount()).then(() => host.remove());
-  return { rows, show, list, content, change, scroll, more, close, frame };
+  return { rows, show, list, content, change, scroll, more, close, frame, resize };
 }
 
 describe('another density while the list still loads (P22.25)', () => {
@@ -166,5 +174,60 @@ describe('another density while the list still loads (P22.25)', () => {
     expect(over.content()).toBe(50 * 48);
     expect(over.list.scrollTop).toBe(50 * 48 - 640);
     await over.close();
+  });
+});
+
+describe('another window height while the list still loads (P22.29)', () => {
+  /** 50 compact rows end at 2400; the place, 1944, needs a pane of at most 456 px to have rows down to its foot. */
+  const TOP = 40 * 48 + 24;
+  async function kept() {
+    const p = await pane(50, true);
+    await p.scroll(40 * 76 + 38);
+    await p.change('compact');
+    expect(p.content()).toBe(TOP + 640);
+    return p;
+  }
+
+  it('a lower window leaves no empty space the rows do not need', async () => {
+    const p = await kept();
+    await p.resize(500);
+    expect(p.content()).toBe(TOP + 500);
+    expect(p.list.scrollTop).toBe(TOP);
+    await p.resize(400);
+    expect(p.content()).toBe(50 * 48);
+    expect(p.list.scrollTop).toBe(TOP);
+    // and back
+    await p.resize(640);
+    expect(p.list.scrollTop).toBe(TOP);
+    await p.close();
+  });
+
+  it('a higher window keeps the place too', async () => {
+    const p = await kept();
+    await p.resize(900);
+    expect(p.content()).toBe(TOP + 900);
+    expect(p.list.scrollTop).toBe(TOP);
+    await p.show({ items: p.rows(100), hasMore: true });
+    expect(p.content()).toBe(100 * 48);
+    expect(p.list.scrollTop).toBe(TOP);
+    await p.close();
+  });
+
+  it('also when the browser tells of the place it cut before it tells of the height', async () => {
+    const p = await kept();
+    await p.resize(400);
+    await p.resize(640, 'scroll first');
+    expect(p.list.scrollTop).toBe(TOP);
+    expect(p.content()).toBe(TOP + 640);
+    await p.close();
+  });
+
+  it('a list that is not shown (no height) keeps its room', async () => {
+    const p = await kept();
+    await p.resize(0);
+    expect(p.content()).toBe(TOP + 640);
+    await p.resize(640);
+    expect(p.list.scrollTop).toBe(TOP);
+    await p.close();
   });
 });

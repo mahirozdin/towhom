@@ -151,6 +151,7 @@ fn action(account: &str, messages: &[&str], value: bool) -> wire::MailActionRequ
         value: Some(value),
         target_folder_id: None,
         also_folder_ids: None,
+        from_folder_id: None,
     }
 }
 

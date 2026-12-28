@@ -122,7 +122,80 @@ export function simplifyText(html: string, maxChars = SIMPLIFIED_MAX_CHARS): str
 }
 
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-/** text/plain (and simplified text) → one escaped pre-wrap block. */
-export function textToHtml(text: string): string {
-  return `<pre style="white-space: pre-wrap; font: inherit; margin: 0">${esc(text)}</pre>`;
+
+/** More addresses than this in one text stay text: every link costs the sanitizer and the layout time. */
+export const MAX_TEXT_LINKS = 1000;
+const MAX_URL_CHARS = 8192;
+// An address ends at white space, a quote, a pointed bracket (a Turkish ending follows an apostrophe: "…example'ten") and at
+// a character nobody sees or that turns the direction of the text around.
+const URL_RUN = /[^\s<>"'`\u2018-\u201F\u00AB\u00BB\u3000-\u3002\u300C-\u300F\uFF08\uFF09\uFF0C\p{Cc}\p{Cf}]*/uy;
+const DOMAIN_RUN = /[\p{L}\p{M}\p{N}.-]*/uy;
+const WORD = /[\p{L}\p{M}\p{N}]/u;
+const LOCAL = /[\p{L}\p{M}\p{N}._+-]+$/u;
+const DOMAIN = /^(?:[\p{L}\p{N}][\p{L}\p{M}\p{N}-]*\.)+(?:\p{L}[\p{L}\p{M}]+|xn--[a-z0-9-]+)$/iu;
+const CLOSERS: Record<string, string> = { ')': '(', ']': '[', '}': '{' };
+
+const runAt = (re: RegExp, text: string, at: number) => {
+  re.lastIndex = at;
+  return re.exec(text)?.[0] ?? '';
+};
+
+/** Without the punctuation of the sentence around it; a closing bracket stays when the address opened it. */
+function trimUrl(url: string): string {
+  const open: Record<string, number> = {};
+  for (const c of url) if ('()[]{}'.includes(c)) open[c] = (open[c] ?? 0) + 1;
+  let end = url.length;
+  for (; end > 0; end--) {
+    const c = url[end - 1] as string;
+    const opener = CLOSERS[c];
+    if (opener !== undefined) {
+      if ((open[c] ?? 0) <= (open[opener] ?? 0)) break;
+      open[c] = (open[c] ?? 0) - 1;
+    } else if (!'.,;:!?*…'.includes(c)) break;
+  }
+  return url.slice(0, end);
+}
+
+interface TextLink { start: number; end: number; href: string }
+
+/** The web and mail addresses of a text, in order. One pass, in time that grows with the length of the text only. */
+function textLinks(text: string): TextLink[] {
+  const out: TextLink[] = [];
+  let from = 0; // nothing before it may be part of the next address
+  const next = /https?:\/\/|@/gi;
+  for (let m = next.exec(text); m && out.length < MAX_TEXT_LINKS; m = next.exec(text)) {
+    if (m[0] === '@') {
+      const domain = runAt(DOMAIN_RUN, text, m.index + 1);
+      const end = m.index + 1 + domain.length;
+      const local = LOCAL.exec(text.slice(Math.max(from, m.index - 65), m.index))?.[0].replace(/^[.-]+/, '') ?? '';
+      const name = domain.replace(/[.-]{1,8}$/, '');
+      const start = m.index - local.length;
+      from = end;
+      if (local === '' || local.length > 64 || local.endsWith('.') || name.length > 253 || text[end] === '@' || !DOMAIN.test(name)) continue;
+      out.push({ start, end: m.index + 1 + name.length, href: `mailto:${local}@${name}` });
+    } else {
+      const run = runAt(URL_RUN, text, m.index);
+      from = next.lastIndex = m.index + run.length;
+      if (run.length > MAX_URL_CHARS || (m.index > 0 && WORD.test(text[m.index - 1] as string))) continue;
+      const href = trimUrl(run);
+      if (!/^https?:\/\/[\p{L}\p{N}[]/iu.test(href) || classifyLinkUrl(href) !== 'http') continue;
+      out.push({ start: m.index, end: m.index + href.length, href });
+    }
+  }
+  return out;
+}
+
+/**
+ * text/plain (and simplified text) → one escaped pre-wrap block; each paragraph has the direction of its own text (P22.31).
+ * `links`: web and mail addresses become links. Every part is escaped by itself, and the block goes through the sanitizer
+ * like any mail; a simplified copy does not, so it gets none.
+ */
+export function textToHtml(text: string, links = false): string {
+  let html = '';
+  let at = 0;
+  for (const { start, end, href } of links ? textLinks(text) : []) {
+    html += `${esc(text.slice(at, start))}<a href="${esc(href)}">${esc(text.slice(start, end))}</a>`;
+    at = end;
+  }
+  return `<pre style="white-space: pre-wrap; font: inherit; margin: 0; unicode-bidi: plaintext; text-align: start">${html}${esc(text.slice(at))}</pre>`;
 }

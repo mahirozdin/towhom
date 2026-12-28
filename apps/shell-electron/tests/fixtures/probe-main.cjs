@@ -66,6 +66,17 @@ startShell({
   await page(`location.href = 'https://example.invalid/'; 1`);
   await delay(800);
   out.urlAfterNavigation = wc.getURL();
+  // P22.30: the back key of the window goes one entry back in the page, and nowhere when there is none
+  const press = async (keyCode) => {
+    const modifiers = [process.platform === 'darwin' ? 'meta' : 'alt'];
+    wc.sendInputEvent({ type: 'keyDown', keyCode, modifiers });
+    wc.sendInputEvent({ type: 'keyUp', keyCode, modifiers });
+    await delay(300);
+    return page('history.state');
+  };
+  const [backKey, forwardKey] = process.platform === 'darwin' ? ['[', ']'] : ['Left', 'Right'];
+  await page(`history.replaceState(0, ''); history.pushState(1, ''); 1`);
+  out.history = [await press(backKey), await press(forwardKey), await press(backKey), await press(backKey)];
   await page(`document.body.insertAdjacentHTML('beforeend', '<webview src="https://example.invalid/"></webview>'); 1`);
   await delay(300);
   out.webviewAttached = wc.mainFrame.framesInSubtree.some((f) => /example\.invalid/.test(f.url));

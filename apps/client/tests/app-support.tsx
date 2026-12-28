@@ -183,13 +183,20 @@ export interface Mail {
   receivedAt: string;
   folders: string[];
   from: { name: string; address: string };
+  /** To (default: the mailbox itself); `cc` alone is mail without To. */
+  to?: { name: string; address: string }[];
+  cc?: { name: string; address: string }[];
   subject: string;
   snippet?: string;
   attachments?: AttachmentPart[];
   /** The backend never answers its snippet and attachments (a message over the size bound). */
   headersOnly?: boolean;
+  /** A draft at the provider. */
+  draft?: boolean;
   /** Already read at the provider (default: unread). */
   seen?: boolean;
+  /** The conversation it is in (default: one of its own). */
+  thread?: string;
   classification?: MessageMeta['classification'];
 }
 
@@ -197,7 +204,7 @@ function envelopeOf(m: Mail, parts: string): MessageEnvelope {
   const full = parts !== 'headers' && !m.headersOnly;
   return {
     message_id: m.id, subject: m.subject, sent_at: m.receivedAt,
-    from: [m.from], sender: [], to: [{ name: '', address: 'me@example.org' }], cc: [], bcc: [], reply_to: [],
+    from: [m.from], sender: [], to: m.to ?? [{ name: '', address: 'me@example.org' }], cc: m.cc ?? [], bcc: [], reply_to: [],
     ...(full ? { snippet: m.snippet ?? '', attachments: m.attachments ?? [] } : {}),
   };
 }
@@ -209,7 +216,8 @@ export function mailbox(net: Net, accountId: string, content: { folders: FolderM
   const mails = new Map<string, Mail>();
   const put = (m: Mail): MessageMeta => {
     const meta = message(m.id, m.receivedAt, m.folders, {
-      flags: { seen: m.seen ?? false, flagged: false, answered: false, draft: false },
+      flags: { seen: m.seen ?? false, flagged: false, answered: false, draft: m.draft ?? false },
+      ...(m.thread === undefined ? {} : { thread_id: m.thread }),
       ...(m.classification ? { classification: m.classification } : {}),
     });
     mails.set(m.id, m);

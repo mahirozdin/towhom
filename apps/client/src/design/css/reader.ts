@@ -30,9 +30,14 @@ ${under}
 .reader-collapsed-sender { flex: 0 1 auto; min-inline-size: 3rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: var(--font-weight-semibold); }
 .reader-collapsed-snippet { flex: 1 1 0; min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-text-muted); }
 .reader-collapsed time, .reader-date { flex: none; font-size: var(--font-size-xs); color: var(--color-text-muted); white-space: nowrap; }
+.reader-unread { flex: none; inline-size: 0.5rem; block-size: 0.5rem; margin-inline-end: -0.25rem; border-radius: 50%; background: var(--color-accent-text); }
+.reader-collapsed[data-unread="true"] :is(.reader-collapsed-snippet, time) { font-weight: var(--font-weight-semibold); }
+.reader-collapsed[data-unread="true"] .reader-collapsed-snippet { color: inherit; }
+.reader-collapsed[data-unread="true"] time { color: var(--color-accent-text); }
 .reader-more-messages { inline-size: 100%; min-block-size: 2.5rem; color: var(--color-accent-text); font-weight: var(--font-weight-semibold); text-align: center; }
 @media (hover: hover) { :is(.reader-collapsed, .reader-more-messages):hover { background: var(--color-hover); } }
 :is(.reader-collapsed, .reader-more-messages):focus-visible { outline-offset: -2px; }
+.reader-message:focus-visible { outline-offset: 0.25rem; }
 .reader-message { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1rem; padding-block: 1rem; }
 .reader-head { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 0.25rem 0.75rem; }
 .reader-who { flex: 1 1 8rem; min-inline-size: 0; }
@@ -42,10 +47,11 @@ ${under}
 .reader-to { display: flex; flex-wrap: wrap; gap: 0 0.75rem; overflow-wrap: anywhere; }
 .reader-account { display: inline-flex; align-items: center; gap: 0.375rem; }
 .reader-date { margin-block-start: 0.1875rem; }
-.reader-head > .menu-layer { margin-block-start: -0.5rem; margin-inline-end: -0.5rem; }
+.reader-own { display: inline-flex; margin-block-start: -0.5rem; margin-inline-end: -0.5rem; }
 .reader-skeleton { gap: 0.75rem; padding-block: 0.5rem; }
 /* The sender's design is not inverted: HTML mail stands on white in both themes. The wrapper has the corners. */
-.reader-body { overflow: hidden; }
+/* no anchor for the browser: when the frame takes a new height, the place in the message is the distance from its top (P22.31) */
+.reader-body { overflow: hidden; overflow-anchor: none; }
 .reader-body[data-kind="html"] { position: relative; border-radius: var(--radius-md); }
 .reader-body[data-kind="html"]::after { content: ""; position: absolute; inset: 0; border-radius: inherit; box-shadow: inset 0 0 0 1px var(--frame-line); pointer-events: none; }
 .reader-body[data-kind="html"] > .reader-frame { background: #FFFFFF; color-scheme: light; }
@@ -69,6 +75,10 @@ ${under}
 .workspace[data-layout="one"] .reader-from .reader-address { display: block; }
 /* under the addresses, in line with them: beside them it breaks an ordinary address (P22.20) */
 .workspace[data-layout="one"] .reader-date { order: 1; flex: 1 1 100%; margin-block: 0; margin-inline-start: 3rem; }
+@media (max-width: 47.9375rem) {
+  .workspace[data-layout="two"] .reader-from .reader-address { display: block; }
+  .workspace[data-layout="two"] .reader-date { order: 1; flex: 1 1 100%; margin-block: 0; margin-inline-start: 3rem; }
+}
 .workspace[data-layout="one"] .reply-actions { gap: 0.375rem; padding: 0.5rem 0.5rem max(0.5rem, env(safe-area-inset-bottom)); }
 .workspace[data-layout="one"] .reply-actions .btn { flex: 1 1 auto; padding-inline: 0.5rem; }
 

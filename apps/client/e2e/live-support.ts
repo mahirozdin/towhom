@@ -289,6 +289,8 @@ export async function send(page: LivePage, own = ownAddresses()): Promise<void> 
 export class OutageWatch {
   /** When the app named the provider. */
   named: number | null = null;
+  /** When the app last said, during the outage, that everything is up to date. */
+  fine: number | null = null;
   fewest: number;
   private away = true;
   constructor(rows: number) {
@@ -298,8 +300,9 @@ export class OutageWatch {
   end(): void {
     this.away = false;
   }
-  look(seen: { named: boolean; rows: number }, at = Date.now()): void {
+  look(seen: { named: boolean; fine?: boolean; rows: number }, at = Date.now()): void {
     if (seen.named && this.away) this.named ??= at;
+    if (seen.fine && this.away) this.fine = at;
     this.fewest = Math.min(this.fewest, seen.rows);
   }
 }
@@ -358,8 +361,15 @@ const SIGNED_IN = '[data-session="signed-in"]';
 
 /** Goes on to the identity provider; a server that is new to this profile is shown first, with the field for the setup code. */
 async function goOn(page: Page, left: () => Promise<boolean>): Promise<void> {
-  await page.click(CONTINUE);
   const setup = page.locator('#signin-setup-code');
+  // the page's own server names itself, and only then it is known whether it is new here (P22.37)
+  await page.locator('[data-own-server="asking"]').waitFor({ state: 'detached', timeout: 30_000 });
+  if (await setup.isVisible()) {
+    await setup.fill(stateFile('setup-code'));
+    await page.click(CONTINUE);
+    return;
+  }
+  await page.click(CONTINUE);
   await expect.poll(async () => (await left()) || setup.isVisible(), { timeout: 30_000 }).toBe(true);
   if (await left()) return;
   await setup.fill(stateFile('setup-code')); // the server does not look at it once somebody signed in

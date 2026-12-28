@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-27 — P22.22, P20.26, P22.21, P22.20, P22.19, P22.18, P22.17, P22.16, P22.15, P22.13, P22.12, P22.10, P20.25, P22.08, P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
+> Last updated: 2026-12-28 — P23.06, P22.37, P22.36, P22.35, P22.34, P22.33, P22.32, P22.31, P22.30, P22.22, P20.26, P22.21, P22.20, P22.19, P22.18, P22.17, P22.16, P22.15, P22.13, P22.12, P22.10, P20.25, P22.08, P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -70,7 +70,9 @@ new mail arrives, the introduction and AI (BYOK or the plan's trial, with data-t
 "Continue in your browser" runs the handshake and goes on in the browser with its answer: one click for the official cloud and for a
 server this device verified before. A server that is new to the device is shown first, with the open field for its **setup code** (the
 one-time [admin bootstrap code](../self-hosting/deployment.md#admin-bootstrap-code), P16.10; never stored, never on the official cloud); this
-includes the server a self-hosted web client comes from, whose name is then kept like an address. On a server known before the field is
+includes the server a self-hosted web client comes from, whose name is then kept like an address. On the web that server is asked who it
+is when the screen opens (P22.37): until it answers it is called by its host, never the official cloud; then its name and the field stand
+there, so one click goes on; without an answer the host stays and Continue checks it. With a chosen address it is not asked (I-12). On a server known before the field is
 behind "I have a setup code". "Change" opens the address with "Connect"; a failed check opens it too, with the reason under the field
 (not HTTPS, invalid, credentials or query in the address, unreachable or bad certificate, not a ToWhom server, incompatible API
 version, or, in a browser, a server that only a page of its own can reach, P22.19) and the typed address kept. An address changed meanwhile drops the answer to the earlier one, so no browser opens for it.
@@ -99,7 +101,9 @@ outside the address domain or guessed must be confirmed before the password fiel
 found the form is filled in by hand; an answer for an address the user has since edited is dropped (P12.22) ([ADR-0021](../adr/0021-onboarding-other-preset-and-journeys-deferred.md)). An error stands under its own field. **Step 4** (`Onboarding.tsx`): "Continue to your inbox" is the
 first and only primary button and works at once; below it the mailbox with its state (mail that arrives before the first sync ended reads as arriving, not as signing in; a
 refused password is replaced here, P20.13) and, while the server loads older mail by a plan, the percentage (`GET …/backfill`, never 100 % while running). "Connect another mailbox"
-goes to step 3 with an empty form while the first one keeps syncing; Back there returns to step 4. **What the server lacks is
+goes to step 3 with an empty form while the first one keeps syncing; Back there returns to step 4. Under the state stands **"Name shown to
+recipients"** (P22.36), as in Settings: empty, because the server knows no name of the member, and never required. A typed name stays over the
+other pages and is saved at the latest by "Continue to your inbox", which waits at most 3 s [PROPOSED] for it and goes on after a refusal too. **What the server lacks is
 not mentioned (P21.11, [ADR-0030](../adr/0030-start-view-without-decision-model.md)):** only with the `classification`
 flag step 4 links to the introduction (Important, All Inbox, categories, VIP, visible pending classification), only with `ai` to the AI page (BYOK pointer, the plan's trial,
 consent only on an explicit click). Locked by
@@ -199,6 +203,9 @@ button. Locked by `apps/client/tests/commands.test.ts` and `apps/client/tests/co
 - **`Delete`** is a fixed second key: it works while Delete has a shortcut, and no other command can take it then.
 - **The current message** is the row focused or opened last. `U` closes the open message, puts the focus on its row and
   changes nothing on the server; its button is "Back to the list". The list follows `J` / `K`.
+- **Into the text (P22.35).** `J` / `K` give the focus to the text of the message they open, so Space, PageDown, End and the
+  arrows scroll it; a focused row hands the focus to the next row instead, and the buttons of the bar keep it. `O` or `Enter` on
+  the row of the message that is open already goes into its text.
 - **`Z`** takes back the last mail action or draft deletion, once; a mail action also after its notice closed. Nothing
   older is undone. Pressed before the action is saved, `Z` or Undo takes that action back once it is saved (P22.12).
   Undo on a notice takes back the action that notice names. Actions and undos on the same message are done in the order
@@ -224,16 +231,19 @@ Locked by `apps/client/tests/app-commands.test.tsx`, `apps/client/tests/app-last
 a `RemindersSource` from `apps/client/src/sync/reminders.ts` and whether the server can push to this device). Snooze
 in the bar over the open message or the selection (also from the palette and by `B`) and Follow up in its More menu open a
 menu with Later today (+3 h), Tomorrow and Next week, each with its real time on this device and moved to the next working
-start when working hours are set (P22.04). "Pick a date and time" opens a dialog: a sentence says when the message is back, a
+start when working hours are set (P22.04); a time an earlier entry already has is left out, as Next week on a Sunday (P22.37). "Pick a date and time" opens a dialog: a sentence says when the message is back, a
 past time is refused with the reason, and a time that the clock change of its day leaves out is moved forward and said so
 (`apps/client/tests/reminder-clock-change.test.ts`). A live snooze hides its row; the row comes back by
-itself at its time, also offline. Three entries of the mailbox tree open lists in the list pane (P22.03,
+itself at its time, also offline, and the lists are asked for again. The row leaves, and the entry stands in its list, as soon as
+the server answered; a snooze that has ended says that the message is back, by the clock of the device (P22.37). Cancelling a scheduled
+send closes the notice "Scheduled for …". Three entries of the mailbox tree open lists in the list pane (P22.03,
 `ReminderLists.tsx`), with rows like those of the mail and their action in the row: **Snoozed** (sender, subject, until when,
 Unsnooze, and whether this device gets a notification or the item only reappears in the list), **Scheduled** (server-held
 sends with recipients and subject from the draft of this device, else "Scheduled message"; state, the pause / cancel reason
 and Cancel only for a member who may send; a read-only mailbox lists without Cancel) and, while there is one, **Follow-ups**
 (waiting, overdue, replied, or "maybe replied" for an uncertain thread match; Stop waiting). A change that did not go through
-is said over the list, and a list that could not be read is not called empty (`apps/client/tests/app-lists.test.tsx`). The working
+is told in the [notices](#notices), on every screen (P22.34); without an answer for them, also after a reload, the live
+snoozes and follow-ups last read still hide and list (sealed in the local store). A list that could not be read is not called empty (`apps/client/tests/app-lists.test.tsx`). The working
 hours editor (Settings, Notifications) stores days, a daily window and a time zone. Nothing here changes provider state
 (**I-07**). Backend: [snooze, follow-up and working hours](../architecture/sync.md#snooze-follow-up-and-working-hours).
 Locked by `apps/client/tests/reminders.test.ts` and `apps/client/tests/reminders-ui.test.tsx`. P12.10: the
@@ -403,6 +413,12 @@ draft in the new mailbox, the old one and its copy go. A signature the user did 
 A reopened draft keeps the signature that is in its text. A forward that keeps files of its original cannot change mailbox [PROPOSED] and
 says why. In code: `features/mail/FromField.tsx`; locked by `apps/client/tests/app-compose-sender.test.tsx`.
 
+**The name recipients see is asked for once (P22.36):** while a mailbox has none, the composer has a row "Name shown to recipients" under
+From, with "Save name" and "Not now". It never takes the focus and holds nothing back. It is gone for that mailbox on this device after a name,
+"Not now" or the first message sent without one; a name that is typed but not saved goes with Send, which waits at most 3 s [PROPOSED] for
+it. A refused name says why and is asked for again in the next message. Offline, and before the server named the addresses of the mailbox,
+there is no question. Locked by `apps/client/tests/{composer-truth,app-compose-sender,onboarding-ui}.test.tsx`.
+
 **Recipient suggestions (P21.12):** To, Cc and Bcc are comboboxes over the people of the mail on this device. The part after
 the last comma or semicolon is matched, Turkish letters folded, with the start of a name, an address or a domain; at most 8
 rows [PROPOSED], people the user has written to first, then the latest contact. The arrow keys choose, Enter, Tab or a click
@@ -419,10 +435,13 @@ the [notices](#notices) (`features/mail/OutgoingBar.tsx`, on every screen) says 
 | Will be sent in a moment, with the seconds left | Undo Send runs | Undo: the composer is back with the text |
 | Sending… | the server has it, or takes it now | — |
 | Waiting for the connection | a try did not get through | Undo |
+| Your mail provider cannot be reached (P23.06) | the server answered that it found no provider, or the mailbox is `degraded` | Undo while it is still on this device |
+| Waits until you sign in to this mailbox again (P22.34) | the provider refused the sign-in of the mailbox; the message leaves once it is renewed | Undo while it is still on this device |
 | Sent. Your provider accepted the message (10 s) | the provider accepted it; never "delivered" | — |
 | Not sent, with the reason | refused by the server or the provider, or the draft was changed elsewhere | Edit and send again (a new draft with the same recipients, text and files), Dismiss |
 | This message may have been sent. Check Sent | nobody can tell; it is never sent again by itself | the same |
 
+A message has one row there: "Sent" takes the place of "Sending…" at once (P22.36).
 While a message has not left the device, the card asks to keep the tab open. "Not sent" and "may have been sent" are one line
 of the card, which opens the list **Not sent** (P22.03, `UnsentList.tsx`): the first entry of the mailbox tree while there is
 one, with the reason and both actions in the row. They stay there until the user acts, over a reload too; Dismiss asks first, as it deletes the text. A scheduled send stays in the list Scheduled until its
@@ -486,7 +505,7 @@ head has the title (the `h1`), the account filter in a list over several mailbox
 button is out of sight. All Inbox =
 every provider-inbox message of the active mailboxes, any decision; a folder lists what the provider holds there, and
 folder unread/total counts follow pending (optimistic) actions. The list header names the kind of list and, for a folder,
-its mailbox. Layout by width: ≥ 1024 px three panes with a collapsible sidebar (the choice is kept on the device, P22.17; collapsed, the account filter shows only its icon), 640–1023 px list and reader with the
+its mailbox. Layout by width: ≥ 1024 px three panes with a collapsible sidebar (the choice is kept on the device, P22.17; collapsed, the account filter shows only its icon; its text gives way before the heading does, P22.37), 640–1023 px list and reader with the
 sidebar as a drawer over both (P22.02: the panes behind it are inert; `Escape`, a press beside it or choosing a box closes
 it and gives the focus back), < 640 px one pane at a time ([Phone](#phone)). Styles (`src/design/css/`) use only tokens and logical properties, so dark, compact and RTL need no
 extra rules; Chromium visual baselines cover light, dark, compact, RTL, two and one pane (`apps/client/e2e/workspace-visual.spec.ts`), and twelve screens of the shipped app in light and dark at 1440 and 390 px (`design-visual.spec.ts`, P22.08).
@@ -509,16 +528,21 @@ mailboxes and does not wait for them; two that would read the same show the end 
 From 768 px: archive, delete, move, snooze, star, read / unread, More, and at the end the previous and the next message. From
 640 px star, read / unread, previous and next are the first entries of More; below that the bar starts with Back, and there is
 no previous and next. More also has Follow up, Report spam / Not spam, Unsubscribe (only when offered), Details, Show source
-and, where there is no Back, "Back to the list". The other open messages of a conversation have their own More with the last
-three tools. A message that is not on this device has only the tools that read. The answers stand in a bar below the text and
+and, where there is no Back, "Back to the list". The other open messages of a conversation have their own More with Reply, Reply all
+and Forward (not on a draft; also while the text is missing) and the last three tools, and a button that folds them (P22.35). A message that is not on this device has only the tools that read. The answers stand in a bar below the text and
 cover nothing. Without an open message the pane says so and names the keys that lead to one, as they are set; a touch screen
 gets no keys, and one pane shows the list instead. Locked by `apps/client/tests/{app-reader-bar,app-reader-empty}.test.tsx`
 and, for sizes, overflow, themes and axe, `apps/client/e2e/{reader-pane,a11y}.spec.ts`.
 
 **UX-03 in code (P11.03):** `apps/client/src/features/mail/MessageReader.tsx`. **Thread view:** the messages of the
 opened message's thread in the same account (never across accounts), oldest first; the opened one expanded, the others
-collapsed (sender, snippet, time) until clicked. Of more than four, the first and the last two stay and one button brings the
-rest; the opened one is never behind it (P22.04, `apps/client/tests/reader-thread-view.test.tsx`). **Real sender and Reply-To** (`src/reader/sender.ts`): the actual
+collapsed (sender, snippet, time) until clicked. Of more than four, the first and the last two stay and a button in each gap
+brings the messages of that gap; the opened one is never behind it (P22.04, `apps/client/tests/reader-thread-view.test.tsx`).
+**In place (P22.35):** a collapsed message that is unread says so; opened, it is marked by the
+[mark-read preference](#mail-actions-and-undo) once its text is there, at most once per opening. Opening and folding take the focus
+along. A message that arrives shows in the open conversation, and nothing that had a row goes behind a button then. A mail address
+clicked in a message starts a message here, from the mailbox of that message, with only the To, Cc, subject and text of the link,
+bounded; nothing is sent. Locked by `apps/client/tests/{app-conversation,mailto}.test.ts*` and `apps/client/e2e/conversation.spec.ts`. **Real sender and Reply-To** (`src/reader/sender.ts`): the actual
 address always shows next to the display name, with "To: you and …" and the mailbox under it; "you" is only the mailbox's own
 address, never an alias or a look-alike. A display name showing another address gets one warning directly under the head,
 before everything the sender wrote; Reply-To shows whenever replies would not go to the sender, in that warning or, alone, as a
@@ -531,13 +555,15 @@ backend for the raw message on the click only and shows at most 1 MiB [PROPOSED]
 never kept. The header fields come with the body and are kept with it
 ([ADR-0034](../adr/0034-client-caches-sanitized-html.md)); a copy from before that asks for them once when Details opens. Both are in the More menu and take the focus when they open (P22.04). A
 server that sends none is reported as "not available". Locked by `apps/client/tests/app-message-details.test.tsx`. The message's
-attachments are listed from its metadata as in UX-11 (P11.08), inline parts excluded.
+attachments are listed from its metadata as in UX-11 (P11.08), inline parts excluded. **At every width (P22.31)** the message is
+whole: it takes its height again when the window, the pane or a phone turns, and keeps the place; a mail of a fixed width is made
+smaller until it fits, to half its size at most, then it scrolls sideways. Web and mail addresses in plain text are links.
 
 **Mail actions in code (P11.06):** the workspace action bar acts on the open message or a selection: Archive, Delete
 (moves to the provider's Trash), Star / Remove star, Mark as read / unread, Move to a folder of the same mailbox. The
 list shows the result at once (≤ 50 ms in the e2e gate), the store commits it as desired-state outbox actions and a
 notice says what changed, with **Undo**: an action not yet sent is cancelled; one already sent is reversed by new
-actions back to the previous state (read/star value, previous inbox folder; on JMAP every folder the message had, P20.26). A selection across mailboxes becomes one
+actions back to the previous state (read/star value, previous inbox folder; on JMAP every folder the message had, P20.26; on Gmail without the label the move added, P22.33). A selection across mailboxes becomes one
 action per mailbox and at most 100 messages per action; messages that cannot change (removed by sync meanwhile, a
 folder of another mailbox) are counted in the notice ("Archived: 2 of 3 messages. 1 could not be changed: …").
 "Undone" appears only when every message is back (P20.09). A move that was already sent says "1 message is being moved
@@ -545,13 +571,15 @@ back." instead: the provider still has to do it. So does the undo of an action t
 may be done, so every message is sent back (P20.21). So does the undo of an action whose answer was lost, because it may
 be done; without a network nothing was sent, and it is simply undone (P20.24); the same when the server
 refused it because of too many requests (P20.25). Else "2 of 3 undone." or "Could not be undone.", followed by
-where the rest is ("1 message is in Trash."): Trash, Archive or All Mail, or the chosen folder.
+where the rest is ("1 message is in Trash."): Trash, Archive or All Mail, or the chosen folder. Where a Gmail label cannot be
+taken away again (All Mail is hidden from the app) the notice adds "The label {folder} cannot be removed and stays." and waits to be closed (P22.33).
 On Gmail one mail is one row with several folders (P20.11): archive or a move takes it out of the inbox list and leaves it in
-its other label lists and in All Mail, and the move menu names only folders that would change something. Another provider's
+its other label lists and in All Mail, and the move menu names only folders that would change something, never Starred, Drafts or Sent (P22.32). Another provider's
 All Mail folder is a plain folder: a moved mail is shown only where it went (P20.23).
 **Mark-read preference** "When I open a message" (Settings, Reading and writing): mark it as read (default), after 3 seconds, or leave it unread.
 The automatic mark-read is quiet: no notice, and it keeps the ticked rows and the selection bar (P11.12).
-Nothing is marked before the stored preference was read, and nothing when it cannot be read. An opening marks at most
+Nothing is marked before the stored preference was read, nothing when it cannot be read, and never before the text is on the
+screen: a message whose text did not load stays unread (P22.34). An opening marks at most
 once: "Mark as unread" on the open message stays until the message is opened again (P21.02).
 **Next message (P21.02):** when the open message leaves the list (archive, delete, move, spam, snooze) the next older row
 of the same list opens, else the newer one, else none; one pane returns to the list. The user did not choose that message, so
@@ -621,7 +649,7 @@ a connection both say they need one and a later click tries again.
 **Reconnect a mailbox (P20.13, UX-12/UX-13, [ADR-0033](../adr/0033-mailbox-credential-renewal.md)):**
 `features/mailboxes/ReconnectMailbox.tsx`, over the mail list with the mailbox's name (the tree marks the mailbox), in Settings → Accounts (there in a dialog, P22.07) and in onboarding
 step 4, while the state is `auth_required`: the password field of onboarding (`SecretField.tsx`, P22.19: it takes the focus when the form opens
-and after a refusal) with the preset's app-password help (a Microsoft mailbox gets the provider's page). The field is emptied before `PUT …/credential` leaves, with a new Idempotency-Key per
+and after a refusal, and is then brought on screen, P22.37) with the preset's app-password help, for Gmail as three numbered steps (a Microsoft mailbox gets the provider's page). The field is emptied before `PUT …/credential` leaves, with a new Idempotency-Key per
 submission; the password is stored nowhere on the device. The mailbox then says Connecting; when the provider refuses that
 password too, the form is back. Without a recent sign-in the backend answers `step_up_required`: **Sign in again** saves the
 open composers and starts a sign-in that asks the identity provider to authenticate now (`prompt=login`) without ending the
@@ -638,11 +666,13 @@ says the state in a few words with a dot and opens the details in a dialog; over
 problem that is not one mailbox's sign-in or an unsent message, which have their own place; a hidden status tells every change
 to screen readers. The **state** is, most urgent first: Offline (no response at all), The ToWhom server is not available
 (the backend answered 5xx / 429), Sign in again (401/403), A mail provider is having problems (the backend reports a
-mailbox `degraded`), Some changes need your attention (a rolled-back change, a mailbox that needs sign-in), Syncing…, or
+mailbox `degraded`, or a message waits because the server could not reach its provider, P23.06), Some changes need your attention (a rolled-back change, a mailbox that needs sign-in), Syncing…, or
 Up to date — with **Last synced** (the stalest active mailbox; "never on this device" until one run succeeded; kept in
 the store across restarts) and how many changes wait to be sent; a plain-words explanation says what still works and
-that nothing is lost. **Retry now** runs every mailbox's sync at once (a change still in its retry back-off goes with
-the next run). **Sync details:** each mailbox with its state and last sync; pending changes (waiting, will be retried,
+that nothing is lost. **Retry now** runs every mailbox's sync at once, and so do the connection coming back and the first sync
+that gets through again: what waits for a retry goes with it, but not before a pause that the server itself asked for with 429
+(P22.34). The state is Offline as soon as the browser says that there is no connection, and while a change waits the foot says
+"Changes waiting to be sent: {count}" and not "Up to date" (P22.34). **Sync details:** each mailbox with its state and last sync; pending changes (waiting, will be retried,
 sent and waiting for the provider to confirm, messages waiting to be sent); each change that was **not made** with its
 reason (changed on the server meanwhile, not accepted after several tries, outcome unknown, refused), **Try again**
 (back in the queue with a new idempotency key) and **Dismiss**, which the mail list follows; **storage** (what offline mail uses, the quota the
@@ -713,6 +743,24 @@ under the sidebar from 1024 px, across the bottom below that. It has a row of it
   answer, and either notification switch in Settings, is the last word.
 - Tests: `apps/client/tests/{app-notices,app-notify}.test.tsx`, `apps/client/e2e/shell.spec.ts`.
 
+### Back
+
+The browser's Back, its gesture and the back key of a shell close what opened last (P22.30). While something is open they never
+leave the app.
+
+- **What counts as open:** a message, a box or list other than the first one, the boxes and the drawer, the search, Settings, on a
+  phone each page of it, one mailbox in Settings, the custom boxes, a screen of "Add account" with a way back, every menu and dialog,
+  the palette, the file preview and the composer. Another message, box or page in the same place takes the place of the
+  one before; it is not one more step.
+- **The composer** becomes a bar beside the list; on a phone it is saved and closed. Back never discards a draft.
+- **What cannot be closed now**, such as a dialog whose request runs, stays, and the app stays with it.
+- **Forward** opens the message again while the same list still has it; it opens nothing else.
+- **The address** stays the same. An entry of the history holds the number of open things, never a subject, an address or an ID.
+- **Keys:** a browser has its own. The desktop app has `Alt+Left` / `Alt+Right`, on a Mac `Cmd+[` / `Cmd+]`, and the back
+  button of a mouse on Windows and Linux; no command can take these keys.
+- Tests: `apps/client/tests/back.test.tsx`, `apps/client/e2e/back.spec.ts` (three engines, 390 and 1440 px),
+  `apps/shell-electron/tests/{policy,electron}.test.cjs`. The back key on a real Android phone: NOT RUN.
+
 ### Phone
 
 Below 640 px (P22.08; `design/css/narrow.ts`, `MailWorkspace.tsx`):
@@ -725,18 +773,20 @@ Below 640 px (P22.08; `design/css/narrow.ts`, `MailWorkspace.tsx`):
 - **Keyboard on the screen** (P22.20): it takes its room from the app, so the lower bar of the composer stands on it. Android's
   browser shrinks the page (`interactive-widget` in `index.html`); for Safari on iOS `src/app/keyboardInset.ts` follows
   `visualViewport`. Seen on a real phone: NOT RUN, in the owner's trial.
-- **Heads:** the date of a message stands under its addresses; the server's name in onboarding has a line of its own.
+- **Heads:** the date of a message stands under its addresses, as it does below 768 px beside the list (P22.37); the server's name in onboarding has a line of its own.
 - **Composer:** alone on the screen. Close and Send are in its head, the send times in its bar, so the keyboard hides neither. The
   save state is a check mark there, with its words for screen readers and as a tooltip, so Send never moves (P22.18). It
   has no smaller or larger size. Close keeps the draft and goes back to where the composer was opened. When a window
   shrinks, a minimized draft is saved and closed, and an open composer fills the screen.
 - **Menus and dialogs** are sheets from the lower edge; a press beside one closes it and reaches nothing under it. The palette
   and the file preview fill the screen. Shortcut keys are not shown in menus.
+- **Boxes:** the tree is the only thing that scrolls (P22.37). **Snoozed, Scheduled, Follow-ups:** the button stands under its row, the
+  mailbox beside the name, and a time is not broken.
 - **Settings** is its list of pages first; a page leads back to it (`data-stage`).
 - **Sizes:** a control is 48 px high, everything else a finger can press at least 44 px, a link too: its text keeps its place and the
   area around it takes the press; text in a field is at least 16 px, because iOS
   zooms into smaller text. The edges of the screen keep the insets of the device free.
-- Tests: `apps/client/tests/{app-phone,keyboard-inset}.test.*`; `apps/client/e2e/phone.spec.ts`; `apps/client/e2e/overflow.spec.ts` measures every screen from 360 to 1440 px, in English and
+- Tests: `apps/client/tests/{app-phone,keyboard-inset}.test.*`; `apps/client/e2e/{phone,narrow-heads}.spec.ts`; `apps/client/e2e/overflow.spec.ts` measures every screen from 360 to 1440 px, in English and
   Turkish, right to left and at text size 2; `e2e/states.spec.ts` runs axe on every screen at 390 px.
 
 ### States
@@ -749,27 +799,40 @@ What a pane shows without content (P22.08): an icon, what happened, one sentence
 | Empty list | In the words of that list: inbox, folder, Starred, Sent, Drafts, Snoozed, Scheduled, Follow-ups | none |
 | First read of a list | Rows without text, as high as rows, after 200 ms; never over rows that are there | none |
 | The list cannot be read | The copy on the device failed, the mail is safe on the server. Rows that are there stay, under a notice | Try again |
-| Reminders cannot be loaded | They are kept on the server | Try again |
+| Reminders cannot be loaded | They are kept on the server. Scheduled says it of scheduled messages, and that those waiting on this device are shown (P22.36) | Try again |
 | Offline | A neutral notice with the last sync and the number of waiting changes; reading and organizing go on. The composer says that Send queues the message | Retry now |
 | Sign-in needed | The address of the mailbox; an inbox without rows is then not called empty | Reconnect |
 | No active mailbox | Connect one. Without any account the app shows onboarding instead | none |
 | Search, not started | What is searched | none |
 | Search that could not run | The same as a list that cannot be read, never "no result" | Try again (runs the search again) |
 | No result | The filters by name; without a filter, to check the spelling | Remove filters (the words stay) |
-| Text of a message | Its own sentence for offline, not available and failed; reply and archive stay | Try again |
+| Text of a message | Its own sentence for offline, not available and failed; reply and archive stay. A request that got no answer is made once more before that, and a text that is missing comes by itself when the connection or the server is back (P22.34) | Try again; the focus stays with the message |
 | File preview | The same three; Save stays | Try again |
 
-Locked by `apps/client/tests/app-states.test.tsx`, `apps/client/e2e/states.spec.ts` and the baselines of `e2e/design-visual.spec.ts`.
+Locked by `apps/client/tests/{app-states,app-waiting}.test.tsx`, `apps/client/e2e/{states,waiting}.spec.ts` and the baselines of `e2e/design-visual.spec.ts`.
 
 ### Mail actions and undo
 
 - Archive, delete, move, star and read are optimistic; undo cancels the pending action or reverses a sent one, and never claims more than it restored. **Undo Send** is a pre-submission delay (5–30 s, configurable), not a recall after the provider accepted the message.
 - **Snooze and follow-up (P22.17)** are told once the server took them: "Snoozed until {time}" or "Waiting for a reply until
   {time}", with Undo. Undo and `Z` end it, or bring back the time it had before; pressed before the server answered, they wait
-  for it. A refused one leaves nothing for `Z`. Of several messages only those the server took leave the list, and a line over
-  the list counts the rest. An Undo that failed says so and stays.
-- **Archive and Delete are offered only where they change something (P22.17):** no Delete in Trash, no Archive for a message
-  that is already archived. Their keys do nothing there, and in a mixed selection only the messages that move are counted.
+  for it. One that failed says what did not happen and why ("Not snoozed. This needs a connection."), stays until it is closed or
+  the next action comes (P22.34), and leaves nothing for `Z`. Of several messages only those the server took leave the list, and
+  the notice counts the rest. An Undo that failed says so and stays.
+- **Archive and Delete work only where they change something (P22.17):** not Delete in Trash, not Archive for a message
+  that is already archived. The buttons keep their place there and are off (P22.32), so a second click on Archive never meets
+  Delete. Their keys do nothing, and in a mixed selection only the messages that move are counted. A mailbox without a folder to
+  archive to (no Archive, and no All Mail of Gmail) never offers Archive: the server would refuse it (P23.06).
+- **Lists tell the truth (P22.32):** a row whose headers are on their way shows two grey lines and says "Loading message…";
+  "(unknown sender)" and "(no subject)" are only for mail that has none, or whose headers the server cannot give. The Sent view
+  and the provider's Sent and Drafts folders name the recipients ("To: …", else Cc and Bcc, else "No recipient"), also when
+  that folder is searched.
+- **A draft in the provider's Drafts folder (P22.32)** has no answers, no Report spam and no follow-up. One line says that it is a
+  draft and goes on where it was written; when this device has the same draft (mailbox, subject, recipients), "Continue
+  writing" opens it in the composer. Several drafts with the same mailbox, subject and recipients are told apart by the beginning
+  of their text; where that does not decide, the line says so and offers the Drafts list instead of opening one by a guess.
+- **An action on a search result (P22.32)** takes the row away only when the message no longer fits: in one folder as in that
+  folder's list, else only when it goes to Trash or Spam and those were not searched.
 - Shift with a second checkbox gives the rows between the state that one gets (P22.17).
 - Batch actions are split per mailbox, respect provider limits and show partial success. Lists are virtualized with cursor pagination.
 - New mail, an action or an undo never empties the list and never moves the row being read; at the very top of the list new mail is visible at once (P21.08). Another selection or search starts at the top.
@@ -777,7 +840,8 @@ Locked by `apps/client/tests/app-states.test.tsx`, `apps/client/e2e/states.spec.
 ### Compose
 
 - **Beside the message (P22.05, `features/mail/Composer.tsx`, `design/css/composer.ts`).** Reply and Reply all open under the message, in the
-  lower 52 % of the reader; the message scrolls above. A new message and a forward are a window over the lower end of the
+  lower 52 % of the reader; the message scrolls above. Beside any other message the same answer is a window, and it is under its own again
+  when that one is open (P22.36). A new message and a forward are a window over the lower end of the
   reader, which fills it below 1280 px. A reply gets the room of a window for its review, and while its rows and notices leave less than
   128 px for the text; then it has its size back. One pane shows the composer alone ([Phone](#phone)).
 - **Minimized** the draft is a bar with its subject and is saved; the same text, field and cursor come back. There is one composer
@@ -821,10 +885,14 @@ Locked by `apps/client/tests/app-states.test.tsx`, `apps/client/e2e/states.spec.
   - A file that is added scrolls into view; the focus stays. A refused Send keeps the focus.
   - Bold, italic and the lists show what is on where the cursor is, the More menu says it of the others; pressed again they are off.
 - **Send times** stand in the menu beside Send with their real times. A choice sends nothing: the button becomes "Schedule", and a
-  notice says that it is not scheduled yet and which button does it, with "Send now instead".
+  notice says that it is not scheduled yet and which button does it, with "Send now instead". The review says the time too, and its button
+  is "Schedule"; offline the notice is about the scheduled message (P22.36).
+- **Send in a message nobody wrote** says what is missing and leaves no draft; an unfinished address that was typed is still kept (P22.36).
+- **`Ctrl`/`Cmd` with `B`, `I` and `U`** format a plain text too: it becomes rich, as with the buttons (P22.36).
 - The review, a send that did not go through (with its reason, or that it may have been sent) and the size warnings stand over the
-  action bar; the focus goes to the heading of the review.
-- Tests: `apps/client/tests/{composer-daily,app-composer-daily,app-compose-layout,recipient-chips,composer-schedule}.test.tsx`, `apps/client/e2e/composer.spec.ts`.
+  action bar; the focus goes to the heading of the review. An address there moves whole to the next line. On a phone the button of a
+  notice stands under its text (P22.36).
+- Tests: `apps/client/tests/{composer-truth,composer-daily,app-composer-daily,app-compose-layout,recipient-chips,composer-schedule}.test.tsx`, `apps/client/e2e/composer.spec.ts`.
 - Rich compose: sanitized paste, signature separation, inline images by CID, Unicode, provider-specific size limits, drafts auto-saved to the provider where possible, Reply-All preview, external-domain warning, BCC leak prevention. (Composer library: [ADR-0004](../adr/0004-composer-library.md), gate G-04.)
 
 ### Follow-up

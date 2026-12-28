@@ -769,6 +769,7 @@ fn action(kind: wire::MailActionKind, messages: &[&str]) -> wire::MailActionRequ
         value,
         target_folder_id: folder,
         also_folder_ids: None,
+        from_folder_id: None,
     }
 }
 

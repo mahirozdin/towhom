@@ -1,6 +1,6 @@
 # Client architecture — one codebase, six surfaces
 
-> Last updated: 2026-12-27 — P22.25, P22.19, P22.17, P22.13, P22.12, P22.08, P22.07, P22.06, P22.04, P22.03, P22.02, P22.01, P21.18, P21.14, P20.18, P21.12, P21.10, P21.09, P21.03, P21.08, P21.05
+> Last updated: 2026-12-27 — P22.37, P22.35, P22.32, P22.31, P22.30, P22.29, P22.25, P22.19, P22.17, P22.13, P22.12, P22.08, P22.07, P22.06, P22.04, P22.03, P22.02, P22.01, P21.18, P21.14, P20.18, P21.12, P21.10, P21.09, P21.03, P21.08, P21.05
 > Source: blueprint §6.1–§6.6 · Owner of: ToWhom's single TypeScript/React client, its shells, surface matrix, client rules, local storage/offline, HTML mail rendering and notifications.
 
 Related: [system overview](overview.md) · [sync](sync.md) · [data model (client SQLite schema)](data-model.md) · [threat model](../security/threat-model.md) · [performance budget](../benchmarks/performance-budget.md)
@@ -83,7 +83,8 @@ The mobile shell choice (Capacitor) and the local store on mobile web views rema
   credentials, query or fragment) and remembers a custom address in local storage (blocked or tampered storage reads
   as official); `connect.ts` binds the network layer to it and runs `handshake.ts` (`GET /v1/capabilities`: a TLS or
   network failure = unreachable, a non-capabilities answer = not ToWhom, no shared API minor = incompatible; a custom
-  server is never shown as official), and only a verified address is remembered — by the latest remembering check
+  server is never shown as official; on the web the sign-in screen asks the page's own server the same when it opens, only to
+  name it: nothing is kept, P22.37), and only a verified address is remembered — by the latest remembering check
   only: per store object (P6.13) and across tabs on one origin via a shared check token in the same storage
   (`towhom.serverAddress.check`, freed when its check ends; P6.16). `signIn.ts` is the client OIDC leg:
   PKCE S256 + 256-bit `state`, `PlatformAdapter.openSystemBrowser` to the backend's `/v1/auth/authorize` (web: the
@@ -116,11 +117,18 @@ The mobile shell choice (Capacitor) and the local store on mobile web views rema
   (`MailWorkspace` `leaveTo`); what can still be undone is kept above it (`features/shell/useMailNotices.ts`). A hidden composer would give its draft free (`OpenDrafts.own`), the runtime would save it and
   move its revision on, and the composer would go on from the old one. Test: `apps/client/tests/app-shell-screens.test.tsx`.
   The network layer never follows a redirect (`redirect: 'error'`), so a 307/308 cannot carry a token elsewhere.
+- **Back (P22.30, [ux](../product/ux.md#back)):** `src/design/back.ts` ties what is open to the history of the page. A component says
+  `useBack(open, close)`; `startBack` (`main.tsx`) keeps one entry for each. What closes in the app takes its entry along, what
+  takes the place of another thing takes its entry over, and what refuses to close gets it back by a step forward: Chromium's Back
+  skips an entry that was added without a press since. `useBack` uses insertion effects, because those of a screen behind
+  `<Activity>` stay. After a reload the page steps back over the entries of before. The shells add nothing to it: Electron maps the
+  keys to its history (`policy.cjs` `historyStep`), and Capacitor's App plugin goes back in the web view as long as nobody
+  listens to `backButton`, so the client must not.
 - **Basic mail screen (P6.07):** `src/features/mail/` — `InboxList` renders only the visible window
   (`virtualList.ts`: viewport + 5 rows overscan, 64 px rows) of a cursor-paged list from the query/state layer
   (`src/store/mailbox.ts` `MessagePager`: keyset pages of `StoredMessage` DTOs from the store Worker, newest first,
   de-duplicated, single-flight; the next page loads within 10 rows of the end). The list reports its rendered rows
-  (`onVisible`), and the runtimes fetch their previews first; a pending preview shows nothing, and an open message takes
+  (`onVisible`), and the runtimes fetch their headers and previews first; a row without headers yet is a skeleton (P22.32); a pending preview shows nothing, and an open message takes
   its attachments over when they arrive (P20.08, [sync](sync.md#message-envelopes-p1622)). `MessageReader` opens from the local
   cache; an uncached body shows a skeleton and is fetched through the backend `BodySource`, then cached sealed
   with its HTML ([Local storage and offline](#local-storage-and-offline)). A refresh keeps the loaded rows until it has read as many, and at
@@ -159,7 +167,8 @@ The mobile shell choice (Capacitor) and the local store on mobile web views rema
   opens (`features/reminders/reminderLoads.ts`, one load at a time), then after the user's own change there and after a
   [hint](sync.md#message-envelopes-p1622) that concerns them: a send that moved, a mailbox that came or went, the connection
   being back, new mail while a follow-up waits. Any other list refresh asks at most once per five minutes (30 s after a
-  failed load), so a change made on another device can show that much later.
+  failed load), so a change made on another device can show that much later. The answer to a new snooze or follow-up is shown before
+  the lists are read again, an answer of the lists that was asked for before it is dropped, and the end of a snooze asks for them (P22.37).
 - **Search in the shipped app (P21.03):** `mailArea.tsx` hands over the server search and `createEnvelopeReader`
   (`sync/envelopes.ts`). The server is asked once per submitted search and mailbox; a refresh keeps its answer and a
   request on its way, and repeats only a failed one. `LocalStore.matchHeld` says which hits the device holds: those are
@@ -255,7 +264,7 @@ The mobile shell choice (Capacitor) and the local store on mobile web views rema
   both languages in it (`src/i18n/all.ts`, also for the tests).
 - **Row height.** `rowHeight()` gives the list its row height from density, text size and the browser's font size. When it changes,
   the first visible message stays at the top; while the next page is still to come, `InboxList` keeps room below the loaded
-  rows for that (P22.25).
+  rows for that (P22.25), and measures it again when the pane gets another height (P22.29).
 
 ## Local storage and offline
 
@@ -371,7 +380,8 @@ policy hooks; remote resources removed and counted, `cid:` resolved only to smal
 `frame.ts` (srcdoc document with the reader CSP as the first element, `no-referrer`) and `ReaderFrame.tsx` (the only
 component that renders mail: `<iframe sandbox="allow-same-origin" srcdoc>`, no `dangerouslySetInnerHTML`). A click
 on a frame link opens only http(s)/mailto through `PlatformAdapter.openExternalLink` (web: a new context with
-`noopener,noreferrer`; the app page never navigates). A key pressed inside the frame is dispatched again on the frame element, so shortcuts
+`noopener,noreferrer`; the app page never navigates); in the reader a `mailto:` link opens the composer instead, with the bounded
+to, cc, subject and body that `reader/mailto.ts` takes from it and no other field (P22.35). A key pressed inside the frame is dispatched again on the frame element, so shortcuts
 work there (P21.10); mail has no scripts to send one. Remote images stay blocked until the user loads them (P11.04).
 
 **Theme of text messages (P22.04):** a `text` body (also the simplified copy, the quoted part, the source and a text file) takes
@@ -380,6 +390,16 @@ the frame's own style, only when both numbers are in range and both colours are 
 app and the operating system. An HTML body never gets it: its document does not change by a byte with the look of the app, and the
 host puts a white ground with `color-scheme: light` behind it in both themes. Sandbox, CSP and sanitizer are the same for all
 (`apps/client/tests/reader.test.tsx`, `apps/client/e2e/reader-pane.spec.ts`).
+
+**Size and links (P22.31):** `reader/fit.ts` sizes the frame from the host: on load, and whenever the width of the frame changes
+(a `ResizeObserver` in `ReaderFrame.tsx`), the frame becomes as high as its message, and what scrolls around it keeps its place. An
+HTML message wider than the frame gets a `zoom` on its root element, at least 0.5; what is still wider scrolls sideways. The document,
+CSP and sandbox stay byte for byte the same. When only the scrollbar beside the message leaves, nothing is measured again: height and
+width would change each other without end. A mail whose styles use the height of the window (`vh` and its kind) is measured from
+150 px, the height a browser gives a frame, never from none: its text would shrink with the frame. The frame follows such a mail while
+it comes to rest, else keeps its first height and scrolls. In a `text` body `policy.ts` (`textToHtml`) makes at most 1000 http(s) and mail addresses
+links, each part escaped by itself and the whole sanitized; the source of a message and a simplified copy have none, and each
+paragraph takes the direction of its own text (`apps/client/tests/reader-links.test.ts`, `apps/client/e2e/reader-fit.spec.ts`).
 
 **From the cache (P21.08):** cached HTML is as untrusted as fetched HTML. It is the output of the server pass, and every render
 runs the bounds, the client pass and the sandboxed frame again; the output of the client pass is never stored.

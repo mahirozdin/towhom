@@ -18,6 +18,8 @@
 // P21.05: a run that reached the server also saves the drafts that no composer holds (src/sync/draftSaves.ts).
 // P21.06: a queued send the backend refused is `failed`, one it took stays as `sending`; every run then asks what became
 // of the sends (src/sync/sendOutcomes.ts), a fresh one again after a few seconds.
+// P22.34: an `online` event, "Retry now" (`retryNow`) and the first run that gets through after a problem send at once what
+// waits for a retry; an action the provider confirmed stays projected until the feed shows it.
 // P20.13 (ADR-0033): while the mailbox is `auth_required` the lane asks for nothing; it goes on once the state changed.
 // P20.05 (ADR-0032 "User work first"): that fill has its own single-flight lane which no run awaits; a failure, a 429 or
 // a 503 there never fails a run and only pauses the lane. `onChange` fires after every run that changed something and for the
@@ -176,7 +178,9 @@ export class MailRuntime {
   private lastSuccessAt: string | null = null;
   private sends: DispatchResult[] = [];
   private readonly listeners = new Set<() => void>();
-  private readonly onOnline = () => void this.kick();
+  /** The next user work begins with the actions that wait for a retry (P22.34). */
+  private wakeWanted = false;
+  private readonly onOnline = () => void this.retryNow();
 
   constructor(private readonly opts: MailRuntimeOptions) {
     const org = opts.organizationId === undefined ? {} : { organizationId: opts.organizationId };
@@ -262,6 +266,12 @@ export class MailRuntime {
     return this.kick();
   }
 
+  /** One run that does not wait for the backoff of earlier tries: the connection is back, or the user asked (P22.34). */
+  retryNow(): Promise<RunReport> {
+    this.wakeWanted = true;
+    return this.kick();
+  }
+
   /**
    * One run (single-flight: calls during a run coalesce into one follow-up run). While the run reads the feed, the
    * outbox and the queued sends start at once beside it. Never rejects.
@@ -300,6 +310,10 @@ export class MailRuntime {
    * one held back.
    */
   private async userWork(): Promise<UserWork> {
+    if (this.wakeWanted) {
+      this.wakeWanted = false;
+      await this.outbox.wake(this.opts.accountId);
+    }
     const flushed = await this.outbox.flush();
     const org = this.opts.organizationId === undefined ? {} : { organizationId: this.opts.organizationId };
     const since = Date.now();
@@ -424,10 +438,14 @@ export class MailRuntime {
       this.syncing = true;
       const reset = this.resetWanted;
       this.resetWanted = false;
+      const readFrom = this.outbox.now();
       const s = await (reset ? this.engine.reset(this.opts.accountId) : this.engine.sync(this.opts.accountId));
       r.applied = s.applied;
       r.snapshotPages = s.snapshotPages;
+      r.settled += await this.outbox.feedRead(this.opts.accountId, readFrom);
       r.settled += await this.outbox.poll();
+      // What failed while there was no connection goes now, not when its pause ends (P22.34).
+      if (this.problem !== null && !this.stopped && await this.outbox.wake(this.opts.accountId) > 0) this.again = true;
       r.online = true;
     } catch (e) {
       // No connection (or the backend is unavailable): everything stays in the local store for the next run.

@@ -104,6 +104,8 @@ pub enum IdleMode {
     Later(Duration, String),
     /// Sends nothing until `DONE`.
     Silent,
+    /// Never answers again, also not to `DONE`; the connection stays open (a cut network).
+    Mute,
     /// Closes the TCP connection without a word (NAT drop, server crash).
     Drop,
     /// Sends `* BYE` and closes.
@@ -388,7 +390,8 @@ impl Script {
         self
     }
 
-    /// The next command with this prefix gets this answer, the one after it the usual one.
+    /// The next command with this prefix gets this answer, the one after it the usual one. Without a tagged line the
+    /// server closes the connection instead of carrying the command out.
     pub fn once(self, prefix: &str, untagged: &str, tagged: &str) -> Self {
         self.once.lock().unwrap().push((
             prefix.to_ascii_uppercase(),
@@ -566,7 +569,12 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
         log.lock().unwrap().push((tls, line.clone()));
         let (tag, rest) = line.split_once(' ').unwrap_or((&line, ""));
         let upper = rest.to_ascii_uppercase();
-        let out = if let Some((untagged, tagged)) = script.take_once(&upper) {
+        let once = script.take_once(&upper);
+        if let Some((untagged, "")) = once.as_ref().map(|(u, t)| (u, t.as_str())) {
+            s.get_mut().write_all(untagged.as_bytes()).await?;
+            return Ok(Phase::Closed);
+        }
+        let out = if let Some((untagged, tagged)) = once {
             format!("{untagged}{tag} {tagged}\r\n")
         } else if upper == "CAPABILITY" {
             let caps = if !tls {
@@ -671,6 +679,7 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
                     }
                 }
                 IdleMode::Silent => {}
+                IdleMode::Mute => std::future::pending().await,
             }
             let mut done = String::new();
             if s.read_line(&mut done).await? == 0 {

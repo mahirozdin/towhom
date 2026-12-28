@@ -110,6 +110,11 @@ impl ImapError {
         }
     }
 
+    /// The connection was closed, broke or fell silent (P20.31): a new one may serve the same command.
+    pub fn connection_lost(&self) -> bool {
+        matches!(self, Self::ConnectionClosed | Self::Io | Self::Timeout)
+    }
+
     /// The §7.1 taxonomy kind (one recovery policy each, ADR-0006).
     pub fn kind(&self) -> ProviderErrorKind {
         match self {
@@ -166,6 +171,11 @@ impl From<EgressError> for ImapError {
 
 impl From<ImapError> for ProviderError {
     fn from(e: ImapError) -> Self {
-        ProviderError::new(e.kind())
+        let err = ProviderError::new(e.kind()).with_code(e.code());
+        if e.connection_lost() {
+            err.as_connection_lost()
+        } else {
+            err
+        }
     }
 }

@@ -16,6 +16,7 @@
 // On a phone (P22.08) the menu is a screen of its own (`data-stage`), and a page leads back to it.
 // `data-section` marks what a page holds; no section is on two pages. Sign out is at the end of the menu.
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useBack } from '../../design/back';
 import { Icon, type IconShape } from '../../design/Icon';
 import { arrowLeft, server as serverIcon, shieldCheck } from '../../design/icons/entry';
 import { bell, bookOpen, bot, logOut, mail, monitorSmartphone, palette, signature } from '../../design/icons/mail';
@@ -201,6 +202,12 @@ export function Settings(props: SettingsProps) {
     onPage?.(to);
   };
   const waiting = props.waiting ?? 0;
+  const toPages = () => {
+    setStage('nav');
+    setLeft((n) => n + 1);
+  };
+  useBack(phone && stage === 'section', toPages);
+  useBack(account !== null, () => setAccount(null));
 
   return (
     <div className="settings" data-stage={stage}>
@@ -225,10 +232,7 @@ export function Settings(props: SettingsProps) {
       </nav>}
       {phone && stage === 'nav' ? null : <div className="settings-content" ref={content}>
         {phone ? (
-          <button type="button" className="btn btn-quiet settings-up" data-action="settings-pages" onClick={() => {
-            setStage('nav');
-            setLeft((n) => n + 1);
-          }}><Icon of={arrowLeft} />{t('shell.backToSettings')}</button>
+          <button type="button" className="btn btn-quiet settings-up" data-action="settings-pages" onClick={toPages}><Icon of={arrowLeft} />{t('shell.backToSettings')}</button>
         ) : null}
         <div className="settings-page" data-page={page} role="region" aria-labelledby="settings-title">
           <h1 id="settings-title" tabIndex={-1} ref={heading}>{t(PAGE[page].title)}</h1>

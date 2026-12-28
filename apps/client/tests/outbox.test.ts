@@ -280,7 +280,13 @@ describe('outbox and optimistic projection (P6.05)', () => {
     await outbox.flush();
     b.applyDeferred();
     expect(await outbox.poll()).toBe(1);
+    // P22.34: confirmed, but the base does not show it: nothing jumps back, and it is not asked for again
+    expect(await store.listActions(ACC)).toMatchObject([{ state: 'ACCEPTED', confirmedAt: NOW }]);
+    expect((await store.getMessage(idOf(ms, 4)))?.flags.seen).toBe(true);
+    expect(await outbox.poll()).toBe(0);
+    await engine.sync(ACC);
     expect(await store.listActions(ACC)).toEqual([]);
+    expect(await store.getMessage(idOf(ms, 4))).toMatchObject({ pending: false, flags: { seen: true } });
   });
 
   // P20.11 (ADR-0031): one Gmail message is in several folders. The later base is what the server syncs after the action
@@ -338,6 +344,102 @@ describe('outbox and optimistic projection (P6.05)', () => {
       const out = await store.undoAction({ actionId: uuid(900 + i), accountId: ACC, kind: 'trash', prior }, NOW);
       expect(out.actions.map((a) => a.targetFolderId)).toEqual([home]);
     }
+  });
+
+  // P22.33: on Gmail a move adds a label, so the undo names it. The base after it is what the server syncs then.
+  it('on Gmail the undo of a move takes the label away from the messages that did not have it', async () => {
+    const b = new FakeBackend(ACC, rng(14));
+    b.account.provider_preset = 'gmail';
+    const f = Object.fromEntries((['inbox', 'all', 'important', 'trash', 'junk'] as const).map((r) => [r, b.addFolder(r, r).folder_id]));
+    f.family = b.addFolder('Aile').folder_id;
+    f.work = b.addFolder('İş').folder_id;
+    const id = (name: string) => f[name] as string;
+    const at = (...names: string[]) => names.map(id).sort();
+    // before, where the move went, where the undo goes and the label it names
+    const cases: [string, string[], string, string, string | null][] = [
+      ['only in All Mail', at('all'), 'family', 'all', 'family'],
+      ['in the inbox', at('inbox', 'all', 'important'), 'family', 'inbox', 'family'],
+      ['with another label', at('inbox', 'all', 'work'), 'family', 'inbox', 'family'],
+      ['had the label already', at('inbox', 'all', 'family'), 'family', 'inbox', null],
+      ['to the inbox', at('all', 'work'), 'inbox', 'work', null],
+      ['to Spam', at('inbox', 'all', 'work'), 'junk', 'inbox', null],
+      ['out of Trash', at('trash'), 'family', 'trash', null],
+      ['to All Mail', at('inbox', 'all'), 'all', 'inbox', null],
+    ];
+    const ms = cases.map(([, before], i) => b.createMessage(T0 + i * 60_000, before));
+    const { store } = await crashable();
+    const engine = new SyncEngine({ api: b, store });
+    const outbox = new OutboxDispatcher({ api: b, store, now: () => new Date(NOW), random: () => 0.5 });
+    await engine.sync(ACC);
+    b.deferApply = true;
+    for (const [i, [name, before, to, home, label]] of cases.entries()) {
+      const m = idOf(ms, i);
+      await store.enqueueAction({ accountId: ACC, messageIds: [m], actionId: uuid(40 + i), kind: 'move', targetFolderId: id(to) }, NOW);
+      const moved = (await store.getMessage(m))?.folderIds ?? [];
+      await outbox.flush();
+      b.move(m, moved);
+      await engine.sync(ACC);
+      expect(await store.listActions(ACC), name).toEqual([]);
+      const prior = [{ messageId: m, seen: false, flagged: false, folderIds: before }];
+      const out = await store.undoAction({ actionId: uuid(40 + i), accountId: ACC, kind: 'move', targetFolderId: id(to), prior }, NOW);
+      expect(out.labelStays, name).toBeUndefined();
+      expect(out.actions.map((a) => [a.targetFolderId, a.fromFolderId]), name).toEqual([[id(home), label === null ? null : id(label)]]);
+      // Gmail gives the labels back that Spam took; until the sync they are unknown
+      expect((await store.getMessage(m))?.folderIds, name).toEqual(to === 'junk' ? at('inbox', 'all') : before);
+      await outbox.flush();
+      expect(b.received.at(-1)?.body.from_folder_id, name).toBe(label === null ? undefined : id(label));
+      expect(await store.listActions(ACC), name).toHaveLength(1); // the base still shows the label
+      b.move(m, before);
+      await engine.sync(ACC);
+      expect(await store.listActions(ACC), name).toEqual([]);
+      expect(await store.getMessage(m), name).toMatchObject({ folderIds: before, pending: false });
+    }
+  });
+
+  it('a batch with one message that had the label already is undone in two actions (P22.33)', async () => {
+    const b = new FakeBackend(ACC, rng(15));
+    b.account.provider_preset = 'gmail';
+    const [inbox, all, label] = [b.addFolder('Gelen', 'inbox'), b.addFolder('Tüm', 'all'), b.addFolder('Seyahat')].map((x) => x.folder_id) as [string, string, string];
+    const priors = [[inbox, all], [inbox, all, label], [inbox, all]];
+    const ms = priors.map((_, i) => b.createMessage(T0 + i * 60_000, [all, label]));
+    const { store } = await crashable();
+    await new SyncEngine({ api: b, store }).sync(ACC);
+    const prior = priors.map((folderIds, i) => ({ messageId: idOf(ms, i), seen: false, flagged: false, folderIds }));
+    const out = await store.undoAction({ actionId: uuid(60), accountId: ACC, kind: 'move', targetFolderId: label, prior }, NOW);
+    expect(out.actions.map((a) => [a.messageIds, a.targetFolderId, a.fromFolderId])).toEqual([
+      [[idOf(ms, 0), idOf(ms, 2)], inbox, label], [[idOf(ms, 1)], inbox, null],
+    ]);
+  });
+
+  it('a label that cannot be taken away is said to stay: All Mail is hidden (P22.33)', async () => {
+    const b = new FakeBackend(ACC, rng(16));
+    b.account.provider_preset = 'gmail';
+    const inbox = b.addFolder('Gelen', 'inbox').folder_id;
+    const label = b.addFolder('Aile').folder_id;
+    const m = b.createMessage(T0, [label]).message_id;
+    const { store } = await crashable();
+    const engine = new SyncEngine({ api: b, store });
+    await engine.sync(ACC);
+    const undo = (n: number) => store.undoAction({ actionId: uuid(n), accountId: ACC, kind: 'move', targetFolderId: label,
+      prior: [{ messageId: m, seen: false, flagged: false, folderIds: [inbox] }] }, NOW);
+    const out = await undo(61);
+    expect([out.labelStays, out.actions.map((a) => [a.targetFolderId, a.fromFolderId])]).toEqual([[m], [[inbox, null]]]);
+    // a label deleted since does not stay
+    b.deleteFolder(label);
+    await engine.sync(ACC);
+    expect((await undo(62)).labelStays).toBeUndefined();
+  });
+
+  it('only a move leaves a folder, one it does not go to (P22.33)', async () => {
+    const { store, ms, inbox, work, archive } = await setup();
+    const at = { accountId: ACC, messageIds: [idOf(ms, 0)] };
+    const target = { ...at, kind: 'move' as const, targetFolderId: inbox.folder_id };
+    for (const bad of [
+      { ...target, fromFolderId: 'nope' }, { ...target, fromFolderId: inbox.folder_id },
+      { ...target, alsoFolderIds: [work.folder_id], fromFolderId: work.folder_id }, { ...at, kind: 'archive' as const, fromFolderId: work.folder_id },
+    ]) await expect(store.enqueueAction(bad, NOW)).rejects.toThrow('folder');
+    await store.enqueueAction({ ...target, actionId: uuid(63), fromFolderId: work.folder_id }, NOW);
+    await expect(store.enqueueAction({ ...target, actionId: uuid(63), fromFolderId: archive.folder_id }, NOW)).rejects.toThrow('different payload');
   });
 
   // P20.23: an All Mail folder alone does not make folders labels. The provider holds such a message in one folder only.
@@ -565,7 +667,7 @@ describe('outbox and optimistic projection (P6.05)', () => {
   });
 
   it('two devices: read/star follow the last accepted explicit intent, per field', async () => {
-    const { b, store, engine, outbox, ms } = await setup();
+    const { b, store, engine, outbox, ms, clock } = await setup();
     const m = idOf(ms, 0);
     // our intent is accepted and applied; another device then marks it unread → its later intent wins
     await store.enqueueAction({ accountId: ACC, kind: 'set_read', value: true, messageIds: [m] }, NOW);
@@ -574,6 +676,12 @@ describe('outbox and optimistic projection (P6.05)', () => {
     await engine.sync(ACC);
     // the base alone cannot tell whether our intent was applied before or after the other device's: the operation says
     expect(await outbox.poll()).toBe(1);
+    // a feed read that began right after the confirmation may be older than it (P22.34); one 30 s later is not
+    clock.advance(29_999);
+    expect(await outbox.feedRead(ACC, clock.now())).toBe(0);
+    expect((await store.getMessage(m))?.flags.seen).toBe(true);
+    clock.advance(1);
+    expect(await outbox.feedRead(ACC, clock.now())).toBe(1);
     expect(await store.getMessage(m)).toMatchObject({ pending: false, flags: { seen: false } });
 
     // offline: another device flags it while our unflag + read are queued → ours are later explicit intents
@@ -589,7 +697,7 @@ describe('outbox and optimistic projection (P6.05)', () => {
   });
 
   it('an accepted action is not reconciled early while an earlier one on the same message is still open', async () => {
-    const { b, store, engine, outbox, ms } = await setup();
+    const { b, store, engine, outbox, ms, clock } = await setup();
     const m = idOf(ms, 0);
     b.deferApply = true;
     await store.enqueueAction({ accountId: ACC, kind: 'set_read', value: true, messageIds: [m] }, NOW);
@@ -604,6 +712,8 @@ describe('outbox and optimistic projection (P6.05)', () => {
     await engine.sync(ACC);
     expect((await store.getMessage(m))?.flags.seen).toBe(false);
     expect(await outbox.poll()).toBe(2); // the earlier intent's final base no longer shows it: the operation settles it
+    clock.advance(30_000);
+    await outbox.feedRead(ACC, clock.now());
     expect(await store.listActions(ACC)).toEqual([]);
     expect(await store.getMessage(m)).toMatchObject({ pending: false, flags: { seen: false } });
   });
@@ -702,6 +812,29 @@ describe('outbox and optimistic projection (P6.05)', () => {
     expect(new Set(keys)).toEqual(new Set([a.idempotencyKey]));
   });
 
+  it('a connection that is back makes a waiting action due at once, never one the server told to wait (P22.34)', async () => {
+    const { b, store, ms, clock } = await setup();
+    await store.enqueueAction({ accountId: ACC, kind: 'archive', messageIds: [idOf(ms, 0)] }, NOW);
+    let failure: unknown = new TypeError('Failed to fetch');
+    const api: OutboxApi = { createAction: (o) => (failure ? Promise.reject(failure) : b.createAction(o)), getOperation: (o) => b.getOperation(o) };
+    const outbox = new OutboxDispatcher({ api, store, now: clock.now, random: () => 1 });
+    for (let i = 0; i < 8; i++) { await outbox.flush(); clock.advance(300_000); }
+    await outbox.flush();
+    const pause = async () => Date.parse((await store.listActions(ACC))[0]?.notBefore ?? '') - clock.now().getTime();
+    expect(await pause()).toBe(256_000);
+    expect(await outbox.wake('acc-other')).toBe(0);
+    expect(await outbox.wake(ACC)).toBe(1);
+    failure = httpError(429, 'rate_limited');
+    expect(await outbox.flush()).toMatchObject({ sent: 1, retrying: 1 });
+    expect(await pause()).toBe(1000); // the backoff begins again
+    expect(await outbox.wake(ACC)).toBe(0);
+    expect((await outbox.flush()).sent).toBe(0);
+    failure = null;
+    clock.advance(1000);
+    expect(await outbox.flush()).toMatchObject({ sent: 1, accepted: 1 });
+    expect(b.applied).toHaveLength(1);
+  });
+
   it('an app that dies mid-send 20 times does not use up the attempts either (P20.01)', async () => {
     const { store, ms, reopen, clock } = await setup();
     await store.enqueueAction({ accountId: ACC, kind: 'set_flagged', value: true, messageIds: [idOf(ms, 0)] }, NOW);
@@ -792,6 +925,7 @@ describe('outbox properties (P6.05)', () => {
           if (r() < 0.3) b.applyDeferred();
           if (r() < 0.1) b.prune(b.head);
           await engine.sync(ACC);
+          await outbox.feedRead(ACC, clock.now());
         } else if (op < 0.92) {
           await outbox.poll();
         } else if (op < 0.96) {
@@ -821,6 +955,7 @@ describe('outbox properties (P6.05)', () => {
       await outbox.flush();
       b.applyDeferred();
       await engine.sync(ACC);
+      await outbox.feedRead(ACC, clock.now());
       await outbox.poll();
     }
     const left = await cur.listActions(ACC);

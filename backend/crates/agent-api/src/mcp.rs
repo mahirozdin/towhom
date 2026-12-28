@@ -823,6 +823,7 @@ async fn run(
                 value: Some(a.value),
                 target_folder: None,
                 also_folders: Vec::new(),
+                from_folder: None,
             };
             let op = service
                 .submit_action(caller, &a.idempotency_key, &request)
@@ -838,6 +839,7 @@ async fn run(
                 value: None,
                 target_folder: None,
                 also_folders: Vec::new(),
+                from_folder: None,
             };
             let op = service
                 .submit_action(caller, &a.idempotency_key, &request)

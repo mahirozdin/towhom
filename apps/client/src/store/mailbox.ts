@@ -70,6 +70,14 @@ export class BodyOfflineError extends Error {
   }
 }
 
+/** Nothing answered what the user asked for: there is no connection. */
+export class UnansweredError extends Error {
+  constructor() {
+    super('no answer: a connection is needed');
+    this.name = 'UnansweredError';
+  }
+}
+
 /** Body source without a backend session: every uncached open reports unavailable. */
 export const unavailableBodySource: BodySource = () => Promise.reject(new BodyUnavailableError());
 

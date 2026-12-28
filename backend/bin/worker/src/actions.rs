@@ -124,7 +124,9 @@ pub async fn run_action<A: ProviderAdapter + Sync>(
                 state,
                 ARRAY(SELECT f.id::text FROM folders f
                        WHERE f.id = ANY (also_folder_ids) AND f.mailbox_account_id = $2::uuid
-                         AND f.deleted_at IS NULL ORDER BY f.id)
+                         AND f.deleted_at IS NULL ORDER BY f.id),
+                (SELECT f.id::text FROM folders f
+                  WHERE f.id = from_folder_id AND f.mailbox_account_id = $2::uuid AND f.deleted_at IS NULL)
            FROM operation_dedupe WHERE id = $1::uuid AND mailbox_account_id = $2::uuid",
     )
     .bind(operation.to_string())
@@ -148,6 +150,11 @@ pub async fn run_action<A: ProviderAdapter + Sync>(
         .iter()
         .map(|s| parse_uuid(s).map(FolderId::from_uuid))
         .collect::<Result<Vec<_>, _>>()?;
+    // P22.33: the label an undone move had added, while it is still there.
+    let from = row
+        .get::<Option<&str>, _>(6)
+        .map(|s| parse_uuid(s).map(FolderId::from_uuid))
+        .transpose()?;
     let action = action_for(row.get::<&str, _>(0), row.get(2), target);
     let keys = sqlx::query(
         "SELECT id::text, provider_key FROM messages
@@ -172,7 +179,8 @@ pub async fn run_action<A: ProviderAdapter + Sync>(
         match key {
             Some(k) => commands.push(
                 ProviderCommand::new(op, ProviderRef::new(account, k), action)
-                    .also_in(also.clone()),
+                    .also_in(also.clone())
+                    .out_of(from),
             ),
             None => missing = true,
         }
@@ -211,7 +219,7 @@ pub async fn run_action<A: ProviderAdapter + Sync>(
             let mut tx = tenant_tx(pool, lease.organization).await?;
             fence(&mut tx, owner, lease, now_ms).await?;
             rows.store
-                .rekey_moved(&mut tx, &moved, to, generation)
+                .rekey_moved(&mut tx, &moved, to, from, generation)
                 .await?;
             tx.commit().await?;
         }
@@ -236,7 +244,7 @@ pub async fn run_action<A: ProviderAdapter + Sync>(
     let mut tx = tenant_tx(pool, lease.organization).await?;
     fence(&mut tx, owner, lease, now_ms).await?;
     rows.store
-        .rekey_moved(&mut tx, &moved, to, generation)
+        .rekey_moved(&mut tx, &moved, to, from, generation)
         .await?;
     let result = settle(&mut tx, lease, operation, failed).await?;
     tx.commit().await?;

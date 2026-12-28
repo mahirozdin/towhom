@@ -9,10 +9,10 @@ import { asBytes, type SqlDb } from './sql';
 
 /** LocalStore methods callable over the protocol. */
 export const STORE_METHODS = [
-  'upsertAccount', 'applyAccountList', 'accountRenewed', 'upsertFolders', 'listFolders', 'upsertMessages', 'removeMessages', 'putEnvelope', 'listMissingEnvelopes', 'putBody',
+  'upsertAccount', 'applyAccountList', 'accountRenewed', 'upsertFolders', 'listFolders', 'upsertMessages', 'removeMessages', 'putEnvelope', 'listMissingEnvelopes', 'markEnvelopesMissing', 'putBody',
   'getBody', 'getParticipants', 'listMessages', 'getMessage', 'listThread', 'search', 'setCursor', 'getCursor', 'setSetting',
   'getSetting', 'purgeAccount', 'purgeAll', 'getSyncState', 'requestResync', 'applySnapshotPage', 'applyChangePage',
-  'enqueueAction', 'listActions', 'claimNextActions', 'settleAction', 'retryAction', 'dismissAction', 'undoAction',
+  'enqueueAction', 'listActions', 'claimNextActions', 'settleAction', 'wakeActions', 'dropConfirmed', 'retryAction', 'dismissAction', 'undoAction',
   'saveDraft', 'moveDraft', 'recordDraftProvider', 'queueSend', 'cancelSend', 'claimSend', 'moveSend', 'pinSendRevision', 'releaseSend', 'finishSend', 'settleSend', 'failSend', 'reopenSend', 'dismissSend', 'getDraft',
   'listDrafts', 'deleteDraft', 'discardDraft', 'restoreDraft', 'claimDelete', 'settleDelete', 'ownAddresses',
   'listAccounts', 'listInbox', 'inboxCounts', 'boxCounts', 'applyClassifications', 'listMailboxFolders', 'searchMail', 'matchHeld',

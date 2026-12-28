@@ -180,6 +180,8 @@ export interface LocalDraft extends DraftInput {
   sendAt?: string | null;
   /** P21.06: the last try to hand this queued send over did not get through; it waits for the connection. */
   waiting?: boolean;
+  /** P23.06: with `waiting`: the code the last try was answered with; null = there was no answer. */
+  waitCode?: string | null;
   /** P21.06: the backend's operation of a send it took. */
   operationId?: string | null;
   /** P21.06: why a send failed or is uncertain (a code of the backend). */
@@ -188,12 +190,17 @@ export interface LocalDraft extends DraftInput {
 
 /** The fields of a send, cleared: the draft is editable again. */
 export const NO_SEND = {
-  sendKey: null, queuedAt: null, claimedAt: null, sendRevision: null, sendAfter: null, holdMs: null, sendAt: null, waiting: false, operationId: null, resultCode: null,
+  sendKey: null, queuedAt: null, claimedAt: null, sendRevision: null, sendAfter: null, holdMs: null, sendAt: null, waiting: false, waitCode: null, operationId: null, resultCode: null,
 } as const satisfies Partial<LocalDraft>;
 
 /** A send whose text may exist only on this device: queued, on its way, not sent, or uncertain (P21.06). */
 export function isUnsent(d: Pick<LocalDraft, 'status'>): boolean {
   return d.status === 'pending_send' || d.status === 'sending' || d.status === 'failed' || d.status === 'unknown';
+}
+
+/** The server answered that it could not reach the provider: this queued send waits for the provider (P23.06). */
+export function waitsForProvider(d: Pick<LocalDraft, 'status' | 'waiting' | 'waitCode'>): boolean {
+  return d.status === 'pending_send' && d.waiting === true && d.waitCode === 'provider_unavailable';
 }
 
 /** An open send scheduled for later: the Scheduled view shows it, and nobody asks for its outcome before its time. */

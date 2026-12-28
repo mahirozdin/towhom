@@ -2,6 +2,7 @@
 // A menu under (or over) its button. The caller holds `open` and puts button and menu into one `.menu-layer`.
 import { type KeyboardEvent, type RefObject, useLayoutEffect, useRef } from 'react';
 import { foldText } from '../../i18n/match';
+import { useBack } from '../back';
 import { Icon, type IconShape } from '../Icon';
 import { check } from '../icons/entry';
 import { useFocusReturn, usePressOutside } from './layer';
@@ -33,7 +34,7 @@ export const placementClass = (p: MenuPlacement): string => ({ start: '', end: '
 
 export interface MenuProps {
   open: boolean;
-  /** Escape, Tab, a press outside, or a choice (then before its `onSelect`). */
+  /** Escape, Back, Tab, a press outside, or a choice (then before its `onSelect`). */
   onClose(): void;
   /** The button that opened it: it gets the focus back. */
   opener: RefObject<HTMLElement | null>;
@@ -55,6 +56,7 @@ function MenuPanel({ onClose, opener, label, entries, placement = 'start', capti
   const items = () => [...(panel.current?.querySelectorAll<HTMLElement>('[role^="menuitem"]:not(:disabled)') ?? [])];
   useFocusReturn(panel, opener);
   usePressOutside(panel, opener, onClose);
+  useBack(true, onClose);
   useLayoutEffect(() => {
     const first = panel.current?.querySelector<HTMLElement>('[role^="menuitem"]:not(:disabled)');
     (first ?? panel.current)?.focus();

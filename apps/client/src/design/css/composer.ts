@@ -38,6 +38,9 @@ export const composerCss = `
 .composer-row:focus-within { border-block-end-color: var(--color-focus-ring); box-shadow: 0 1px 0 var(--color-focus-ring); }
 .composer-row > .field-hint { flex: 1 1 100%; padding-block-end: 0.5rem; }
 .composer-row > .btn-link { margin-inline-start: 0.25rem; }
+/* the name recipients see, asked for once (P22.36): its label is longer than the column */
+.composer-row[data-field="sender-name"] > label { inline-size: auto; max-inline-size: 100%; }
+.composer-row[data-field="sender-name"] > input { flex: 1 1 8rem; }
 #composer-subject { font-weight: var(--font-weight-semibold); }
 .composer-row[data-invalid="true"] { border-block-end-color: var(--color-danger); }
 .chips { display: flex; flex: 1 1 8rem; flex-wrap: wrap; align-items: center; gap: 0.25rem; min-inline-size: 0; min-block-size: 2.75rem; padding-block: 0.25rem; }
@@ -96,8 +99,8 @@ export const composerCss = `
 .composer-review .dialog-actions { flex: none; }
 .composer-review-list > span { margin-inline-end: 0.375rem; }
 .composer-review-list > ul { display: inline; }
-.composer-review-list li { display: inline; font-weight: var(--font-weight-semibold); overflow-wrap: anywhere; }
-.composer-review-list li:not(:last-child)::after { content: ", "; }
+.composer-review-list li { display: inline-block; max-inline-size: 100%; margin-inline-end: 0.25em; font-weight: var(--font-weight-semibold); overflow-wrap: anywhere; }
+.composer-review-list li:not(:last-child)::after { content: ","; }
 
 @media (max-width: 79.9375rem) {
   .composer { --edge: 1.25rem; }

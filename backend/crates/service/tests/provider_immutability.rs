@@ -400,6 +400,7 @@ async fn virtual_views_never_mutate_the_provider() {
             value: Some(true),
             target_folder: None,
             also_folders: Vec::new(),
+            from_folder: None,
         },
     )
     .await

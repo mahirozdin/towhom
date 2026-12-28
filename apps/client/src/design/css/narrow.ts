@@ -15,6 +15,7 @@ export const narrowCss = `
   .pane-header { padding-inline-start: 1rem; }
   .inbox-account { max-inline-size: 6.5rem; }
   .reminder-hint, .reminders > .reminder-error { padding-inline: 1rem; }
+  .workspace[data-layout="three"][data-sidebar="closed"] .pane-title { font-size: var(--font-size-lg); }
   .unified-filter-text { display: none; }
   .unified-filter { padding-inline: 0.5rem; }
 }
@@ -28,6 +29,10 @@ export const narrowCss = `
 .workspace[data-layout="one"] .composer-row[data-field="to"] > .chips { flex: 1 1 calc(100% - 4.75rem * var(--text-scale)); }
 .workspace[data-layout="one"] .composer-row[data-field="to"] > .btn-link { margin-inline: 0 1rem; }
 .workspace[data-layout="one"] .composer-about { padding-inline-start: 1rem; }
+/* the button of a notice stands under its text, not beside it in a narrow column (P22.36) */
+.workspace[data-layout="one"] .composer-notices .notice { flex-wrap: wrap; }
+.workspace[data-layout="one"] .composer-notices .notice > .btn-link { flex: 0 1 auto; max-inline-size: none; margin-block: 0; margin-inline: 1.875rem auto; text-align: start; }
+.workspace[data-layout="one"] .composer-notices .notice > .icon + div { flex: 1 1 calc(100% - 1.875rem); }
 .workspace[data-layout="one"] .mail-actions-bulk { gap: 0; padding-inline: 0.25rem; }
 .workspace[data-layout="one"] :is(.tree-item, .tree-mailbox) { min-block-size: 3rem; font-size: var(--font-size-md); }
 .workspace[data-layout="one"] .filter-chip { min-block-size: 2.75rem; }

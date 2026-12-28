@@ -1,6 +1,6 @@
 # Provider integrations (IMAP/SMTP and JMAP)
 
-> Last updated: 2026-12-27 — P20.26, P21.17, P20.20, P21.06, P20 review r1
+> Last updated: 2026-12-28 — P23.06, P22.33, P20.26, P21.17, P20.20, P21.06, P20 root cause
 > Source: blueprint §7.1–§7.6 · Owner of: the canonical `ProviderAdapter` contract, provider presets, provider authentication reality, the Google Workspace path, and the IMAP + SMTP and JMAP adapters, and MIME parse/canonicalization, the server HTML pass and text extraction.
 
 Related: [system overview](overview.md) · [sync](sync.md) · [data model](data-model.md) · [threat model](../security/threat-model.md)
@@ -319,7 +319,18 @@ Crate: `provider-imap` · ADR: [ADR-0006](../adr/0006-canonical-ids-threading-sy
   `UID EXPUNGE` of exactly those UIDs (`UIDPLUS`). Without `UIDPLUS` the source copies are only flagged
   `\Deleted` (`CopyMarkDeleted`) — a plain `EXPUNGE`/`CLOSE` would also remove messages someone else marked, so
   it is never sent. Nothing is marked before the copy's tagged `OK` (a failure leaves both copies, never
-  neither). New UIDs come from `COPYUID` (untagged for MOVE, tagged for COPY), expanded in server order and
+  neither). When the connection is lost in between, the client asks for the same delete or move again; the
+  interrupted one is then finished, not copied a second time (P20 root cause,
+  [`unfinished.rs`](../../backend/crates/provider-imap/src/unfinished.rs)). An equal message in the destination alone proves
+  nothing (it may be another record with flags of its own), so only a copy the process remembers making counts:
+  `STATUS (UIDNEXT UIDVALIDITY)` of the destination before `UID COPY`, then the UID from `COPYUID`, kept in memory until the
+  source is removed and shared by all adapters of a connector. A reported copy counts while it is there, not `\Deleted`,
+  with the source's size and flags; when the copy's answer was lost (or had no `COPYUID`), a message counts that arrived
+  since then with the same bytes and flags (at most the newest 20 of that size). Everything else is copied again: a message
+  can end twice in the destination, never nowhere. That is so after a restart, in another process, for a copy without a
+  reported UID that is too large to be read whole, and in a folder the user may not read. A first move neither opens nor
+  searches the destination, and a refused `STATUS` changes nothing: a folder the user may only insert into takes mail.
+  New UIDs come from `COPYUID` (untagged for MOVE, tagged for COPY), expanded in server order and
   bounded by the request; a chunk without it empties the whole mapping (the next delta re-identifies).
   `[TRYCREATE]` → `not_found`. Permanent delete (`delete_permanently`, "delete forever" / empty Trash) uses the
   same `\Deleted` + `UID EXPUNGE` of exactly its UIDs; a plain delete is a move to Trash.
@@ -349,6 +360,11 @@ Crate: `provider-imap` · ADR: [ADR-0006](../adr/0006-canonical-ids-threading-sy
   is the canonical one afterwards and is given only when it changed: the Trash copy, or after a return from Trash the
   `\All` copy, looked up because its UID is new. Not measured live: trashing a message that is only in `\All`, and moving
   one with a user label (P23.02). Tests: `tests/gmail_dedupe.rs`.
+- **A label taken away (P22.33):** a move whose command names the folder it leaves (`ProviderCommand::from`: the undo of a
+  move to a label) is done first; then `UID MOVE` takes the copy out of that label into `\All`, the command that archives.
+  A failure in between leaves a label too many, never too few, and the operation fails. No copy under the label = done.
+  Not for All Mail, Drafts, Sent and Starred (`unsupported`), nor without a visible `\All` or `MOVE`. Tests:
+  `tests/gmail_dedupe.rs`. Not measured live: `UID MOVE` out of a user label (P23.02).
 - **Undo before the next sync (P20.09):** the worker stores a move's new key ([P20.10](sync.md#moved-messages-keep-their-row-p2010)), but not
   when another row holds it: then the stored key is still the one from before the move, so the adapter remembers its last 4,096 moves (in memory, by the named key) and applies the next action to the message's new place. A move to
   the folder the key names is `applied: false` only when `UID SEARCH UID` finds the message there; else `not_found` (no
@@ -464,6 +480,14 @@ is cut into rounds of 5 s [TARGET] (`SHORT_ROUND`): `IDLE`, `DONE`, one `NOOP`, 
 - **INBOX first:** the delta after such a find serves an extra page (`more`) before the full one: INBOX alone; on Gmail also All Mail,
   Drafts, Trash and Spam, which name the canonical key ([ADR-0031](../adr/0031-gmail-one-message-one-row.md)). The full page reads every folder again.
 - JMAP ignores the hint: its EventSource pushes at once. Tests: `tests/delta_idle.rs`, `tests/gmail_dedupe.rs`.
+
+#### A wait that lost its connection (P23.06)
+
+A lost IDLE connection may mean nothing or that the server is away; only the next sync tells. So `wait_for_change` then ends
+after 1 s [TARGET] (`AFTER_LOSS`) and not at its bound, but only once in 60 s: a server that drops every IDLE is not asked more often.
+A server that does not answer `DONE` or `NOOP` within 10 s [TARGET] (`ANSWER_WITHIN`) is lost too, and the command connection,
+as old as that one, is given up with it. JMAP does the same for an EventSource stream that broke off; a silent stream runs to the bound of
+the wait (30 s), and the next sync asks on a new connection. Tests: `tests/delta_idle.rs`, `provider-jmap/tests/scripted.rs`.
 
 <sub>Blueprint §7.5</sub>
 

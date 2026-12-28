@@ -67,7 +67,9 @@
 // P22.16: storing a large file takes seconds: Send says that it works, and the time to undo starts after that.
 // P22.18: the draft keeps how it answers (`answers`), so an answer that is undone or opened again has its form; its quoted text is part
 // of its text then. The addresses the mailbox sends from are the user's own too: Reply all leaves them out.
-import { type ClipboardEvent, type FormEvent, type MutableRefObject, type ReactNode, type RefObject, useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
+// P22.36: a mailbox without a name for its recipients asks for one under From, once: a name, "Not now" and a sent message are
+// answers. Send in a message nobody changed is checked before it is saved, so it leaves no empty draft.
+import { type ClipboardEvent, type FormEvent, type KeyboardEvent, type MutableRefObject, type ReactNode, type RefObject, useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { DateTimeFields, type DateTimeValue } from '../../design/controls/DateTimeFields';
 import { Dialog } from '../../design/controls/Dialog';
 import { IconButton } from '../../design/controls/IconButton';
@@ -87,6 +89,7 @@ import {
   type ReplyContext, composeBody, normalizeSignature, quotedHistory, replyFieldsSubject, replyRecipients, signatureSetting,
 } from '../../composer/reply';
 import { type SuggestedSendTime, sendTimeSuggestions } from '../../composer/schedule';
+import { formatSize } from './formatSize';
 import { estimateMessageBytes, megabytes, sizeState, type SizeState } from '../../composer/size';
 import { attachFile, attachmentSizes } from '../../composer/attachments';
 import { customTime, localFields, shortTime } from '../reminders/reminderTime';
@@ -94,7 +97,7 @@ import { useOffline } from './SyncHealth';
 import { sendFailure } from './unsent';
 import type { WorkingHoursView } from '../../sync/reminders';
 import type { SenderAddress } from '../../generated/api';
-import { type SenderChoices, fromChoices, mayNotSend } from '../settings/senderAliases';
+import { MAX_SENDER_NAME, type SenderChoices, type SenderProblem, fromChoices, mayNotSend, nameProblem } from '../settings/senderAliases';
 import { type RecipientIndex, bareRecipients, indexRecipients } from '../../composer/recipients';
 import { RecipientField } from './RecipientField';
 import { FromField, type FromFieldProps } from './FromField';
@@ -106,6 +109,7 @@ import type { MessageKey } from '../../i18n';
 import {
   type DraftAttachment, type DraftProblem, type LocalDraft, DraftError, checkAttachments, checkDraft, checkSendable, holdRunning, parseRecipients, typedRecipients,
 } from '../../store/drafts';
+import { nameAskedSetting } from '../../store/mailboxes';
 import { type MailStoreCaller, cancelSend, draftProblem, moveDraft, queueSend, saveDraft } from '../../store/mailbox';
 
 export interface ComposerFields {
@@ -194,6 +198,8 @@ export interface ComposerViewProps {
   rich?: ComposerRich;
   /** P21.07: the mailboxes and addresses From offers; omitted = no From (nothing is known about the sender). */
   from?: Pick<FromFieldProps, 'mailboxes' | 'accountId' | 'pinned' | 'onChoose'>;
+  /** P22.36: recipients see no name and nobody was asked for one yet; omitted = no question. */
+  senderName?: SenderNameQuestion;
   /** P21.12: the people To, Cc and Bcc suggest; omitted = none. */
   people?: readonly RecipientIndex[];
   /** A recipient field took the focus: `people` is needed. */
@@ -205,6 +211,37 @@ export interface ComposerViewProps {
 }
 
 const NOBODY: readonly RecipientIndex[] = [];
+
+export interface SenderNameQuestion {
+  value: string;
+  busy: boolean;
+  problem: SenderProblem | 'bad_name' | null;
+  onChange(name: string): void;
+  onSave(): void;
+  onLater(): void;
+}
+
+/** The name recipients see, asked for in a row under From (P22.36). */
+function SenderNameRow({ q, locked }: { q: SenderNameQuestion; locked: boolean }) {
+  const t = useT();
+  const off = locked || q.busy;
+  return (
+    <div className="composer-row" data-field="sender-name">
+      <label htmlFor="composer-sender-name">{t('settings.senders.name')}</label>
+      <input id="composer-sender-name" type="text" autoComplete="name" dir="auto" maxLength={MAX_SENDER_NAME} value={q.value} readOnly={off}
+        {...(q.problem ? { 'aria-describedby': 'composer-sender-name-problem' } : {})}
+        onChange={(e) => q.onChange(e.currentTarget.value)}
+        onKeyDown={(e) => {
+          if (e.key !== 'Enter' || e.ctrlKey || e.metaKey || e.nativeEvent.isComposing) return;
+          e.preventDefault();
+          if (!off && q.value.trim() !== '') q.onSave();
+        }} />
+      <button type="button" className="btn btn-link" data-action="sender-name" disabled={off || q.value.trim() === ''} onClick={q.onSave}>{t('settings.senders.name.save')}</button>
+      <button type="button" className="btn btn-link" data-action="sender-name-later" disabled={off} onClick={q.onLater}>{t('mail.compose.senderName.later')}</button>
+      {q.problem ? <p id="composer-sender-name-problem" role="alert" className="field-hint">{t(`settings.senders.problem.${q.problem}`)}</p> : null}
+    </div>
+  );
+}
 
 /** `window`: at the lower end of the reader pane; `reply`: its lower half; `full`: all of it; `min`: a bar with the subject. */
 export type ComposerFrame = 'window' | 'reply' | 'full' | 'min';
@@ -279,6 +316,16 @@ export interface ComposerRich {
   handle?: MutableRefObject<RichEditorHandle | null>;
   load?: () => Promise<LexicalModule>;
   options?: RichEditorProps['options'];
+}
+
+const FORMAT_KEYS: Readonly<Record<string, RichFormat>> = { b: 'bold', i: 'italic', u: 'underline' };
+
+/** Ctrl or Cmd with B, I or U in a plain text: the command of the button. The rich editor knows these keys itself. */
+function formatKey(e: KeyboardEvent<HTMLTextAreaElement>, rich: ComposerRich | undefined, locked: boolean) {
+  const format = FORMAT_KEYS[e.key.toLowerCase()];
+  if (!format || !rich || locked || e.ctrlKey === e.metaKey || e.altKey || e.shiftKey || e.nativeEvent.isComposing) return;
+  e.preventDefault();
+  rich.onFormat({ format, start: e.currentTarget.selectionStart, end: e.currentTarget.selectionEnd });
 }
 
 /** Bold, italic and lists beside Send; the rest and the switch to plain text in a menu. */
@@ -357,7 +404,7 @@ function AttachmentCards({ a, locked }: { a: ComposerAttachments; locked: boolea
   const about = (name: string, size: number) => (
     <span className="attachment-text">
       <span className="attachment-name" dir="auto" title={name}>{name}</span>
-      <span className="attachment-meta">{t('mail.compose.attachments.size', { size: megabytes(size, locale) })}</span>
+      <span className="attachment-meta">{formatSize(size, locale)}</span>
     </span>
   );
   return (
@@ -484,8 +531,9 @@ function ReviewList({ label, items }: { label: string; items: readonly string[] 
   );
 }
 
-function Review({ review, onConfirm, onBack }: { review: SendReview; onConfirm: (() => void) | undefined; onBack: (() => void) | undefined }) {
+function Review({ review, sendAt, onConfirm, onBack }: { review: SendReview; sendAt: Date | null; onConfirm: (() => void) | undefined; onBack: (() => void) | undefined }) {
   const t = useT();
+  const time = useTimeText('full');
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => heading.current?.focus(), []);
   return (
@@ -507,10 +555,13 @@ function Review({ review, onConfirm, onBack }: { review: SendReview; onConfirm: 
         </div>
       ) : null}
       {review.bccLeak ? <p data-review="bcc-leak">{t('mail.compose.review.bccLeak')}</p> : null}
+      {sendAt ? <div data-review="send-time"><Notice icon={calendarClock} role="note">{t('mail.compose.schedule.notYet', { time: time(sendAt) })}</Notice></div> : null}
       </div>
       <div className="dialog-actions">
         <button type="button" className="btn btn-secondary" data-action="review-back" onClick={onBack}>{t('mail.compose.review.back')}</button>
-        <button type="button" className="btn btn-primary" data-action="confirm-send" onClick={onConfirm}><Icon of={sendIcon} />{t('mail.compose.send')}</button>
+        <button type="button" className="btn btn-primary" data-action="confirm-send" onClick={onConfirm}>
+          <Icon of={sendAt ? calendarClock : sendIcon} />{t(sendAt ? 'mail.compose.schedule.send' : 'mail.compose.send')}
+        </button>
       </div>
     </section>
   );
@@ -547,7 +598,7 @@ function Notices({ status, failure, autosave, size, schedule, rich, temporary, w
   return (
     <div className="composer-notices" aria-live="polite">
       {temporary ? <div data-part="temporary"><Notice role="note">{t('mail.compose.temporary')}</Notice></div> : null}
-      {offline && !locked ? <div data-part="offline"><Notice icon={wifiOff}>{t('mail.compose.offline')}</Notice></div> : null}
+      {offline && !locked ? <div data-part="offline"><Notice icon={wifiOff}>{t(schedule?.sendAt ? 'mail.compose.offlineScheduled' : 'mail.compose.offline')}</Notice></div> : null}
       {waiting && !locked ? <LateNote part="waiting" message="mail.compose.waiting" /> : null}
       {status.step === 'saving' && status.send ? <LateNote part="sending" message={schedule?.sendAt ? 'mail.compose.schedule.storing' : 'mail.compose.storing'} /> : null}
       {status.step === 'saved' ? <Notice icon={check}>{t('mail.compose.saved')}</Notice> : null}
@@ -581,7 +632,7 @@ const IS_FIELD = 'input, textarea, select, [contenteditable]';
 
 export function ComposerView({
   fields, status, onChange, onSave, onSend, onCancelSend, onConfirmSend, onBackToEdit, onUndoSend, now, size = null,
-  mode = 'new', quote, signature, autosave = null, autosaves = false, schedule, attachments, rich, from, people = NOBODY, onPeopleNeeded, temporary = false, waiting = false, window: frame, extra, failure = null,
+  mode = 'new', quote, signature, autosave = null, autosaves = false, schedule, attachments, rich, from, senderName, people = NOBODY, onPeopleNeeded, temporary = false, waiting = false, window: frame, extra, failure = null,
 }: ComposerViewProps) {
   const t = useT();
   const form = useRef<HTMLFormElement>(null);
@@ -724,6 +775,7 @@ export function ComposerView({
       <div className="composer-scroll">
         <div className="composer-rows">
           {from ? <FromField {...from} from={fields.from} disabled={locked || waiting} /> : null}
+          {senderName ? <SenderNameRow q={senderName} locked={locked} /> : null}
           <RecipientField {...recipients('to')}>
             {ccOpen ? null : <button type="button" className="btn btn-link" data-action="show-cc" disabled={locked} onClick={() => show('composer-cc', setCcOpen)}>{t('mail.compose.cc')}</button>}
             {bccOpen ? null : <button type="button" className="btn btn-link" data-action="show-bcc" disabled={locked} onClick={() => show('composer-bcc', setBccOpen)}>{t('mail.compose.bcc')}</button>}
@@ -742,7 +794,7 @@ export function ComposerView({
             {...(rich.handle ? { handleRef: rich.handle } : {})} {...(rich.load ? { load: rich.load } : {})}
             {...(rich.options ? { options: rich.options } : {})} />
         ) : (
-          <textarea ref={body} id="composer-body" className="composer-body" dir="auto" {...field('body')} onPaste={pasteBody} />
+          <textarea ref={body} id="composer-body" className="composer-body" dir="auto" {...field('body')} onPaste={pasteBody} onKeyDown={(e) => formatKey(e, rich, locked)} />
         )}
         {signature ? (
           <div className="composer-signature">
@@ -769,7 +821,7 @@ export function ComposerView({
       </div>
       <div className="composer-foot">
         <Notices {...{ status, failure, autosave, size, schedule, rich, temporary, waiting, locked, busy }} />
-        {status.step === 'review' ? <Review review={status.review} onConfirm={onConfirmSend} onBack={onBackToEdit} /> : (
+        {status.step === 'review' ? <Review review={status.review} sendAt={schedule?.sendAt ?? null} onConfirm={onConfirmSend} onBack={onBackToEdit} /> : (
           <div className="composer-actions">
             {queued ? (
               <button type="button" className="btn btn-secondary" data-action="cancel-send" onClick={onCancelSend}>{t('mail.compose.cancelSend')}</button>
@@ -915,6 +967,9 @@ const forwardedFiles = (reply: ReplyContext | undefined): OriginalFiles => (repl
 /** All of them kept, as a forward starts. */
 const keptFiles = (files: OriginalFiles): DraftAttachment[] =>
   files.map((o) => ({ key: `original-${o.partId}`, name: o.filename, type: o.mimeType, size: o.size, original: o.partId }));
+
+/** Send waits this long for a typed name to be saved. [PROPOSED] */
+const NAME_WAIT_MS = 3000;
 
 function startStatus(draft?: LocalDraft): ComposerStatus {
   if (draft?.status !== 'pending_send') return { step: 'editing' };
@@ -1370,6 +1425,52 @@ export function Composer({
     setStatus({ step: 'editing' });
     return true;
   };
+  // P22.36: the name recipients see, asked for in the first messages of a mailbox that has none.
+  const offline = useOffline();
+  const ownSender = senderList?.find((s) => s.source === 'account');
+  const sendsAs = fields.from ? senderList?.find((s) => s.address.toLowerCase() === fields.from?.toLowerCase()) : ownSender;
+  const nameless = senders?.setName !== undefined && !offline && ownSender !== undefined && !ownSender.name && !sendsAs?.name;
+  /** Per mailbox, whether the user was asked before; not read yet = no question. */
+  const [nameAsked, setNameAsked] = useState<ReadonlyMap<string, boolean>>(new Map());
+  const asksName = nameless && nameAsked.get(accountId) === false;
+  const [nameTry, setNameTry] = useState<Pick<SenderNameQuestion, 'value' | 'busy' | 'problem'>>({ value: '', busy: false, problem: null });
+  useEffect(() => {
+    if (!nameless) return undefined;
+    let live = true;
+    store.call('getSetting', nameAskedSetting(accountId)).then((v) => {
+      if (live) setNameAsked((all) => (all.has(accountId) ? all : new Map(all).set(accountId, v === true)));
+    }, () => undefined);
+    return () => {
+      live = false;
+    };
+  }, [store, accountId, nameless]);
+  const nameAnswered = () => {
+    setNameAsked((all) => new Map(all).set(accountId, true));
+    void store.call('setSetting', nameAskedSetting(accountId), true).catch(() => undefined);
+  };
+  /** A focus in the row goes to another field: its buttons are off while the name is saved, and then the row is gone. */
+  const leaveNameRow = (to = 'composer-from') => {
+    if (document.activeElement?.closest('[data-field="sender-name"]')) document.getElementById(to)?.focus();
+  };
+  /** Never rejects; whether the mailbox has the name now. */
+  const saveName = async (): Promise<boolean> => {
+    const name = nameTry.value.trim();
+    if (!senders?.setName || name === '') return false;
+    leaveNameRow('composer-sender-name');
+    setNameTry((n) => ({ ...n, busy: true, problem: null }));
+    try {
+      const set = await senders.setName(accountId, name);
+      leaveNameRow();
+      // every address without a name of its own has this one now
+      setFromLists((all) => new Map(all).set(accountId, (all.get(accountId) ?? []).map((s) => (s.name ? s : { ...s, name: set.name ?? name }))));
+      nameAnswered();
+      setNameTry({ value: '', busy: false, problem: null });
+      return true;
+    } catch (e) {
+      setNameTry((n) => ({ ...n, busy: false, problem: nameProblem(e) }));
+      return false;
+    }
+  };
   /** The draft goes on under another ID: the provider has none of it yet. */
   const writeAs = (id: string) => {
     writing.current = id;
@@ -1422,6 +1523,8 @@ export function Composer({
     setStatus({ step: 'saving', send: true });
     queueSend(store, draftId, undoS * 1000, sendAt ?? undefined).then((d) => {
       queuedDraft.current = d;
+      // sent without a name: that is an answer too, but a name that could not be saved is asked for again
+      if (asksName && nameTry.value.trim() === '') nameAnswered();
       if (d.draftId !== draftId) {
         // This device's version of a draft in conflict went on as a draft of its own: the provider has none of it yet.
         writeAs(d.draftId);
@@ -1630,6 +1733,17 @@ export function Composer({
       {...(senderKnown ? {
         from: { mailboxes: fromMailboxes, accountId, pinned: attachments?.some((a) => a.original !== undefined) === true, onChoose: sendAs },
       } : {})}
+      {...(asksName && senderKnown ? {
+        senderName: {
+          ...nameTry,
+          onChange: (value: string) => setNameTry((n) => ({ ...n, value, problem: null })),
+          onSave: () => void saveName(),
+          onLater: () => {
+            leaveNameRow();
+            nameAnswered();
+          },
+        },
+      } : {})}
       {...(schedule ? {
         schedule: {
           suggestions: sendTimeSuggestions(schedNow, schedule.hours),
@@ -1753,9 +1867,20 @@ export function Composer({
         }
         // A change can reopen the composer while this save runs. Once Send is pressed again, only that send counts.
         const send = { change: changes.current };
+        // Nobody wrote anything: what is missing is said before there is a draft (P22.36).
+        if (send.change === 0 && draft === undefined && movedFrom.current.size === 0) {
+          try {
+            checkSendable(inputOf(f));
+          } catch (e) {
+            fail(e);
+            return;
+          }
+        }
         lastSend.current = send;
         setStatus({ step: 'saving', send: true });
-        save(f).then(() => {
+        // a name that is typed but not saved goes first; it holds the message back for a moment only
+        const named = asksName && nameTry.value.trim() !== '' ? Promise.race([saveName(), new Promise((r) => setTimeout(r, NAME_WAIT_MS))]) : undefined;
+        Promise.all([save(f), named]).then(() => {
           if (lastSend.current !== send || stoppedByChange()) return;
           try {
             checkSendable(inputOf(f)); // an unfinished address is kept with the draft, never sent to

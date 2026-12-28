@@ -22,7 +22,11 @@ export function SecretField({ id, label, hint, error, value, onChange, busy }: {
   const [asked, setAsked] = useState(false);
   const shown = asked && value !== '';
   useEffect(() => {
-    if (busy.kind === 'error') field.current?.focus();
+    if (busy.kind !== 'error') return undefined;
+    field.current?.focus();
+    // The answer above the field came with it: a small screen may have both only now, and the focus scrolled before (P22.37).
+    const h = requestAnimationFrame(() => field.current?.scrollIntoView?.({ block: 'nearest' })); // jsdom has no such method
+    return () => cancelAnimationFrame(h);
   }, [busy]);
   return (
     <Field id={id} label={label} hint={hint} error={error}>

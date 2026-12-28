@@ -6,7 +6,7 @@
 //     before it, also when Z comes before the server answered; what was snoozed before gets its former time back;
 //   * a snooze the server refused, or one ended in its list, leaves nothing older for Z; an Undo that failed says so;
 //   * of several messages, only those the server took leave the list, and the rest is counted;
-//   * Delete in Trash and Archive in Archive are not offered, their keys do nothing, and nothing reports success;
+//   * Delete in Trash and Archive in Archive are off (P22.32: they keep their place), their keys do nothing, and nothing reports success;
 //   * J and K work in Snoozed, Follow-ups, Drafts, Scheduled and Not sent, O where a row opens something, and the hint of the reader names only what works there;
 //   * Shift with a second checkbox takes the rows between with it, over no message that is not on this device;
 //   * the collapsed sidebar is still collapsed after a reload.
@@ -155,8 +155,8 @@ describe('Undo after a snooze or a follow-up (P22.17)', () => {
     await app.until(() => app.actions().length === 1);
     app.server.refuse.add('m-b');
     await app.remind('snooze');
-    await app.shown('.mail-list .reminder-error');
-    expect(app.text(NOTICE)).not.toContain('Snoozed');
+    await app.says(/^Not snoozed\. The server did not accept it\. Try again\.$/);
+    expect(app.has('.mail-notice [data-action="undo"]')).toBe(false);
     expect(await app.key('z')).toBe(false);
     expect(app.actions()).toEqual(['archive']);
   }, TIMEOUT);
@@ -213,7 +213,7 @@ describe('Undo after a snooze or a follow-up (P22.17)', () => {
     await app.says(/^Snoozed until /);
     await app.shown(row('m-a'), false);
     expect(app.rows()).toEqual(['m-b', 'm-d']);
-    expect(app.text('.mail-list .reminder-error')).toBe('1 of 3 messages could not be changed. Try again.');
+    expect(app.text(NOTICE)).toMatch(/\. 1 of 3 messages could not be changed\. Try again\.$/);
     await app.key('z');
     await app.says(/^Undone$/);
     await app.shown(row('m-a'));
@@ -223,20 +223,22 @@ describe('Undo after a snooze or a follow-up (P22.17)', () => {
 });
 
 describe('an action that would change nothing (P22.17)', () => {
-  it.each([['f-trash', 't-a', 'trash', '#'], ['f-archive', 'r-a', 'archive', 'e']])('in %s it is not offered, and its key does nothing', async (box, id, action, k) => {
+  it.each([['f-trash', 't-a', 'trash', '#'], ['f-archive', 'r-a', 'archive', 'e']])('in %s it is off, and neither it nor its key does anything', async (box, id, action, k) => {
     const app = await start();
     await app.press(`[data-folder-id="${box}"]`);
     await app.shown(row(id));
     await app.key('j');
     await app.shown(reading(id));
     const bar = (a: string) => `.reader-bar [data-action="${a}"]`;
-    expect(app.has(bar(action))).toBe(false);
-    expect(app.has(bar(action === 'trash' ? 'archive' : 'trash'))).toBe(true);
+    expect(app.has(`${bar(action)}[aria-disabled="true"]`)).toBe(true);
+    expect(app.has(`${bar(action === 'trash' ? 'archive' : 'trash')}:not([aria-disabled])`)).toBe(true);
+    await app.press(bar(action));
     expect(await app.key(k)).toBe(false);
     expect(app.has('.mail-notice')).toBe(false);
     expect(app.has(reading(id))).toBe(true);
     await app.press(`[data-select="${id}"]`);
-    expect(app.has(`.mail-actions-bulk [data-action="${action}"]`)).toBe(false);
+    expect(app.has(`.mail-actions-bulk [data-action="${action}"][aria-disabled="true"]`)).toBe(true);
+    await app.press(`.mail-actions-bulk [data-action="${action}"]`);
     expect(await app.key(k)).toBe(false);
     expect(app.actions()).toEqual([]);
   }, TIMEOUT);
@@ -252,11 +254,11 @@ describe('an action that would change nothing (P22.17)', () => {
     await app.shown(reading('m-a'));
     await app.key('e');
     await app.until(() => app.actions().length === 2);
-    await app.shown('.reader-bar [data-action="archive"]', false);
+    await app.shown('.reader-bar [data-action="archive"][aria-disabled="true"]');
     expect(app.has(reading('m-a'))).toBe(true);
     expect(await app.key('e')).toBe(false);
     await app.key('z');
-    await app.shown('.reader-bar [data-action="archive"]');
+    await app.shown('.reader-bar [data-action="archive"]:not([aria-disabled])');
   }, TIMEOUT);
 });
 

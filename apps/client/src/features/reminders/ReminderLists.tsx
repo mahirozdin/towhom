@@ -82,6 +82,9 @@ function useTime() {
   }, [locale]);
 }
 
+/** A time in a sentence stays on one line. */
+const unbroken = (time: string) => time.replace(/\s/g, '\u00a0');
+
 /** What this device knows of `ids`; null until it was read once. */
 function useStored<T>(ids: readonly (string | null)[], read: (id: string) => Promise<T | null>): ReadonlyMap<string, T | null> | null {
   const key = ids.filter((id) => id !== null).join('\n');
@@ -108,11 +111,17 @@ export function ReminderList(p: ReminderListProps) {
           {name === 'scheduled' ? t('reminders.scheduled.capability') : p.pushAvailable ? t('reminders.snoozed.push') : t('reminders.snoozed.noPush')}
         </p>
       )}
-      {p.load === 'failed' && count > 0 ? <p role="alert" className="reminder-error">{t('reminders.loadFailed')}</p> : null}
+      {p.load === 'failed' && count > 0 ? (
+        <p role="alert" className="reminder-error">
+          {t(LOAD_FAILED[name])}{name === 'scheduled' && p.waiting.length > 0 ? ` ${t('reminders.scheduled.waitingShown')}` : null}
+        </p>
+      ) : null}
       {name === 'scheduled' ? <ScheduledRows {...p} /> : <ReminderRows key={name} {...p} items={remindersOf(p.reminders, name === 'snoozed' ? 'snooze' : 'followup')} />}
     </section>
   );
 }
+
+const LOAD_FAILED = { snoozed: 'reminders.loadFailed', scheduled: 'reminders.scheduled.loadFailed', followups: 'reminders.loadFailed' } as const;
 
 const ICON = { snoozed: alarmClock, scheduled: calendarClock, followups: clock } as const;
 
@@ -120,7 +129,7 @@ const ICON = { snoozed: alarmClock, scheduled: calendarClock, followups: clock }
 function Rows({ name, load, count, empty, onRetry, children }: { name: ReminderListName; load: ReminderLoad; count: number; empty: string; onRetry(): void; children: ReactNode }) {
   const t = useT();
   if (count > 0) return <EntryList list={name}>{children}</EntryList>;
-  if (load === 'failed') return <ListError text={t('reminders.loadFailed')} onRetry={onRetry} />;
+  if (load === 'failed') return <ListError text={t(LOAD_FAILED[name])} onRetry={onRetry} />;
   return load === 'ready' ? <StateView icon={ICON[name]} title={empty} className="inbox-empty">{name === 'followups' ? t('reminders.followups.emptyBody') : null}</StateView> : <ListSkeleton />;
 }
 
@@ -136,11 +145,11 @@ function ReminderRows({ items, name, load, store, now, account, currentId, onOpe
         const m = r.messageId === null ? null : messages.get(r.messageId) ?? null;
         const from = parseMailbox(m?.envelope?.sender.trim() ?? '');
         const subject = r.threadId ? t('reminders.item.thread') : m?.envelope?.subject || t('reminders.item.noSubject');
-        const status = r.kind === 'followup' ? followupStatus(r, now) : r.state === 'due' ? 'back' : 'until';
+        const status = r.kind === 'followup' ? followupStatus(r, now) : r.state === 'due' || Date.parse(r.dueAt) <= now.getTime() ? 'back' : 'until';
         const undo = r.kind === 'snooze' ? t('reminders.item.unsnooze') : t('reminders.item.stop');
         return (
-          <EntryRow key={r.id} itemClassName="reminder-item" data={{ 'data-reminder-id': r.id, 'data-state': r.state, 'data-status': status }}
-            name={from.name || from.address || t('mail.message.noSender')} subject={subject} state line={<span className="reminder-state">{t(`reminders.status.${status}`, { time: time(r.dueAt) })}</span>}
+          <EntryRow key={r.id} below itemClassName="reminder-item" data={{ 'data-reminder-id': r.id, 'data-state': r.state, 'data-status': status }}
+            name={from.name || from.address || t('mail.message.noSender')} subject={subject} state line={<span className="reminder-state">{t(`reminders.status.${status}`, { time: unbroken(time(r.dueAt)) })}</span>}
             account={account?.(r.accountId)} current={m !== null && m.messageId === currentId} onOpen={m ? () => onOpen(m) : undefined}>
             {r.state === 'pending' || r.state === 'due' ? (
               <button type="button" className="btn btn-quiet" data-action="cancel-reminder" aria-label={named(undo, subject)} onClick={() => onCancel(r.id)}>

@@ -9,7 +9,7 @@ import { StrictMode, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { MailScreen } from '../../src/features/mail/MailScreen';
 import { I18nProvider } from '../../src/i18n/I18nProvider';
-import { buildStylesheet } from '../../src/design';
+import { buildLayoutStylesheet, buildStylesheet } from '../../src/design';
 import { UNDO_SEND_SETTING } from '../../src/composer/undoSend';
 import { startLocalStoreWorker } from '../../src/store/client';
 import { unavailableBodySource } from '../../src/store/mailbox';
@@ -86,7 +86,7 @@ function Harness() {
 }
 
 const tokenStyle = document.createElement('style');
-tokenStyle.textContent = buildStylesheet();
+tokenStyle.textContent = buildStylesheet() + buildLayoutStylesheet();
 document.head.append(tokenStyle);
 const container = document.getElementById('root');
 if (!container) throw new Error('#root element missing');

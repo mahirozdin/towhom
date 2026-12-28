@@ -11,7 +11,8 @@
 //     retryable error → RETRY_WAIT with jittered exponential backoff (Retry-After respected); after `maxAttempts`
 //     → FAILED. Only an answer that proves the backend handled the action uses up an attempt: no answer, no session
 //     token, 429, 502, 503 and 504 (a proxy in front of a stopped backend) wait as long as it takes (P20.01); any
-//     other error → FAILED. Rolled-back actions leave the projection and wait for the user's retry.
+//     other error → FAILED. Rolled-back actions leave the projection and wait for the user's retry;
+//   - a connection that is back ends the backoff, never a pause the server asked for with 429 (P22.34).
 import { ApiError, type ApiClient } from '../generated/api';
 import type { ClaimedAction } from '../store/localStore';
 import { type ActionOutcome, type LocalAction, NOT_SENT } from '../store/outboxApply';
@@ -22,6 +23,8 @@ export interface OutboxStore {
   claimNextActions(now: string): Promise<ClaimedAction[]>;
   settleAction(actionId: string, outcome: ActionOutcome, now: string): Promise<LocalAction | null>;
   listActions(accountId?: string): Promise<LocalAction[]>;
+  wakeActions(accountId: string, now: string): Promise<number>;
+  dropConfirmed(accountId: string, readFrom: string, now: string): Promise<number>;
 }
 
 export type OutboxApi = Pick<ApiClient, 'createAction' | 'getOperation'>;
@@ -68,7 +71,7 @@ export function outcomeOfError(e: unknown, attempts: number, o: Required<Pick<Ou
     // The backend checks the quota before it records anything, so 429 means the same for an undo as a request that
     // never left (P20.25). The other statuses may come after the record.
     const code = e.status === 429 ? NOT_SENT : e.code;
-    return { type: 'retry', notBefore: new Date(now.getTime() + wait).toISOString(), code, uncounted };
+    return { type: 'retry', notBefore: new Date(now.getTime() + wait).toISOString(), code, uncounted, ...(e.status === 429 ? { throttled: true } : {}) };
   }
   const notBefore = new Date(now.getTime() + jittered).toISOString();
   // No network or no session token: the request never left the device (P20.24).
@@ -90,8 +93,19 @@ export class OutboxDispatcher {
     return { baseDelayMs: this.opts.baseDelayMs ?? 1000, maxDelayMs: this.opts.maxDelayMs ?? 300_000, maxAttempts: this.opts.maxAttempts ?? 8 };
   }
 
-  private now(): Date {
+  now(): Date {
     return this.opts.now?.() ?? new Date();
+  }
+
+  /** The connection is back, or the user asked (P22.34): the waiting actions of the account are due now; how many. */
+  async wake(accountId: string): Promise<number> {
+    this.waits.clear();
+    return this.opts.store.wakeActions(accountId, this.now().toISOString());
+  }
+
+  /** The feed was read to its end, begun at `from`: what was confirmed long before and does not show in it goes; how many. */
+  feedRead(accountId: string, from: Date): Promise<number> {
+    return this.opts.store.dropConfirmed(accountId, from.toISOString(), this.now().toISOString());
   }
 
   /**
@@ -141,10 +155,10 @@ export class OutboxDispatcher {
     else total.rolledBack++;
   }
 
-  /** Asks the backend for the operation of every ACCEPTED action (reconciled / conflict / failed / unknown). */
+  /** Asks the backend for the operation of every ACCEPTED action not known to be confirmed (reconciled / conflict / failed / unknown). */
   async poll(): Promise<number> {
     const org = this.opts.organizationId === undefined ? {} : { organizationId: this.opts.organizationId };
-    const accepted = (await this.opts.store.listActions()).filter((a) => a.state === 'ACCEPTED' && a.operationId !== null);
+    const accepted = (await this.opts.store.listActions()).filter((a) => a.state === 'ACCEPTED' && a.confirmedAt === null && a.operationId !== null);
     let settled = 0;
     for (const a of accepted) {
       let operation;
@@ -166,6 +180,8 @@ export interface OutboxStoreCaller {
   call(method: 'claimNextActions', now: string): Promise<ClaimedAction[]>;
   call(method: 'settleAction', actionId: string, outcome: ActionOutcome, now: string): Promise<LocalAction | null>;
   call(method: 'listActions', accountId?: string): Promise<LocalAction[]>;
+  call(method: 'wakeActions', accountId: string, now: string): Promise<number>;
+  call(method: 'dropConfirmed', accountId: string, readFrom: string, now: string): Promise<number>;
 }
 
 /** The dispatcher's store over the store Worker protocol. */
@@ -174,5 +190,7 @@ export function storeClientOutboxStore(client: OutboxStoreCaller): OutboxStore {
     claimNextActions: (now) => client.call('claimNextActions', now),
     settleAction: (id, o, now) => client.call('settleAction', id, o, now),
     listActions: (a) => (a === undefined ? client.call('listActions') : client.call('listActions', a)),
+    wakeActions: (a, now) => client.call('wakeActions', a, now),
+    dropConfirmed: (a, from, now) => client.call('dropConfirmed', a, from, now),
   };
 }

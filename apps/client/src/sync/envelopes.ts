@@ -5,7 +5,7 @@
 // local store holds without one and seals each into the store (putEnvelope: search index, attachment explorer,
 // correspondents). The backend reads the provider transiently and keeps nothing.
 // Two steps (P20.08, ADR-0032), one request at a time:
-//   1. `headers`: addresses, subject and date of up to 50 messages, newest first; the list shows them at once. The store
+//   1. `headers`: addresses, subject and date of up to 50 messages, the rows on screen first (P22.32), then newest first; the list shows them at once. The store
 //      keeps "headers only": snippet and attachments are unknown, not absent.
 //   2. `preview`: the full envelope, in small requests so new mail never waits long for its headers: the rows on screen
 //      (`visible`) first and alone, then newest first. While a long mailbox still misses headers, only rows on screen get
@@ -13,7 +13,7 @@
 //      backend's size bound): kept as header-only, not asked again. A backend from before the steps answers step 1 with
 //      the full envelope, which is stored as complete.
 // An ID the backend lists as missing (unknown, deleted, gone at the provider, unparseable) is not asked for again by
-// this filler; a failed request rejects and changes nothing, so a later fill asks again. The mail runtime runs the fill
+// this filler, and the store is told, so that no row waits for it (P22.32); a failed request rejects and changes nothing, so a later fill asks again. The mail runtime runs the fill
 // in its own lane (P20.05, ADR-0032): `onStored` reports every stored answer, `signal` ends the fill at once.
 import type { ApiClient, AttachmentPart, ContextParticipant, MessageEnvelope as WireEnvelope } from '../generated/api';
 import { MAX_ATTACHMENTS, type AttachmentMeta } from '../store/attachments';
@@ -26,18 +26,21 @@ export type EnvelopeApi = Pick<ApiClient, 'getMessageEnvelopes'>;
 export interface EnvelopeStore {
   listMissingEnvelopes(accountId: string, limit: number, exclude: readonly string[], step: EnvelopeStep, first?: readonly string[]): Promise<string[]>;
   putEnvelope(messageId: string, envelope: MessageEnvelope, participants: Participant[], state: EnvelopeState): Promise<void>;
+  markEnvelopesMissing(accountId: string, messageIds: readonly string[]): Promise<number>;
 }
 
 /** Minimal shape of the Worker client (store/client.ts LocalStoreClient.call). */
 export interface EnvelopeStoreCaller {
   call(method: 'listMissingEnvelopes', accountId: string, limit: number, exclude: readonly string[], step: EnvelopeStep, first?: readonly string[]): Promise<string[]>;
   call(method: 'putEnvelope', messageId: string, envelope: MessageEnvelope, participants: Participant[], state: EnvelopeState): Promise<void>;
+  call(method: 'markEnvelopesMissing', accountId: string, messageIds: readonly string[]): Promise<number>;
 }
 
 export function storeClientEnvelopeStore(client: EnvelopeStoreCaller): EnvelopeStore {
   return {
     listMissingEnvelopes: (a, l, x, s, f) => client.call('listMissingEnvelopes', a, l, x, s, f),
     putEnvelope: (m, e, p, s) => client.call('putEnvelope', m, e, p, s),
+    markEnvelopesMissing: (a, m) => client.call('markEnvelopesMissing', a, m),
   };
 }
 
@@ -119,9 +122,9 @@ export interface EnvelopeFillerOptions {
 export interface FillOptions {
   /** Ends the fill: the request is aborted, `fill` rejects at once and nothing more is written, whatever still answers. */
   signal?: AbortSignal;
-  /** Called after each answer that stored something, with how many envelopes. */
+  /** Called after each answer that changed the store, with how many envelopes it stored. */
   onStored?(count: number): void;
-  /** The message IDs on screen now, asked before every preview request (IDs of other accounts are ignored). */
+  /** The message IDs on screen now, asked before every request (IDs of other accounts are ignored). */
   visible?(): readonly string[];
 }
 
@@ -146,7 +149,7 @@ export class EnvelopeFiller {
   private async next(headersInARow: number, visible: readonly string[]): Promise<{ step: EnvelopeStep; ids: string[] } | null> {
     const { store, accountId } = this.opts;
     const missing = [...this.missing];
-    const headers = () => store.listMissingEnvelopes(accountId, ENVELOPE_BATCH, missing, 'headers');
+    const headers = () => store.listMissingEnvelopes(accountId, ENVELOPE_BATCH, missing, 'headers', visible);
     const previews = () => store.listMissingEnvelopes(accountId, PREVIEW_BATCH, missing, 'preview', visible);
     if (headersInARow >= HEADERS_PER_PREVIEW && visible.length > 0) {
       const ids = await previews();
@@ -194,7 +197,10 @@ export class EnvelopeFiller {
       }
       // Everything asked and not answered (listed missing, or left out) is not asked again.
       for (const id of ids) if (!answered.has(id)) this.missing.add(id);
-      if (stored > before) onStored?.(stored - before);
+      const gone = ids.filter((id) => this.missing.has(id));
+      const marked = gone.length === 0 ? 0 : await store.markEnvelopesMissing(accountId, gone);
+      signal?.throwIfAborted();
+      if (stored > before || marked > 0) onStored?.(stored - before);
     }
     return stored;
   }

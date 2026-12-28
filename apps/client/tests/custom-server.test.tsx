@@ -187,13 +187,13 @@ async function unmount() {
 describe('E03: the shipped app on a custom server address', () => {
   it('signs in and holds a session with every request going to the custom server only', async () => {
     // 1. A fresh install: before any address is chosen the app is on the official cloud (empty = official), so its
-    // startup probe may ask the official backend's /health. From the moment the user enters the custom address on,
+    // startup probe may ask the official backend's /health and the sign-in screen who that server is (P22.37). From the moment the user enters the custom address on,
     // nothing may go anywhere else.
     const a = await mount('/');
     await a.settle();
     const fresh = egress?.seen.splice(0) ?? [];
-    const officialHealth = `fetch ${new URL('/api/health', globalThis.location.origin).href}`;
-    expect(fresh.every((s) => s === officialHealth)).toBe(true);
+    const official = ['/api/health', '/api/v1/capabilities'].map((path) => `fetch ${new URL(path, globalThis.location.origin).href}`);
+    expect(fresh.filter((s) => !official.includes(s))).toEqual([]);
     await a.click('Change');
     await a.type(SERVER);
     await a.click('Connect');

@@ -3,6 +3,7 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { App } from './app/App';
 import { readAppearance } from './design/appearance';
+import { startBack } from './design/back';
 import { entryCss } from './design/css/entry';
 import { installStyles } from './design/install';
 import { buildStylesheet } from './design/stylesheet';
@@ -17,6 +18,7 @@ if (!container) throw new Error('#root element missing from index.html');
 // ./design/index.ts leads to those too, so nothing in the entry imports it.
 installStyles('tokens', buildStylesheet());
 installStyles('entry', entryCss);
+startBack();
 
 // The texts of the language first (P22.06): without them the first screen would show English for a moment.
 const locale = readAppearance(webStorage('localStorage')).locale ?? resolveLocale(navigator.languages);

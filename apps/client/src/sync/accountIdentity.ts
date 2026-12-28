@@ -18,6 +18,8 @@ export interface AccountIdentities {
   choices: SenderChoices;
   /** For Settings: always asks, and a change drops the list read before it. */
   settings: SenderAliasSource;
+  /** Drops what was read: onboarding may have set a name (P22.36). */
+  forget(): void;
 }
 
 export function createAccountIdentities(store: MailStoreCaller, source: SenderAliasSource): AccountIdentities {
@@ -49,8 +51,11 @@ export function createAccountIdentities(store: MailStoreCaller, source: SenderAl
       lists.delete(accountId);
     }
   };
+  const setName = (accountId: string, name: string) => changing(accountId, source.setName(accountId, name));
   return {
+    forget: () => lists.clear(),
     choices: {
+      setName,
       list: (accountId) => read(accountId).catch(async (e: unknown) => {
         const own = mayNotSend(e) ? null : await known(accountId);
         if (!own) throw e;
@@ -68,7 +73,7 @@ export function createAccountIdentities(store: MailStoreCaller, source: SenderAl
       add: (accountId, address) => changing(accountId, source.add(accountId, address)),
       verify: (accountId, aliasId) => changing(accountId, source.verify(accountId, aliasId)),
       remove: (accountId, aliasId) => changing(accountId, source.remove(accountId, aliasId)),
-      setName: (accountId, name) => changing(accountId, source.setName(accountId, name)),
+      setName,
     },
   };
 }

@@ -74,6 +74,8 @@ function onboarding(connection: ConnectionState = 'connected', over: Partial<Onb
     getAiConsent: async () => ({ granted: false, version: '1' }),
     setAiConsent: async (o: { body: { granted: boolean } }) => ({ granted: o.body.granted, version: '1' }),
     getEntitlements: async () => ({ managed_ai_credits: true, ai_trial_days: 7 }),
+    listSenderAddresses: async () => ({ declarable: true, addresses: [] }),
+    setSenderName: async (o: { body: { name: string } }) => ({ address: 'deniz@gmail.example', source: 'account', status: 'verified', usable: true, name: o.body.name }),
   } as unknown as OnboardingProps['api'];
   return (
     <div className="onboarding-screen">

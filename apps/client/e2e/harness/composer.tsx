@@ -67,8 +67,19 @@ const REMINDERS: WorkspaceReminders = { pushAvailable: false, source: {
   setWorkingHours: async () => noHours,
 } };
 const ADDRESSES = new Map([['acc-a', ME], ['acc-b', 'deniz.aksoy@example.com']]);
-const sender = (address: string) => ({ address, source: 'account' as const, status: 'verified' as const, usable: true });
-const SENDERS = { list: async (id: string) => ({ declarable: true, addresses: [sender(ADDRESSES.get(id) ?? '')] }) };
+/** `?nameless=1`: recipients see no name yet, so the composer asks for one (P22.36). */
+const names = new Map<string, string>(params.get('nameless') === '1' ? [] : [...ADDRESSES.keys()].map((id) => [id, 'Deniz Aksoy']));
+const sender = (id: string) => {
+  const name = names.get(id);
+  return { address: ADDRESSES.get(id) ?? '', source: 'account' as const, status: 'verified' as const, usable: true, ...(name ? { name } : {}) };
+};
+const SENDERS = {
+  list: async (id: string) => ({ declarable: true, addresses: [sender(id)] }),
+  setName: async (id: string, name: string) => {
+    names.set(id, name);
+    return sender(id);
+  },
+};
 
 async function seed(): Promise<void> {
   await store.open({ instanceId: globalThis.location.origin, organizationId: 'org-e2e-composer' }, { persistent: false });

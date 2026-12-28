@@ -1,6 +1,6 @@
 # shell-electron — ToWhom desktop shell
 
-> Last updated: 2026-12-13 — P16.07
+> Last updated: 2026-12-27 — P22.30, P16.07
 > Source: [ADR-0001](../../docs/adr/0001-single-client-codebase.md), [ADR-0002](../../docs/adr/0002-local-store.md), [shell rules](../../.claude/rules/shells.md) · Owner of: the Electron shell's files, hardening contract and how to run and test it
 
 The desktop surface (macOS / Windows / Linux) packages the **one client build** of [`apps/client`](../client/README.md)
@@ -10,7 +10,7 @@ What the hardening rules are and why: [client architecture → client rules](../
 | File | Role |
 |---|---|
 | `src/main.cjs` | Entry point; `TOWHOM_CLIENT_DIST` points a development run at another client build directory (never a URL). |
-| `src/shell.cjs` | Main-process wiring: `app://towhom` protocol over the build directory, window, navigation/window/webview locks, permission handlers, IPC registration, single-instance + `towhom://` sign-in deep link. |
+| `src/shell.cjs` | Main-process wiring: `app://towhom` protocol over the build directory, window, navigation/window/webview locks, permission handlers, IPC registration, single-instance + `towhom://` sign-in deep link, Back / Forward keys and mouse buttons over the page's history (P22.30). |
 | `src/policy.cjs` | The hardening rules as pure functions (window flags, app origin, file resolution, external links, permissions, deep link). |
 | `src/serverOrigin.cjs` | The server origin the user chose (IPC `server:admit`): validated (exact https origin, http only on loopback), kept per profile, added to `connect-src` of the served `index.html` (one reload). |
 | `src/ipc.cjs` | The IPC allowlist: invoke channels, argument validators, trusted-sender check. |

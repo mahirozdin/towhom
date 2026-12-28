@@ -613,6 +613,7 @@ async fn mailbox_grant_scopes_are_enforced_for_members_and_teams() {
                             value: Some(n.is_multiple_of(2)),
                             target_folder_id: None,
                             also_folder_ids: None,
+                            from_folder_id: None,
                         },
                     ),
                     &bearer,

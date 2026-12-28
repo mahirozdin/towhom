@@ -507,6 +507,7 @@ async fn drafts_send_and_cancel_follow_the_send_chain() {
                 value: None,
                 target_folder_id: None,
                 also_folder_ids: None,
+                from_folder_id: None,
             },
         ),
         U_OWNER_A,

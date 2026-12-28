@@ -11,7 +11,10 @@
 //!   servers is `unavailable: unsupported`; unreadable stored servers are `unavailable: permanent`; a
 //!   fixed-endpoint preset ignores a stored value.
 //!
-//! No provider is contacted: IMAP connections open on demand (the adapters themselves are covered by the
+//! * P20 root cause: a delete that lost its connection after the copy is finished by the adapter the connector opens
+//!   next, without a second copy (scripted IMAP server without `MOVE`).
+//!
+//! No real provider is contacted: IMAP connections open on demand (the adapters themselves are covered by the
 //! Stalwart contract suites of `provider-imap` and `provider-jmap`).
 
 use std::sync::Arc;
@@ -34,6 +37,9 @@ use worker::adapters::Protocol;
 use worker::connector::{ConnectError, Connector};
 use worker::keys::FieldRoots;
 use worker::production::{NoOAuth, OAuthTokens, PresetServers, ProductionConnector, Servers};
+
+#[path = "../../../crates/provider-imap/tests/support/mod.rs"]
+mod imap_support;
 
 const ORG: &str = "01900000-0000-7000-8000-0000000000a0";
 const PASSWORD_ACCT: &str = "01900000-0000-7000-8000-0000000000a1";
@@ -490,4 +496,153 @@ async fn the_process_connector_signs_an_oauth_mailbox_in_with_the_configured_cli
         c.connect(&account(OAUTH_ACCT)).await.map(|a| a.preset),
         Ok(Some(PresetId::OutlookCom))
     ));
+}
+
+/// Every name is this machine.
+#[derive(Clone)]
+struct Local;
+
+impl egress::Resolve for Local {
+    async fn lookup(&self, _: &str, port: u16) -> std::io::Result<Vec<std::net::SocketAddr>> {
+        Ok(vec![([127, 0, 0, 1], port).into()])
+    }
+}
+
+/// The API's provider port drops the adapter of a failed call: what a lost delete left in Trash is known all the same.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lost_delete_is_finished_by_the_next_adapter_of_the_account() {
+    use provider_core::{
+        ProviderAction, ProviderAdapter, ProviderCommand, ProviderKey, ProviderRef,
+    };
+
+    let host = "imap.posta.example.test";
+    let cert = imap_support::test_cert(&[host]);
+    let flags_and_size = "(UID FLAGS RFC822.SIZE)";
+    let mut script =
+        imap_support::Script::new(imap_support::ServerTls::Implicit, "IMAP4rev1 UIDPLUS")
+            .reply(
+                "LIST",
+                "* LIST () \"/\" \"INBOX\"\r\n* LIST (\\Trash) \"/\" \"Trash\"\r\n",
+                "OK done",
+            )
+            .reply(
+                "SELECT",
+                "* 1 EXISTS\r\n* OK [UIDVALIDITY 9] ok\r\n",
+                "OK [READ-WRITE] done",
+            )
+            .reply(
+                "EXAMINE",
+                "* 1 EXISTS\r\n* OK [UIDVALIDITY 12] ok\r\n",
+                "OK done",
+            )
+            .reply(
+                "UID SEARCH (UID 41:41 UNDELETED)",
+                "* SEARCH 41\r\n",
+                "OK done",
+            )
+            .reply("UID COPY", "", "OK [COPYUID 12 5 41] done")
+            .reply("UID STORE", "", "OK done")
+            .reply("UID EXPUNGE", "", "OK done")
+            .once("UID STORE", "", "");
+    for uid in [5, 41] {
+        script = script.reply(
+            &format!("UID FETCH {uid} {flags_and_size}"),
+            &format!("* 1 FETCH (UID {uid} FLAGS () RFC822.SIZE 60)\r\n"),
+            "OK done",
+        );
+    }
+    script.username = "ana@posta.example.test".to_owned();
+    script.password = APP_PASSWORD.to_owned();
+    let srv = imap_support::start(script, &cert).await;
+
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let stored = ManualSettings {
+        imap: Some(ImapServer {
+            host: host.to_owned(),
+            port: srv.port,
+            security: Security::ImplicitTls,
+        }),
+        smtp: Some(SmtpServer {
+            host: "smtp.posta.example.test".to_owned(),
+            port: 465,
+            security: Security::ImplicitTls,
+        }),
+        jmap: None,
+    }
+    .to_stored();
+    let field = FieldContext::new(SERVERS_FIELD, acct(OTHER_ACCT).uuid());
+    let keyring = roots().keyring(org()).unwrap();
+    sqlx::query("UPDATE mailbox_accounts SET servers_enc = $2 WHERE id = $1::uuid")
+        .bind(OTHER_ACCT)
+        .bind(keyring.encrypt(&field, stored.as_bytes()).unwrap())
+        .execute(&db)
+        .await
+        .expect("servers");
+    let (inbox, trash) = (
+        "01900000-0000-7000-8000-0000000000f1",
+        "01900000-0000-7000-8000-0000000000f2",
+    );
+    for (id, name) in [(inbox, "INBOX"), (trash, "Trash")] {
+        sqlx::query(
+            "INSERT INTO folders (id, organization_id, mailbox_account_id, provider_id, name)
+             VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $4)",
+        )
+        .bind(id)
+        .bind(ORG)
+        .bind(OTHER_ACCT)
+        .bind(name)
+        .execute(&db)
+        .await
+        .expect("folder");
+    }
+    let app = app_pool(&db).await;
+    let vault_login = harness::login_pool(&db, VAULT_ROLE).await.expect("vault");
+    VaultWriter::new(vault_login.clone(), kek())
+        .store(
+            org(),
+            acct(OTHER_ACCT),
+            AuthMethod::AppPassword,
+            &SecretBytes::copy_from_str(APP_PASSWORD),
+        )
+        .await
+        .expect("password");
+    let policy =
+        EgressPolicy::from_operator_config(egress::Deployment::SelfHosted, &["127.0.0.0/8"])
+            .expect("policy");
+    let connector = ProductionConnector::new(
+        app.clone(),
+        CredentialSource::new(vault_login, kek()),
+        NoOAuth,
+        PresetServers,
+        Arc::new(roots()),
+        EgressGuard::with_resolver(policy, Local),
+    )
+    .with_mail_roots(vec![cert.cert.clone()]);
+    let port = worker::routing::ConnectedAccounts::new(connector, app);
+
+    let key = ProviderKey::Imap(domain::provider::ImapKey {
+        account: acct(OTHER_ACCT),
+        folder: inbox.parse().unwrap(),
+        uidvalidity: 9.try_into().unwrap(),
+        uid: 5.try_into().unwrap(),
+        gm_msgid: None,
+    });
+    let delete = ProviderCommand::new(
+        "01900000-0000-7000-8000-0000000000c1".parse().unwrap(),
+        ProviderRef::new(account(OTHER_ACCT), key),
+        ProviderAction::Trash,
+    );
+    let lost = port.apply(&delete).await.expect_err("lost");
+    assert!(lost.connection_lost(), "{lost:?}");
+    let done = port.apply(&delete).await.expect("deleted");
+    let Some(ProviderKey::Imap(at)) = done.new_key else {
+        panic!("no new key")
+    };
+    assert_eq!((at.folder.to_string().as_str(), at.uid.get()), (trash, 41));
+    assert_eq!(srv.accepted(), 2);
+    let copies = srv.commands();
+    let copies = copies.iter().filter(|(_, l)| l.contains("UID COPY"));
+    assert_eq!(copies.count(), 1);
 }

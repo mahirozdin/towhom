@@ -71,7 +71,6 @@ const SAME_IN_TURKISH = new Set([
   // P12.12: protocol names.
   'onboarding.other.protocol.jmap', 'onboarding.other.security.implicit_tls', 'onboarding.other.security.starttls',
   // P12.19: a size with its unit symbol.
-  'mail.compose.attachments.size',
   // P22.07: a language by its own name; "Normal" is the Turkish word too.
   'settings.language.en', 'settings.language.tr', 'settings.textSize.normal',
 ]);
@@ -154,7 +153,7 @@ describe('axe on the component screens', { timeout: 30_000 }, () => {
     it(`onboarding provider step (${locale})`, async () => {
       const pending = () => new Promise<never>(() => {});
       const api = Object.fromEntries(
-        ['connectAccount', 'authorizeAccountOAuth', 'getAccountSnapshot', 'getBackfill', 'getAiConsent', 'setAiConsent', 'getEntitlements']
+        ['connectAccount', 'authorizeAccountOAuth', 'getAccountSnapshot', 'getBackfill', 'getAiConsent', 'setAiConsent', 'getEntitlements', 'listSenderAddresses', 'setSenderName']
           .map((k) => [k, vi.fn(pending)]),
       ) as unknown as OnboardingApi;
       const el = await mount(

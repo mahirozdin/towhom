@@ -20,7 +20,7 @@
 // P21.09: `arrivals`: a clicked new-mail notification opens its message; Settings gets this device's switch for them.
 // P22.02: `shell`: the screens; Settings has the device list and the approval queue.
 // P21.10: `commands`: the palette and the shortcuts, written and read for this surface's keyboard.
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { ApiClient } from '../generated/api';
 import { useT } from '../i18n/I18nProvider';
 import { mailCss } from '../design/css/mail';
@@ -113,6 +113,11 @@ export function MailArea({ shell, api, organizationId, store, features, refreshK
   const classification = offers({ features }, 'classification');
   const canPush = push ? pushAvailable(surface, push.server, push.publicComputer) : false;
   const identities = useMemo(() => createAccountIdentities(store, createSenderAliasSource(api, { organizationId })), [store, api, organizationId]);
+  // the member comes from onboarding, where a mailbox got its name (P22.36)
+  const { inbox } = shell;
+  useEffect(() => {
+    if (inbox) identities.forget();
+  }, [identities, inbox]);
   const sources = useMemo(() => {
     const o = { organizationId };
     return {

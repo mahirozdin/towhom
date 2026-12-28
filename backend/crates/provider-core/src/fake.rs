@@ -103,6 +103,16 @@ impl ScriptedFailure {
         }
     }
 
+    /// The mailbox connection was lost before the effect; `code` is the adapter's code (P20.31).
+    pub fn connection_lost(code: &'static str) -> Self {
+        Self {
+            error: ProviderError::new(ProviderErrorKind::Transient)
+                .with_code(code)
+                .as_connection_lost(),
+            effect: Effect::Before,
+        }
+    }
+
     /// The submission server reports it, not the mailbox server.
     pub fn from_submission(self) -> Self {
         Self {

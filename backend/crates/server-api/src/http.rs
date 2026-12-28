@@ -2429,6 +2429,11 @@ fn action_request(body: wire::MailActionRequest) -> Result<ActionRequest, Servic
             .map(|f| f.parse::<FolderId>())
             .collect::<Result<_, _>>()
             .map_err(|_| bad("also_folder_ids must be IDs"))?,
+        from_folder: body
+            .from_folder_id
+            .map(|f| f.parse::<FolderId>())
+            .transpose()
+            .map_err(|_| bad("from_folder_id must be an ID"))?,
     })
 }
 

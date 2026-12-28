@@ -6,6 +6,7 @@
 import { type KeyboardEvent, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { IconButton } from '../../design/controls/IconButton';
 import { useFocusReturn } from '../../design/controls/layer';
+import { useBack } from '../../design/back';
 import { trapTab } from '../../design/focusTrap';
 import { Icon } from '../../design/Icon';
 import { chevronRight, circleAlert, triangleAlert, x } from '../../design/icons/entry';
@@ -122,6 +123,7 @@ export function FilePreview({ files, start, onClose }: FilePreviewProps) {
     file.leave();
     onClose();
   };
+  useBack(true, close);
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     if (trapTab(e, e.currentTarget) || e.key !== 'Escape') return;
     e.preventDefault();

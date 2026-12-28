@@ -6,7 +6,8 @@
 //! * Flags are a desired state (`+FLAGS.SILENT` / `-FLAGS.SILENT`), never a toggle.
 //! * `UID MOVE` with the `COPYUID` mapping (untagged, RFC 6851); without MOVE, `UID COPY` + `\Deleted` +
 //!   `UID EXPUNGE` of exactly the copied UIDs (UIDPLUS); without UIDPLUS the copies are only flagged
-//!   `\Deleted`. A plain (global) `EXPUNGE` is never sent; a failed copy marks nothing.
+//!   `\Deleted`. A plain (global) `EXPUNGE` is never sent; a failed copy marks nothing. A move that was interrupted after
+//!   its copy is finished when it is asked for again (P20 root cause, `tests/user_work.rs`).
 //! * Archive map: chosen folder > Gmail's `\All` folder > `\Archive`; Gmail archive is `UID MOVE` from INBOX,
 //!   never a label store, `\Deleted` or `EXPUNGE`; without `MOVE` or a visible `\All` it is unavailable (ADR-0031).
 //! * Search: user values are IMAP strings (a quote or CRLF cannot change the command), `CHARSET UTF-8` for
@@ -206,6 +207,7 @@ async fn copy_and_safe_delete_with_uidplus() {
     assert_eq!(
         sent(&srv)[1..],
         [
+            "STATUS \"Archive\" (UIDNEXT UIDVALIDITY)",
             "UID COPY 3,9 \"Archive\"",
             "UID STORE 3,9 +FLAGS.SILENT (\\Deleted)",
             "UID EXPUNGE 3,9",
@@ -232,6 +234,7 @@ async fn copy_without_uidplus_only_marks_deleted() {
     assert_eq!(
         sent(&srv)[1..],
         [
+            "STATUS \"Archive\" (UIDNEXT UIDVALIDITY)",
             "UID COPY 3 \"Archive\"",
             "UID STORE 3 +FLAGS.SILENT (\\Deleted)",
             "UID STORE 5 +FLAGS.SILENT (\\Deleted)",
@@ -251,7 +254,98 @@ async fn failed_copy_marks_nothing() {
             .await,
         Err(ImapError::NoSuchMailbox)
     );
-    assert_eq!(sent(&srv)[1..], ["UID COPY 3 \"Gone\""]);
+    let tried = [
+        "STATUS \"Gone\" (UIDNEXT UIDVALIDITY)",
+        "UID COPY 3 \"Gone\"",
+    ];
+    assert_eq!(sent(&srv)[1..], tried);
+    // A refused copy left nothing to look for.
+    let gone = MailboxName::new("Gone");
+    let again = s.move_messages(uv(), &[nz(3)], &gone).await;
+    assert_eq!(again, Err(ImapError::NoSuchMailbox));
+    assert_eq!(sent(&srv)[3..], tried);
+}
+
+/// P20 root cause: the removal of two messages was refused after their copy. Asked for again, the copy that is still in
+/// the destination is not made again; the one that left it is.
+#[tokio::test]
+async fn a_move_asked_for_again_copies_only_what_the_destination_does_not_hold() {
+    let s = script("IMAP4rev1 UIDPLUS")
+        .once("UID STORE", "", "NO [LIMIT] later")
+        .reply(
+            "UID FETCH 3,9 (UID FLAGS RFC822.SIZE)",
+            "* 1 FETCH (UID 3 FLAGS (\\Flagged) RFC822.SIZE 300)\r\n\
+             * 2 FETCH (UID 9 FLAGS () RFC822.SIZE 900)\r\n",
+            "OK done",
+        )
+        .reply(
+            "UID FETCH 40 (UID FLAGS RFC822.SIZE)",
+            "* 7 FETCH (UID 40 FLAGS (\\Flagged) RFC822.SIZE 300)\r\n",
+            "OK done",
+        )
+        .reply("UID SEARCH (UID 40:40 ", "* SEARCH 40\r\n", "OK done")
+        .reply("UID SEARCH (UID 41:41 ", "* SEARCH\r\n", "OK done")
+        .reply("UID COPY 3,9", "", "OK [COPYUID 77 3,9 40,41] done")
+        .reply("UID COPY 9 ", "", "OK [COPYUID 77 9 42] done");
+    let (srv, mut s) = open(s).await;
+    s.select(&inbox()).await.expect("select");
+    let archive = MailboxName::new("Archive");
+    let uids = [nz(3), nz(9)];
+    assert_eq!(
+        s.move_messages(uv(), &uids, &archive).await,
+        Err(ImapError::Throttled)
+    );
+    let from = sent(&srv).len();
+    let out = s.move_messages(uv(), &uids, &archive).await.expect("move");
+    assert_eq!(out.dest_uidvalidity, Some(uv()));
+    assert_eq!(out.mapping, [(nz(3), nz(40)), (nz(9), nz(42))]);
+    assert_eq!(
+        sent(&srv)[from..],
+        [
+            "UID FETCH 3,9 (UID FLAGS RFC822.SIZE)",
+            "EXAMINE \"Archive\"",
+            "UID SEARCH (UID 40:40 UNDELETED)",
+            "UID FETCH 40 (UID FLAGS RFC822.SIZE)",
+            "EXAMINE \"Archive\"",
+            "UID SEARCH (UID 41:41 UNDELETED)",
+            "SELECT \"INBOX\"",
+            "STATUS \"Archive\" (UIDNEXT UIDVALIDITY)",
+            "UID COPY 9 \"Archive\"",
+            "UID STORE 3,9 +FLAGS.SILENT (\\Deleted)",
+            "UID EXPUNGE 3,9",
+        ]
+    );
+    assert_no_global_expunge(&srv);
+    // Finished: the same UIDs start over, without a look into the destination.
+    let from = sent(&srv).len();
+    s.move_messages(uv(), &uids, &archive).await.expect("move");
+    assert!(sent(&srv)[from].starts_with("STATUS"));
+}
+
+/// Another equal message may have been copied since: a copy that was never reported cannot be told from it.
+#[tokio::test]
+async fn a_later_copy_into_the_destination_makes_an_unreported_one_doubtful() {
+    let next = "* STATUS \"Archive\" (UIDNEXT 40 UIDVALIDITY 77)\r\n";
+    let s = script("IMAP4rev1")
+        .reply("STATUS", next, "OK done")
+        .once("UID STORE 3", "", "NO [LIMIT] later")
+        .reply("UID COPY", "", "OK COPY completed");
+    let (srv, mut s) = open(s).await;
+    s.select(&inbox()).await.expect("select");
+    let archive = MailboxName::new("Archive");
+    let refused = s.move_messages(uv(), &[nz(3)], &archive).await;
+    assert_eq!(refused, Err(ImapError::Throttled));
+    s.move_messages(uv(), &[nz(9)], &archive)
+        .await
+        .expect("move");
+    let from = sent(&srv).len();
+    s.move_messages(uv(), &[nz(3)], &archive)
+        .await
+        .expect("move");
+    assert!(sent(&srv)[from].starts_with("STATUS"));
+    let copies = sent(&srv);
+    let copies = copies.iter().filter(|c| c.starts_with("UID COPY 3 "));
+    assert_eq!(copies.count(), 2);
 }
 
 #[tokio::test]

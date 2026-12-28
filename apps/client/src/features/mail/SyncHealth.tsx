@@ -33,6 +33,8 @@ export interface HealthRuntime {
   readonly health: RuntimeHealth;
   subscribe(fn: () => void): () => void;
   kick(): Promise<unknown>;
+  /** The same, and what waits for a retry goes at once (P22.34). */
+  retryNow(): Promise<unknown>;
 }
 
 export interface SyncHealthProps {
@@ -90,17 +92,27 @@ const onConnection = (fn: () => void) => {
   };
 };
 
+/** The browser says that there is no connection. */
+const useCut = () => useSyncExternalStore(onConnection, () => globalThis.navigator?.onLine === false, () => false);
+
 /** No connection: the browser says so, or the last sync got no answer. */
 export function useOffline(): boolean {
   const health = useSyncHealth();
-  const cut = useSyncExternalStore(onConnection, () => globalThis.navigator?.onLine === false, () => false);
+  const cut = useCut();
   return cut || health?.level === 'offline';
+}
+
+/** Neither the connection nor the server is known to be away. */
+export function useReachable(): boolean {
+  const health = useSyncHealth();
+  return !useOffline() && health?.level !== 'server_unavailable';
 }
 
 export function SyncHealthProvider({ store, runtimes, labels, storage, refreshKey, now = () => new Date(), onChanged, children }: SyncHealthProps & { children: ReactNode }) {
   const t = useT();
   const locale = useLocale();
   const health = useRuntimeHealth(runtimes);
+  const cut = useCut();
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   const [failed, setFailed] = useState(false);
   const [reload, setReload] = useState(0);
@@ -144,7 +156,7 @@ export function SyncHealthProvider({ store, runtimes, labels, storage, refreshKe
     onChanged?.();
   };
   const retryAll = () => {
-    for (const r of runtimes) void r.kick().finally(() => setReload((n) => n + 1));
+    for (const r of runtimes) void r.retryNow().finally(() => setReload((n) => n + 1));
   };
   const runtimeOf = (accountId: string) => runtimes.find((r) => r.health.accountId === accountId);
   const retryAction = async (a: LocalAction) => {
@@ -165,7 +177,8 @@ export function SyncHealthProvider({ store, runtimes, labels, storage, refreshKe
   };
   const label = (id: string) => labels?.get(id) ?? loaded?.inputs.accounts.find((a) => a.accountId === id)?.providerPreset ?? id;
   const state: SyncHealthState = {
-    level: view?.level ?? (failed ? 'unknown' : 'loading'), view, when, retryAll, openDetails: () => setDetails(true),
+    // the runtimes notice it only with their next request
+    level: view ? (cut ? 'offline' : view.level) : (failed ? 'unknown' : 'loading'), view, when, retryAll, openDetails: () => setDetails(true),
   };
 
   return (
@@ -245,7 +258,8 @@ export function SyncFoot() {
   if (!health || health.level === 'loading') return <span data-sync-foot="" data-level="loading" aria-busy="true" />;
   const { level, view, when } = health;
   if (level === 'unknown' || !view) return <span className="sync-foot" data-sync-foot="" data-level="unknown"><span className="sync-dot" /><span>{short(t('mail.health.loadFailed'))}</span></span>;
-  const text = level === 'ok' ? `${short(t('mail.health.level.ok'))}, ${when(view.lastSyncAt)}`
+  const text = level === 'ok' && view.waiting > 0 ? short(t('mail.health.waitingShort', { count: view.waiting }))
+    : level === 'ok' ? `${short(t('mail.health.level.ok'))}, ${when(view.lastSyncAt)}`
     : level === 'attention' && view.mailboxes.some((m) => m.issue === 'sign_in') ? t('mail.health.issue.sign_in')
       : short(t(`mail.health.level.${level}`));
   return (

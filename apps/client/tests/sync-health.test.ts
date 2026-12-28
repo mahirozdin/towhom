@@ -221,8 +221,8 @@ describe('sync health view model (P11.09, UX-13)', () => {
     ({ accountId, lastSuccessAt, lastAttemptAt: NOW, problem });
   let n = 0;
   const action = (accountId: string, state: LocalActionState, errorCode: string | null = null): LocalAction => ({
-    actionId: `x${++n}`, accountId, seq: n, kind: 'archive', value: null, targetFolderId: null, alsoFolderIds: [], messageIds: ['m1', 'm2'],
-    baseRevisions: [1, 1], state, idempotencyKey: `x${n}`, attempts: 0, notBefore: null, operationId: null, errorCode, createdAt: NOW, updatedAt: NOW,
+    actionId: `x${++n}`, accountId, seq: n, kind: 'archive', value: null, targetFolderId: null, alsoFolderIds: [], fromFolderId: null, messageIds: ['m1', 'm2'],
+    baseRevisions: [1, 1], state, idempotencyKey: `x${n}`, attempts: 0, notBefore: null, operationId: null, confirmedAt: null, errorCode, createdAt: NOW, updatedAt: NOW,
   });
   const draft = (accountId: string, status: LocalDraft['status']) => ({ accountId, status }) as LocalDraft;
   const rt = (accountId: string, status: RuntimeHealth['status'], problem: RuntimeHealth['problem'] = null): RuntimeHealth =>
@@ -254,6 +254,9 @@ describe('sync health view model (P11.09, UX-13)', () => {
     });
     expect(health(draft('a', 'failed'), draft('a', 'unknown'))).toMatchObject({ level: 'attention', failedSends: 2, queuedSends: 0 });
     expect(health(draft('a', 'sending'))).toMatchObject({ level: 'ok', failedSends: 0, queuedSends: 1 });
+    const waits = (waitCode: string | null) => health({ ...draft('a', 'pending_send'), waiting: true, waitCode });
+    expect(waits('provider_unavailable')).toMatchObject({ level: 'provider_outage', mailboxes: [{ issue: 'provider_outage' }] }); // P23.06
+    expect(waits(null)).toMatchObject({ level: 'ok', mailboxes: [{ issue: null }] });
     expect(health({ ...draft('a', 'sending'), sendAt: '2999-01-01T00:00:00Z' })).toMatchObject({ level: 'ok', queuedSends: 0 });
   });
 

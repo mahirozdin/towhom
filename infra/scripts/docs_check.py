@@ -4,7 +4,7 @@
 
 Checks (stable codes, printed with every failure):
   D0  required input missing (a missing input is a failure, never a pass)
-  D1  broken relative Markdown links / images
+  D1  broken relative Markdown links / images, link targets with a space
   D2  blueprint traceability matrix (docs/reference/blueprint-map.md): one row per blueprint
       section, every row links to existing target files and is marked `yes` -> "loss = 0"
   D3  ADR consistency: docs/adr/NNNN-*.md == docs/adr/README.md links == ARCHITECTURE.md links;
@@ -56,6 +56,8 @@ ADR_HEADINGS = ['## Context', '## Decision', '## Alternatives', '## Consequences
 FENCE_RE = re.compile(r'^\s*(```|~~~)')
 INLINE_CODE_RE = re.compile(r'`+[^`]*`+')
 LINK_RE = re.compile(r'!?\[(?:[^\[\]]|\[[^\]]*\])*\]\(\s*<?([^)\s>]+)>?(?:\s+["\'(][^)]*)?\)')
+# `[text](a b)`: a space ends the target, so Markdown shows this as plain text and LINK_RE does not see it
+SPACED_LINK_RE = re.compile(r'\]\(\s*(?!<)([^)\s]+\s+[^)\s"\'(][^)]*)\)')
 REFDEF_RE = re.compile(r'^\s{0,3}\[[^\]]+\]:\s*<?(\S+?)>?(?:\s+.*)?$')
 SCHEME_RE = re.compile(r'^[a-zA-Z][a-zA-Z0-9+-]*:(?!\d)')  # http:, mailto:, … but not `file.md:12`
 LINE_SUFFIX_RE = re.compile(r':(?:L?\d+)(?:[-:]L?\d+)?$')
@@ -160,7 +162,11 @@ def check_links(root, files, rep):
           and not f.startswith(D1_SKIP_PREFIXES) and '/node_modules/' not in f]
     bad, count = [], 0
     for f in md:
-        for n, target in extract_links(read(os.path.join(root, f))):
+        text = read(os.path.join(root, f))
+        for n, line in iter_link_lines(text):
+            for m in SPACED_LINK_RE.finditer(line):
+                bad.append(f'{f}:{n}: link target with a space → {m.group(1)}')
+        for n, target in extract_links(text):
             path = resolve(root, f, target)
             if path is None:
                 continue

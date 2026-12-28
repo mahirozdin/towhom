@@ -3,6 +3,7 @@
 // active option and Enter takes it.
 import { type KeyboardEvent, type RefObject, useId, useLayoutEffect, useRef, useState } from 'react';
 import { filterByText } from '../../i18n/match';
+import { useBack } from '../back';
 import { Icon, type IconShape } from '../Icon';
 import { useFocusReturn, usePressOutside } from './layer';
 import { type MenuPlacement, placementClass } from './Menu';
@@ -47,6 +48,7 @@ function SearchPanel({ onClose, opener, label, placeholder, empty, options, onSe
   const optionId = (i: number) => `${id}-option-${i}`;
   useFocusReturn(panel, opener);
   usePressOutside(panel, opener, onClose);
+  useBack(true, onClose);
   useLayoutEffect(() => field.current?.focus(), []);
 
   const choose = (option: SearchOption | undefined) => {

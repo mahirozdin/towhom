@@ -29,7 +29,8 @@ export const workspaceCss = `
 .workspace-sidebar { overflow: visible; }
 .sidebar-head { display: flex; align-items: center; flex: none; min-block-size: 3.25rem; padding-inline: 1.5rem 0.75rem; }
 .sidebar-compose { flex: none; padding: 0.25rem 1rem 0.75rem; }
-.sidebar-scroll { flex: 1 1 auto; min-block-size: 0; overflow: auto; scrollbar-width: thin; scrollbar-color: var(--color-border-strong) transparent; }
+/* positioned: it also holds the texts that only a screen reader gets, which would else make the page itself scroll (P22.37) */
+.sidebar-scroll { position: relative; flex: 1 1 auto; min-block-size: 0; overflow: auto; scrollbar-width: thin; scrollbar-color: var(--color-border-strong) transparent; }
 .sidebar-foot { display: flex; align-items: center; flex: none; gap: 0.25rem; min-block-size: var(--density-control); padding: 0.25rem 0.75rem 0 1.5rem; font-size: var(--font-size-xs); color: var(--color-text-muted); }
 
 ${grid('[data-layout="three"]')} { grid-template-columns: 16.5rem 25.75rem minmax(0, 1fr); padding: var(--density-pane-gap) var(--density-pane-gap) var(--density-pane-gap) 0; }

@@ -545,15 +545,15 @@ impl Service {
                         Err(e) => {
                             complete = false;
                             if e.kind() != ProviderErrorKind::Unsupported {
-                                failed = Some(e.kind());
+                                failed = Some(e);
                             }
                         }
                     }
                 }
                 if searched.is_empty()
-                    && let Some(kind) = failed
+                    && let Some(e) = failed
                 {
-                    return Err(crate::streams::provider_failure(kind));
+                    return Err(crate::streams::provider_failure(&e));
                 }
             }
         }

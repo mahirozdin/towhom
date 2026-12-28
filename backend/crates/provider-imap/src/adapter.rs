@@ -80,6 +80,7 @@ use crate::smtp::{
 };
 use crate::tls::TlsTrust;
 use crate::uidset::UidSet;
+use crate::unfinished::UnfinishedMoves;
 use crate::wire::Limits;
 
 /// How the account signs in, asked for every new connection and dropped after the login.
@@ -113,12 +114,18 @@ pub struct AdapterConfig {
     pub sent_copy: SentCopy,
     /// The archive folder the preset or the user chose (see [`archive_target`]).
     pub archive: Option<MailboxName>,
+    /// The process's interrupted moves: the next adapter of the account finishes what this one could not.
+    pub unfinished: UnfinishedMoves,
     /// Messages per snapshot page.
     pub page_size: usize,
     /// Length of one round of [`ImapAdapter::wait_for_change`] while the account is watched closely.
     pub short_round: Duration,
     /// How long the account goes without short rounds after the server throttled it.
     pub calm: Duration,
+    /// How long the waiting connection may take to answer before it counts as lost.
+    pub answer_within: Duration,
+    /// How soon [`ImapAdapter::wait_for_change`] ends after it lost its connection.
+    pub after_loss: Duration,
 }
 
 /// One round of the wait for new mail while the app is open (P21.17): some servers push a new message late but tell it
@@ -126,6 +133,12 @@ pub struct AdapterConfig {
 pub const SHORT_ROUND: Duration = Duration::from_secs(5);
 /// No short rounds for this long after a throttling answer. [TARGET]
 pub const CALM_AFTER_THROTTLE: Duration = Duration::from_secs(300);
+/// A waiting connection that does not answer `DONE` or `NOOP` for this long is lost (P23.06). [TARGET]
+pub const ANSWER_WITHIN: Duration = Duration::from_secs(10);
+/// A wait that lost its connection ends after this long, so that the next sync says whether the server is away (P23.06). [TARGET]
+pub const AFTER_LOSS: Duration = Duration::from_secs(1);
+/// Only one loss in this time ends a wait early: a server that drops every IDLE is not asked more often than others. [TARGET]
+const LOSS_EVERY: Duration = Duration::from_secs(60);
 
 impl AdapterConfig {
     /// Settings for `imap` (and `smtp`) with the engineering defaults: 50 MiB responses, 500 messages per page.
@@ -141,9 +154,12 @@ impl AdapterConfig {
             smtp_config: SmtpConfig::default(),
             sent_copy: SentCopy::default(),
             archive: None,
+            unfinished: UnfinishedMoves::default(),
             page_size: 500,
             short_round: SHORT_ROUND,
             calm: CALM_AFTER_THROTTLE,
+            answer_within: ANSWER_WITHIN,
+            after_loss: AFTER_LOSS,
         }
     }
 }
@@ -318,6 +334,8 @@ pub struct ImapAdapter<R, L> {
     closely: tokio::sync::watch::Sender<bool>,
     /// The server throttled this account: no short rounds before this time.
     calm_until: StdMutex<Option<Instant>>,
+    /// When a lost connection last ended a wait early.
+    lost_at: StdMutex<Option<Instant>>,
     /// A short round found a change: the next delta serves INBOX on a page of its own first.
     inbox_first: AtomicBool,
 }
@@ -339,7 +357,7 @@ fn invalid() -> ProviderError {
 }
 
 /// Connection-level failures: the connection is dropped and opened again on the next call.
-fn broken(e: &ImapError) -> bool {
+pub(crate) fn broken(e: &ImapError) -> bool {
     matches!(
         e,
         ImapError::ConnectionClosed
@@ -349,6 +367,16 @@ fn broken(e: &ImapError) -> bool {
             | ImapError::ResponseTooLarge
             | ImapError::TlsHandshake
     )
+}
+
+/// `call`, or [`ImapError::Timeout`] after `limit`: the connection is then given up, so nothing of the cut call is read later.
+async fn answered<T>(
+    limit: Duration,
+    call: impl Future<Output = Result<T, ImapError>>,
+) -> Result<T, ImapError> {
+    tokio::time::timeout(limit, call)
+        .await
+        .unwrap_or(Err(ImapError::Timeout))
 }
 
 /// Tells a server that refuses to open one mailbox (the inner error) from a failure of the connection or the account.
@@ -599,6 +627,7 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
             refused: Mutex::new(false),
             closely: tokio::sync::watch::Sender::new(false),
             calm_until: StdMutex::new(None),
+            lost_at: StdMutex::new(None),
             inbox_first: AtomicBool::new(false),
         }
     }
@@ -654,6 +683,7 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
         .await?;
         s.progress = self.progress.clone();
         s.scans = self.scans.clone();
+        s.unfinished = self.config.unfinished.of(self.account.account());
         let mut refused = self.refused.lock().await;
         if *refused {
             return Err(err(ProviderErrorKind::Unauthorized));
@@ -695,6 +725,11 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
                 Err(e.into())
             }
         }
+    }
+
+    /// Whether the command connection still answers (P20.31), asked with a `NOOP`; opened when there is none.
+    pub async fn check_connection(&self) -> Result<(), ProviderError> {
+        self.with_session(async |s| s.ping().await).await
     }
 
     /// The account's selectable mailboxes as folders for the sync layer: `(provider id = mailbox name, display
@@ -870,7 +905,8 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
             let waited = if short {
                 self.short_round(s, left).await
             } else {
-                s.idle_until(left, self.short_rounds_begin()).await
+                let idle = Box::pin(s.idle_until(left, self.short_rounds_begin()));
+                answered(left + self.config.answer_within, idle).await
             };
             match waited {
                 Ok(IdleEvent::Changed) => {
@@ -894,11 +930,33 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
                         continue;
                     }
                     drop(guard);
-                    tokio::time::sleep_until(deadline).await;
+                    let until = if broken(&e) {
+                        self.after_loss(&e, deadline)
+                    } else {
+                        deadline
+                    };
+                    tokio::time::sleep_until(until).await;
                     return Ok(false);
                 }
             }
         }
+    }
+
+    /// When a wait ends whose connection was lost (`e`): soon, because the caller then syncs and learns whether the server
+    /// is away (P23.06), but at `deadline` when another loss ended a wait early in the last [`LOSS_EVERY`]. A silent
+    /// server left the command connection as dead: the next call opens a new one instead of waiting on the old one.
+    fn after_loss(&self, e: &ImapError, deadline: tokio::time::Instant) -> tokio::time::Instant {
+        if *e == ImapError::Timeout
+            && let Ok(mut session) = self.session.try_lock()
+        {
+            *session = None;
+        }
+        let mut lost_at = self.lost_at.lock().unwrap_or_else(|e| e.into_inner());
+        if lost_at.is_some_and(|t| t.elapsed() < LOSS_EVERY) {
+            return deadline;
+        }
+        *lost_at = Some(Instant::now());
+        deadline.min(tokio::time::Instant::now() + self.config.after_loss)
     }
 
     /// One round of a closely watched wait, at most `left` long. The last one needs no `NOOP`: the caller polls next.
@@ -909,7 +967,8 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
     ) -> Result<IdleEvent, ImapError> {
         let round = self.config.short_round.min(left);
         let end = tokio::time::Instant::now() + round;
-        if s.idle(round).await? == IdleEvent::Changed {
+        let within = self.config.answer_within;
+        if answered(round + within, Box::pin(s.idle(round))).await? == IdleEvent::Changed {
             return Ok(IdleEvent::Changed);
         }
         // Also when the server ended the IDLE early: never more than one question per round.
@@ -917,7 +976,7 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
         if round == left {
             return Ok(IdleEvent::Timeout);
         }
-        s.noop().await
+        answered(within, Box::pin(s.noop())).await
     }
 
     fn short_rounds(&self) -> bool {
@@ -1875,11 +1934,63 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
         }
         self.check(command.target.account())?;
         let named = *self.imap_key(command.target.key())?;
-        let outcome = self.apply_at(self.followed(named), command.action).await?;
+        let mut outcome = self.apply_at(self.followed(named), command.action).await?;
         if let Some(ProviderKey::Imap(to)) = outcome.new_key {
             self.remember_move(named, to);
         }
+        if let (ProviderAction::Move { to }, Some(label)) = (command.action, command.from)
+            && self.gmail().await?
+            && self.take_label(self.followed(named), label, to).await?
+        {
+            outcome.applied = true;
+        }
         Ok(outcome)
+    }
+
+    /// P22.33: after a move to `to`, takes the Gmail message that `key` names out of `label` with the command that archives:
+    /// `UID MOVE` from there to All Mail. The message reached `to` first, so a failure here leaves a label too many, never
+    /// too few. `false`: it did not have the label. INBOX, Trash and Spam are left with the move itself.
+    async fn take_label(
+        &self,
+        key: ImapKey,
+        label: FolderId,
+        to: FolderId,
+    ) -> Result<bool, ProviderError> {
+        let source = self.folder(label)?;
+        if holds_alone(self.folder(to)?.special)
+            || holds_alone(source.special)
+            || source.name.is_inbox()
+        {
+            return Ok(false);
+        }
+        let all = self.special(SpecialUse::All);
+        let (Some((_, all)), None | Some(SpecialUse::Important | SpecialUse::Archive)) =
+            (all, source.special)
+        else {
+            return Err(err(ProviderErrorKind::Unsupported));
+        };
+        let named = self.folder(key.folder)?;
+        let moved = self
+            .with_session(async |s| {
+                if !s.capabilities().has("MOVE") {
+                    return Err(ImapError::Unsupported);
+                }
+                let gm = gmail_id(s, &named.name, &key).await?;
+                let first = self.known_copy(label, gm);
+                let moved = transfer_gmail(s, &source.name, first, gm, &all, false).await?;
+                Ok(moved.map(|(uidvalidity, uid, _)| ImapKey {
+                    folder: label,
+                    uidvalidity,
+                    uid,
+                    gm_msgid: Some(gm),
+                    ..key
+                }))
+            })
+            .await?;
+        if let Some(copy) = moved {
+            self.note_write(copy, Write::Gone);
+        }
+        Ok(moved.is_some())
     }
 
     async fn apply_at(

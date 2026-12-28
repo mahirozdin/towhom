@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { type ReactNode, useId, useLayoutEffect, useRef } from 'react';
+import { useBack } from '../back';
 import { trapTab } from '../focusTrap';
 import { useFocusReturn } from './layer';
 
 export interface DialogProps {
   title: string;
-  /** Escape or a press beside the dialog; not while it is busy. */
+  /** Escape, Back or a press beside the dialog; not while it is busy. */
   onClose(): void;
   children?: ReactNode;
   /** The buttons. Mark the harmless one with `data-autofocus` when the dialog has no field. */
@@ -30,6 +31,9 @@ export function Dialog({ title, onClose, children, actions, busy = false, wide =
   const panel = useRef<HTMLDivElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   useFocusReturn(panel);
+  useBack(true, () => {
+    if (!busy) onClose();
+  });
   useLayoutEffect(() => {
     const find = (selector: string) => panel.current?.querySelector<HTMLElement>(selector);
     (find('[data-autofocus]') ?? find('input:not(:disabled), select:not(:disabled), textarea:not(:disabled)') ?? heading.current)?.focus();

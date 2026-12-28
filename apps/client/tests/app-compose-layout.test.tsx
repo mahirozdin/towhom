@@ -113,10 +113,39 @@ describe('the message stays beside its answer (P22.05a)', () => {
     expect(app.el.querySelector('.composer-min')?.textContent).toContain('Re: Konu a');
     expect(await app.drafts()).toMatchObject([{ body: expect.stringContaining('Yarım yanıt') as string }]);
     await app.tap('composer-open');
-    expect(app.has(composer('reply'))).toBe(true);
+    // it does not answer the message that is open now (P22.36)
+    expect(app.has(composer('window'))).toBe(true);
     expect(app.value('body')).toBe('Yarım yanıt');
     expect(document.activeElement?.id).toBe('composer-body');
     expect((document.activeElement as HTMLTextAreaElement).selectionStart).toBe(3);
+  }, TIMEOUT);
+
+  it('a reply stands only under the message it answers: beside another one it is a window, back at its own it is docked (P22.36)', async () => {
+    const app = await start();
+    await app.open(A);
+    await app.reply();
+    await app.type('#composer-body', 'Fine by me.');
+    await app.tap('composer-minimize');
+    await app.open(B);
+    await app.tap('composer-open');
+    expect(app.has(composer('window'))).toBe(true);
+    expect(app.has('.reply-actions')).toBe(true); // the open message can still be answered
+    await app.open(A);
+    await app.tap('composer-open');
+    expect(app.has(composer('reply'))).toBe(true);
+    expect(app.value('body')).toBe('Fine by me.');
+
+    // the same for the draft of a reply, opened again beside another message
+    await app.tap('composer-close');
+    await app.open(B);
+    await app.press('[data-library="drafts"]');
+    await app.shown('.draft-row');
+    await app.press('.draft-row');
+    await app.shown(composer('window'));
+    await app.press('.tree-item[data-view="all"]');
+    await app.open(A);
+    await app.tap('composer-open');
+    expect(app.has(composer('reply'))).toBe(true);
   }, TIMEOUT);
 
   it('minimized, then Settings and back: still there, and no false conflict', async () => {

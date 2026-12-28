@@ -12,12 +12,17 @@
 //   * the lists of the tree (P22.03) show snoozes with their subject and Unsnooze, follow-ups with replied / uncertain / waiting, scheduled
 //     sends with their state and reason, Cancel only where the caller may cancel, and says whether push is available;
 //   * working hours: an empty day set or an inverted window is refused; a valid form is saved as entered;
-//   * Turkish strings render (I-14).
+//   * Turkish strings render (I-14);
+//   * P22.37 (docs/development/live-mvp/p22-walk-2.md): a snooze that has ended is "back" by the clock and the server is asked
+//     again; the row leaves on the answer to the snooze, not on the next answer of the lists; no time is offered twice; the
+//     notice of a scheduled message goes when a send is cancelled; the button of a row stands under it.
 import { type ReactNode, act } from 'react';
 import { type Root, createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it } from 'vitest';
+import { OpenDrafts } from '../src/composer/openDrafts';
 import { MailWorkspace } from '../src/features/mail/MailWorkspace';
 import { WorkingHoursEditor } from '../src/features/settings/WorkingHours';
+import { useMailNotices } from '../src/features/shell/useMailNotices';
 import { I18nProvider } from '../src/i18n/I18nProvider';
 import type { Locale } from '../src/i18n';
 import { type MailboxAccount, pendingImportance } from '../src/store/importance';
@@ -415,5 +420,102 @@ describe('the lists of reminders (UX-09, P22.03)', () => {
     await r.click('[data-library="snoozed"]');
     expect(r.el.querySelector('#workspace-list-title')?.textContent).toBe('Ertelenenler');
     expect(r.el.querySelector('[data-reminder-id="s1"]')?.textContent).toContain('Ertelemeyi kaldır');
+  });
+});
+
+describe('snoozed, ended, cancelled (P22.37)', () => {
+  it('a snooze that has ended is back in the inbox also before the server says so, and the server is asked again (offline-10)', async () => {
+    const s = sourceFixture({ hours: ISTANBUL, reminders: [rem({ id: 's1', dueAt: '2026-12-10T10:00:00.300Z' })] });
+    let asked = 0;
+    const { list } = s.source;
+    s.source.list = () => {
+      asked++;
+      return list();
+    };
+    const clock = { t: Date.parse('2026-12-10T10:00:00Z') };
+    const r = await mount({ source: s, clock });
+    await r.click('[data-library="snoozed"]');
+    const item = () => r.el.querySelector<HTMLElement>('[data-reminder-id="s1"]');
+    expect(item()?.dataset['status']).toBe('until');
+    const before = asked;
+    clock.t += 301;
+    await act(async () => { await new Promise((done) => setTimeout(done, 500)); });
+    expect(item()?.dataset['status']).toBe('back');
+    expect(item()?.textContent).not.toContain('Snoozed until');
+    expect(asked).toBe(before + 1);
+  });
+
+  it('the row leaves with the answer to the snooze, however slow the lists are, and an older answer does not bring it back (offline-11)', async () => {
+    const r = await mount();
+    const { list } = r.s.source;
+    const waiting: (() => void)[] = [];
+    r.s.source.list = () => {
+      const now = list(); // what the server holds when it is asked
+      return new Promise((done) => { waiting.push(() => void now.then(done)); });
+    };
+    // a load that began before the snooze: its answer does not know it
+    r.clock.t += 6 * 60_000;
+    await r.rerender(1);
+    await settle();
+    expect(waiting).toHaveLength(1);
+    await r.click('.inbox-row[data-message-id="m2"]');
+    await r.click('[data-action="snooze"]');
+    await r.click('[data-preset="tomorrow"]');
+    expect(r.rows()).toEqual(['m3', 'm1']);
+    await act(async () => waiting.shift()?.());
+    await settle();
+    expect(r.rows()).toEqual(['m3', 'm1']);
+    await act(async () => waiting.shift()?.());
+    await settle();
+    expect(r.rows()).toEqual(['m3', 'm1']);
+    expect(waiting).toHaveLength(0);
+  });
+
+  it('a new time for the same message takes the place of the earlier one at once (offline-11)', async () => {
+    const s = sourceFixture({ hours: ISTANBUL, reminders: [rem({ id: 'f1', kind: 'followup', messageId: 'm2', reply: 'none' })] });
+    const r = await mount({ source: s });
+    r.s.source.list = () => new Promise(() => undefined);
+    await r.click('.inbox-row[data-message-id="m2"]');
+    await r.click('.reader-bar [data-action="more"]');
+    await r.click('[data-action="follow-up"]');
+    await r.click('[data-preset="tomorrow"]');
+    await r.click('[data-library="followups"]');
+    expect([...r.el.querySelectorAll<HTMLElement>('.reminder-item')].map((x) => x.dataset['reminderId'])).toEqual(['new1']);
+  });
+
+  it.each([['snooze', 'snooze'], ['follow-up', 'followup']])('on a Sunday tomorrow is next week: %s offers that time once (recheck-6)', async (action, kind) => {
+    const r = await mount({ clock: { t: Date.parse('2026-12-27T10:00:00Z') } });
+    await r.click('.inbox-row[data-message-id="m2"]');
+    if (action === 'follow-up') await r.click('.reader-bar [data-action="more"]');
+    await r.click(`[data-action="${action}"]`);
+    expect(r.picker()?.getAttribute('data-reminder-picker')).toBe(kind);
+    expect([...(r.picker()?.querySelectorAll<HTMLElement>('[data-preset]') ?? [])].map((x) => x.dataset['preset'])).toEqual(['laterToday', 'tomorrow']);
+    await r.click('[data-preset="tomorrow"]');
+    expect(r.s.created[0]?.at).toBe('2026-12-28T06:00:00.000Z');
+  });
+
+  it('the notice of a scheduled message goes when a send is cancelled (recheck-7)', async () => {
+    const f = storeFixture();
+    const s = sourceFixture({ sends: [{ operationId: 'o1', accountId: 'acc-a', draftId: 'd1', sendAt: '2030-01-07T09:00:00Z', state: 'scheduled', resultCode: null, canCancel: true }] });
+    const reminders = { source: s.source, pushAvailable: false };
+    const openDrafts = new OpenDrafts();
+    function Host() {
+      const notices = useMailNotices({ store: f.store, openDrafts });
+      return (
+        <>
+          <button type="button" id="told" data-at={notices.scheduled ?? ''} onClick={() => notices.sendScheduled(Date.parse('2030-01-07T09:00:00Z'))} />
+          <MailWorkspace classification store={f.store} bodySource={f.bodySource} width={1280} reminders={reminders} notices={notices} />
+        </>
+      );
+    }
+    const r = await mount({ node: <Host /> });
+    const at = () => r.el.querySelector<HTMLElement>('#told')?.dataset['at'];
+    await r.click('#told');
+    expect(at()).not.toBe('');
+    await r.click('[data-library="scheduled"]');
+    expect(at()).not.toBe('');
+    await r.click('[data-operation-id="o1"] [data-action="cancel-send"]');
+    expect(s.cancelledSends).toEqual(['o1']);
+    expect(at()).toBe('');
   });
 });

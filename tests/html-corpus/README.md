@@ -1,6 +1,6 @@
 # HTML reader corpus
 
-> Last updated: 2026-12-09 — P11.05
+> Last updated: 2026-12-27 — P22.31, P11.05
 > Source: [ADR-0003](../../docs/adr/0003-html-reader-sandbox.md), [HTML reader tests](../../docs/quality/testing.md#html-reader-tests), [mime-reader rule](../../.claude/rules/mime-reader.md) · Owner of: the golden corpus, the escape probes and the per-engine golden screenshots of the reader corpus gate
 
 Fixtures of the reader corpus gate (TODO P11.05), run in `verify:smoke` (K2) on Chromium, Firefox, WebKit and the
@@ -32,4 +32,5 @@ WebKit runs through `infra/scripts/webkit_host.sh`, which unpacks the host libra
 A screenshot changes only with a reviewed rendering change (sanitizer, frame document, design layout, engine or font
 update). Look at the diff in `test-results/`, then rewrite that surface's images with `--update-snapshots` and commit
 them with the change that caused them. Never update to make an unexplained diff pass. The images are host-specific
-(fonts); a new host or OS needs its own set.
+(fonts); a new host or OS needs its own set. The harness keeps every frame at least 150 px high, as a browser does by itself; the app
+gives a short message less (P22.31).

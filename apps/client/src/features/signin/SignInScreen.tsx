@@ -6,6 +6,8 @@
 // P12.07: before continuing the user can say this is a public or shared computer ("public computer" mode, ADR-0002).
 // P16.10: on a self-hosted server an optional setup code field takes the one-time admin bootstrap code of a fresh
 // instance (owner decision KR42); it is passed to the server's sign-in only and never stored.
+// P22.37: on the web the server the page comes from is asked for its name when the screen opens; until it answered it is
+// called by its host, never the official cloud. A server whose name stood here was shown first.
 // P20.02: the screen says why the last session ended, and offers to delete mail data a closed session left here.
 import { type FormEvent, useEffect, useRef, useState } from 'react';
 import { Icon } from '../../design/Icon';
@@ -37,6 +39,13 @@ export function errorMessage(e: unknown): MessageKey {
 /** The session ended by itself and its mail is still here, locked (P20.02). */
 const EXPIRED: MessageKey = 'signin.expired.body';
 
+/** What the screen knows of the server the page comes from. */
+export interface OwnServer {
+  readonly host: string;
+  readonly step: 'asking' | 'answered' | 'silent';
+  readonly server: ServerIdentity | null;
+}
+
 export interface SignInViewProps {
   state: SignInState;
   /** The address as typed; empty = the build's own server. */
@@ -49,6 +58,8 @@ export interface SignInViewProps {
   onContinue(): void;
   /** The name of the build's own server when this device knows it as self-hosted. */
   defaultServer?: string | null;
+  /** The build's own server where the page comes from it (P22.37); `server` as it answered. */
+  own?: OwnServer | undefined;
   /** "Public computer" choice (P12.07); omitted = the choice is not offered. */
   publicComputer?: boolean;
   onPublicComputerChange?(value: boolean): void;
@@ -62,17 +73,20 @@ export interface SignInViewProps {
   notice?: MessageKey | undefined;
 }
 
-function ServerSummary({ state, address, defaultServer, onEdit }: Pick<SignInViewProps, 'state' | 'address' | 'defaultServer' | 'onEdit'>) {
+function ServerSummary({ state, address, defaultServer, own, onEdit }: Pick<SignInViewProps, 'state' | 'address' | 'defaultServer' | 'own' | 'onEdit'>) {
   const t = useT();
   const verified = state.step === 'verified' ? state.server : null;
-  const official = verified ? verified.official : address === '' && !defaultServer;
-  const host = verified ? new URL(verified.endpoint.httpBase).host : address.replace(/^https?:\/\//i, '');
+  /** The page's own server, as long as nothing else is chosen or checked. */
+  const from = !verified && address === '' && !defaultServer ? own : undefined;
+  const known = verified ?? from?.server ?? null;
+  const official = known ? known.official : address === '' && !defaultServer && !from;
+  const host = known ? new URL(known.endpoint.httpBase).host : from ? from.host : address.replace(/^https?:\/\//i, '');
   const name = official ? t('signin.server.official')
-    : verified || defaultServer ? t('signin.server.custom', { name: verified?.name ?? defaultServer ?? '' }) : host;
-  const hint = official ? t('signin.server.own') : name === host ? '' : host;
+    : known || defaultServer ? t('signin.server.custom', { name: known?.name ?? defaultServer ?? '' }) : host;
+  const hint = official ? t('signin.server.own') : from?.step === 'asking' ? t('signin.server.checking') : name === host ? '' : host;
   return (
     <div className="signin-server">
-      <div className="signin-server-summary" {...(verified ? { 'data-state': 'verified', 'data-instance-official': verified.official } : {})}>
+      <div className="signin-server-summary" {...(verified ? { 'data-state': 'verified', 'data-instance-official': verified.official } : from ? { 'data-own-server': from.step } : {})}>
         <Icon of={verified ? circleCheck : serverIcon} />
         <div>
           <b id="signin-server-name" dir="auto">{name}</b>
@@ -88,13 +102,15 @@ function ServerSummary({ state, address, defaultServer, onEdit }: Pick<SignInVie
 
 /** Stateless view (rendered in tests for every state). */
 export function SignInView({
-  state, address, editing = false, onEdit, onAddressChange, onConnect, onContinue, defaultServer = null, publicComputer, onPublicComputerChange,
+  state, address, editing = false, onEdit, onAddressChange, onConnect, onContinue, defaultServer = null, own, publicComputer, onPublicComputerChange,
   setupCode, onSetupCodeChange, setupOpen = state.step === 'verified', onSetupOpen, notice,
 }: SignInViewProps) {
   const t = useT();
   const checking = state.step === 'checking';
   const expired = notice === EXPIRED;
-  const selfHosted = state.step === 'verified' ? !state.server.official : address !== '' || defaultServer !== null;
+  const selfHosted = state.step === 'verified' ? !state.server.official : address !== '' || defaultServer !== null || own?.server?.official === false;
+  /** What an empty address stands for here; null = the official cloud. */
+  const home = defaultServer ?? (own && !own.server?.official ? own.server?.name ?? own.host : null);
   const submit = (e: FormEvent) => {
     e.preventDefault();
     if (!checking) onConnect();
@@ -108,17 +124,17 @@ export function SignInView({
       {editing ? (
         <form className="signin-server" onSubmit={submit} noValidate>
           <Field id="signin-server-address" label={t('signin.server.label')}
-            hint={state.step === 'error' ? null : t('signin.server.hint')} error={state.step === 'error' ? t(state.message) : null}>
+            hint={state.step === 'error' ? null : home === null ? t('signin.server.hint') : t('signin.server.hintOwn', { name: home })} error={state.step === 'error' ? t(state.message) : null}>
             {(input) => (
               <input {...input} className="input" type="url" inputMode="url" autoComplete="url" autoCapitalize="off" spellCheck={false}
-                value={address} placeholder={t('signin.server.official')} onChange={(e) => onAddressChange(e.target.value)} />
+                value={address} placeholder={home === null ? t('signin.server.official') : defaultServer !== null || own?.server ? t('signin.server.custom', { name: home }) : home} onChange={(e) => onAddressChange(e.target.value)} />
             )}
           </Field>
           <button type="submit" className="btn btn-secondary" aria-disabled={checking}>
             {t(checking ? 'signin.server.checking' : 'signin.server.check')}
           </button>
         </form>
-      ) : <ServerSummary state={state} address={address} defaultServer={defaultServer} onEdit={onEdit} />}
+      ) : <ServerSummary state={state} address={address} defaultServer={defaultServer} own={own} onEdit={onEdit} />}
       <div role="status" className="visually-hidden">{checking ? t('signin.server.checking') : null}</div>
       {expired ? <Notice icon={lock} role="note">{t('signin.expired.note')}</Notice>
         : notice ? <div data-session-ended={notice}><Notice>{t(notice)}</Notice></div> : null}
@@ -205,6 +221,8 @@ export interface SignInScreenProps {
   initialAddress: string;
   /** The name of the build's own server when this device knows it as self-hosted (ServerAddressStore.defaultServer). */
   defaultServer?: string | null;
+  /** Where the page comes from its own server (web): its host, and who it is. The answer is only shown, never kept (P22.37). */
+  own?: { host: string; ask(signal: AbortSignal): Promise<ServerIdentity> } | undefined;
   /** Open the form with `initialAddress` and check it once on mount (the page reloaded for it, P16 review r1). */
   autoConnect?: boolean;
   connect(input: string): Promise<ServerIdentity>;
@@ -222,9 +240,23 @@ export interface SignInScreenProps {
   removeLocalData?: (() => Promise<boolean>) | undefined;
 }
 
-export function SignInScreen({ initialAddress, defaultServer = null, autoConnect = false, connect, signIn, initialError, notice, leftBehind = false, removeLocalData }: SignInScreenProps) {
+export function SignInScreen({ initialAddress, defaultServer = null, own, autoConnect = false, connect, signIn, initialError, notice, leftBehind = false, removeLocalData }: SignInScreenProps) {
   const [address, setAddress] = useState(initialAddress);
   const [known] = useState(defaultServer);
+  // Another server and one this device knows are named already, and with them this one is asked nothing (I-12).
+  const [home, setHome] = useState<OwnServer | undefined>(() => (
+    own && initialAddress === '' && defaultServer === null && !autoConnect ? { host: own.host, step: 'asking', server: null } : undefined));
+  const question = useRef(own);
+  const asks = home !== undefined;
+  useEffect(() => {
+    if (!asks || !question.current) return undefined;
+    const end = new AbortController();
+    const show = (step: 'answered' | 'silent', server: ServerIdentity | null) => {
+      if (!end.signal.aborted) setHome((h) => h && { ...h, step, server });
+    };
+    question.current.ask(end.signal).then((server) => show('answered', server), () => show('silent', null));
+    return () => end.abort();
+  }, [asks]);
   const [editing, setEditing] = useState(autoConnect);
   const [publicComputer, setPublicComputer] = useState(false);
   const [setupCode, setSetupCode] = useState('');
@@ -247,7 +279,7 @@ export function SignInScreen({ initialAddress, defaultServer = null, autoConnect
         setState({ step: 'verified', server });
         setEditing(false);
         // Until the form is used the address is the saved one; the build's own server may be new to this device.
-        const seen = server.official || address !== '' || known === server.name;
+        const seen = server.official || address !== '' || known === server.name || home?.server?.name === server.name;
         if (then === 'goOn' && seen) goOn(server);
         else setSetupOpen(true);
       },
@@ -290,11 +322,12 @@ export function SignInScreen({ initialAddress, defaultServer = null, autoConnect
         onConnect={() => run('show')}
         onContinue={() => (state.step === 'verified' ? goOn(state.server) : run('goOn'))}
         defaultServer={known}
+        own={home}
         publicComputer={publicComputer}
         onPublicComputerChange={setPublicComputer}
         setupCode={setupCode}
         onSetupCodeChange={setSetupCode}
-        setupOpen={setupOpen}
+        setupOpen={setupOpen || (address === '' && home?.server?.official === false)}
         onSetupOpen={() => setSetupOpen(true)}
         notice={notice}
       />

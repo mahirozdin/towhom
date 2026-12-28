@@ -4,28 +4,10 @@
 // IndexedDB, OPFS, Web Locks and BroadcastChannel. Expected (ADR-0029): after a reload the mail is there without a
 // sign-in, also with no connection; a second tab offers "Use here", and taking over moves the store and the text being
 // written to it, back and forth, without ending the session.
-// Playwright's WebKit has no OPFS in its default (private) contexts, so it runs on a profile directory.
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { expect, test as base } from '@playwright/test';
+import { expect } from '@playwright/test';
 import { ridesOutNetworkChange } from './network-change';
+import { test } from './own-profile';
 import { SessionBackend, asksAboutDraft, expectMail, signIn } from './session-support';
-
-const test = base.extend({
-  context: async ({ context, playwright, browserName, baseURL, launchOptions }, provide) => {
-    if (browserName !== 'webkit') return provide(context);
-    const profile = mkdtempSync(join(process.env['TMPDIR'] ?? tmpdir(), 'towhom-e2e-webkit-'));
-    const own = await playwright.webkit.launchPersistentContext(profile, { ...launchOptions, headless: true, ...(baseURL ? { baseURL } : {}) });
-    try {
-      await provide(own);
-    } finally {
-      await own.close();
-      rmSync(profile, { recursive: true, force: true });
-    }
-  },
-  page: async ({ context }, provide) => provide(ridesOutNetworkChange(await context.newPage())),
-});
 
 test('session: sign in, reload, reload offline: the mail is there', async ({ page }) => {
   test.setTimeout(90_000);

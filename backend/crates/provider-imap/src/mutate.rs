@@ -13,6 +13,8 @@
 //!   copied UIDs and `UID EXPUNGE` of exactly those UIDs when the server has `UIDPLUS` (RFC 4315). Without
 //!   `UIDPLUS` the source copies stay flagged `\Deleted` (another client's or the server's expunge removes
 //!   them): a plain `EXPUNGE` would also remove messages someone else marked, so it is never sent.
+//! * A move without `MOVE` that is asked for again after it was interrupted between the copy and the removal is finished,
+//!   not copied again ([`crate::unfinished`]). A first move never looks for an equal message in the destination.
 //! * The new UIDs come from `COPYUID` (both sets in server order); without it the caller re-identifies the
 //!   copies in the next delta (`mapping` is empty and [`MoveOutcome::dest_uidvalidity`] is `None`).
 //! * Archive ([`archive_target`]): a folder chosen by the preset or the user, else on Gmail the `\All` folder,
@@ -343,9 +345,29 @@ impl ImapSession {
             MoveMethod::CopyMarkDeleted
         };
         // The copy completed (tagged OK) before anything is marked: a failure up to here leaves the source
-        // untouched; a failure after it leaves both copies, never neither.
-        let outcome = self.transfer("UID COPY", &set, dest, method).await?;
+        // untouched; a failure after it leaves both copies, never neither. The next try finishes that copy.
+        let left = self.copies_left(&source, uidvalidity, uids, dest).await?;
+        let mut fresh = uids.to_vec();
+        fresh.retain(|u| left.copies.iter().all(|(from, _)| from != u));
+        let mut outcome = MoveOutcome {
+            method,
+            dest_uidvalidity: left.uidvalidity,
+            mapping: Vec::new(),
+        };
+        if !fresh.is_empty() {
+            let set = UidSet::from_uids(fresh.iter().copied());
+            let copy = async |s: &mut Self| s.transfer("UID COPY", &set, dest, method).await;
+            outcome = self
+                .remembered_copy(&source, uidvalidity, &fresh, dest, copy)
+                .await?;
+        }
+        // When the server did not say where the others went, the mapping stays empty: a partial one would look complete.
+        if outcome.dest_uidvalidity == left.uidvalidity {
+            outcome.mapping.extend(left.copies);
+            outcome.mapping.sort_by_key(|(s, _)| *s);
+        }
         self.remove(&set, uidplus).await?;
+        self.move_finished(&source, uidvalidity, uids, dest);
         Ok(outcome)
     }
 

@@ -26,7 +26,8 @@ import { folder } from './store-support';
 cleanUpApps();
 
 type Capability = Exclude<keyof MailWorkspaceProps, 'store' | 'refreshKey' | 'width' | 'inboxTurn'>; // the way back from onboarding: app-phone.test.tsx
-type ReaderCapability = Exclude<keyof MessageReaderProps, keyof MailWorkspaceProps | 'message' | 'junkFolders' | 'sanitizer'>;
+type ReaderCapability = Exclude<keyof MessageReaderProps, keyof MailWorkspaceProps | 'message' | 'junkFolders' | 'sanitizer'
+  | 'onAnswer' | 'onRead' | 'readAfterMs' | 'onMailto'>; // inside a conversation (P22.35): app-conversation.test.tsx, over the same app
 /** What the mail area shows beside the workspace; `settings` is SETTINGS below, `shell` is in app-shell-screens.test.tsx. */
 type AreaCapability = Exclude<keyof SignedInMailProps, keyof MailWorkspaceProps | 'settings' | 'shell'>;
 /** Settings without its data and the session's own callbacks (src/app/App.tsx; app-settings.test.tsx covers those). */
@@ -125,6 +126,11 @@ const REGISTRY: Record<Capability | ReaderCapability | AreaCapability, Entry> = 
     await sent(app, 'GET', new RegExp(`/messages/${TASK}/stream-grant\\?target=body$`));
     await sent(app, 'GET', new RegExp(`/messages/${TASK}/body\\?grant=grant-body$`));
     await need(app, 'article.reader[data-reader="ready"]');
+  } },
+  // only a message whose text is on the screen is marked as read (P22.34)
+  onShown: { async probe(app) {
+    await tap(app, row(TASK));
+    expect((await sent(app, 'POST', /^\/v1\/actions$/)).body).toMatchObject({ action: 'set_read', message_ids: [TASK], value: true });
   } },
   listAttachments: { async probe(app) {
     // a message whose preview the backend cannot give: only the list says what a forward carries

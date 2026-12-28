@@ -1,6 +1,6 @@
 # Verification
 
-> Last updated: 2026-12-27 — P23.05, P23.01, P22.26, P22.24, P20, P22.11, P22.09, P22.08, P17.37, P21.01, P20.13, P20.03, P17.26, P17.36, P17.35, P17.34, P17.31, P17.30, P16.29, P17.12, P16.23, P14.25, P17.03, P17.06, P17.05, P17.02, P17.01, P16.10, P14.12, P12.09, P16.01
+> Last updated: 2026-12-27 — P22.33, P23.05, P23.01, P22.26, P22.24, P20, P22.11, P22.09, P22.08, P17.37, P21.01, P20.13, P20.03, P17.26, P17.36, P17.35, P17.34, P17.31, P17.30, P16.29, P17.12, P16.23, P14.25, P17.03, P17.06, P17.05, P17.02, P17.01, P16.10, P14.12, P12.09, P16.01
 > Source: project system ([ADR-0016](../adr/0016-project-system.md), [ADR-0018](../adr/0018-ci-self-hosted-manual-local-merge-gate.md)) · Owner of: verification layers K1–K4, the merge gate, the run test and the status of every machine-enforced gate
 
 A rule that only a document states is a wish; a gate enforces it. Every invariant in [AGENTS.md](../../AGENTS.md)
@@ -212,7 +212,7 @@ fail is not a check until you have seen it fail (a test runner that finds no con
 | Gate / check | Enforces | Command | Proof | Status |
 |---|---|---|---|---|
 | D0 required inputs | root contract files exist | `docs:check` | `test_docs_check.py` | wired |
-| D1 relative links | no broken Markdown links/images | `docs:check` | `test_docs_check.py` | wired |
+| D1 relative links | no broken Markdown links/images, no link target with a space | `docs:check` | `test_docs_check.py` | wired |
 | D2 traceability matrix | blueprint → living docs, loss = 0 ([blueprint-map.md](../reference/blueprint-map.md)) | `docs:check` | `test_docs_check.py` | wired |
 | D3 ADR consistency | ADR files == ADR index == `ARCHITECTURE.md`; template headings | `docs:check` | `test_docs_check.py` | wired |
 | D4 commands ↔ manifest | [commands.md](commands.md) == `package.json` scripts | `docs:check` | `test_docs_check.py` | wired |

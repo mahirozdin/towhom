@@ -11,6 +11,8 @@
 //   * with a large file Send says that it works, and the whole time to undo is left once the message is stored (P22.16);
 //   * daily use (P22.18): on a phone Send stays in the first row of the head once the draft is saved, as far from the edge as Close;
 //     a refused Send keeps the focus; a file added under a long text is seen; the format buttons say what is on;
+//   * the composer says the right thing (P22.36): an address in the review moves whole to the next line; on a phone the button of a
+//     notice stands under its text; the name for recipients is asked for in one quiet row, which leaves a reply its place;
 //   * every state has no serious axe finding, in EN and TR, light and dark.
 import AxeBuilder from '@axe-core/playwright';
 import { expect, type Page } from '@playwright/test';
@@ -295,6 +297,76 @@ for (const query of ['?', '?theme=dark']) {
 /** Serious and critical findings of WCAG 2.0 to 2.2 A and AA. */
 const serious = async (page: Page) => (await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa']).analyze()).violations
   .filter((v) => v.impact === 'serious' || v.impact === 'critical').map((v) => [v.id, v.nodes.map((n) => n.target.join(' ')).slice(0, 4)]);
+
+for (const [width, height] of [[390, 844], [640, 900]] as const) {
+  test(`the review of a scheduled message names its time, and no address is broken at ${width} px (P22.36)`, async ({ page }, info) => {
+    await start(page, '', width, height, false);
+    await page.locator('[data-action="compose"]').first().click();
+    const out = ['marcus.hale@halelegal.example', 'selin@arikanmimarlik.example', 'isil.sahin@sahinklinik.example'];
+    await page.locator('#composer-to').fill(`${out.join(', ')},`);
+    await page.locator('[data-action="schedule-open"]').click();
+    await page.locator('.menu [data-send-time]').last().click();
+    await page.locator('[data-action="schedule-send"]').click();
+    await expect(page.locator('#composer-review-title')).toBeFocused();
+    const items = page.locator('[data-review="external"] li');
+    await expect(items).toHaveCount(3);
+    // each address is on one line, and the list is inside its notice
+    expect(await items.evaluateAll((all) => all.map((li) => {
+      const text = document.createRange();
+      text.selectNodeContents(li);
+      return new Set([...text.getClientRects()].map((r) => Math.round(r.top))).size;
+    }))).toEqual([1, 1, 1]);
+    await expect(page.locator('[data-action="confirm-send"]')).toHaveText('Schedule');
+    await expect(page.locator('[data-review="send-time"]')).toContainText('Press Schedule to send it on');
+    await expect(page.locator('[data-action="confirm-send"]')).toBeInViewport({ ratio: 1 });
+    await page.screenshot({ path: info.outputPath('review.png') });
+    expect(await serious(page)).toEqual([]);
+  });
+}
+
+for (const query of ['?locale=tr', '?theme=dark&textScale=2']) {
+  test(`phone, offline with a chosen time: the button stands under the text of its notice${query} (P22.36)`, async ({ page, context }, info) => {
+    await start(page, query, 390, 844, false);
+    await page.locator('[data-action="compose"]').first().click();
+    await page.locator('[data-action="schedule-open"]').click();
+    await page.locator('.menu [data-send-time]').last().click();
+    await context.setOffline(true);
+    await expect(page.locator('.composer [data-part="offline"]')).toContainText(query.includes('tr') ? 'Zamanladığınız ileti' : 'The scheduled message goes to the server');
+    const [text, button, notice] = await Promise.all(['.notice > div', '.notice > .btn-link', '.notice'].map((x) => page.locator(`[data-part="schedule"] ${x}`).evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      return { left: Math.round(r.left), top: r.top, bottom: r.bottom, width: r.width };
+    })));
+    expect(button?.top).toBeGreaterThanOrEqual((text?.bottom ?? 0) - 1);
+    expect(button?.left).toBe(text?.left);
+    expect(text?.width).toBeGreaterThan((notice?.width ?? 0) * 0.75);
+    await page.screenshot({ path: info.outputPath('offline.png') });
+    expect(await serious(page)).toEqual([]);
+    await context.setOffline(false);
+  });
+}
+
+for (const [width, height, query] of [[1440, 900, ''], [360, 740, '&locale=tr'], [360, 740, '&theme=dark&textScale=2']] as const) {
+  test(`the name for recipients is one quiet row under From at ${width} px${query} (P22.36)`, async ({ page }, info) => {
+    await start(page, `?nameless=1${query}`, width, height, width > 1000);
+    if (width > 1000) {
+      await page.locator('.reply-actions [data-action="reply"]').click();
+      await expect(page.locator('#composer-body')).toBeFocused();
+      await expect(page.locator('form.composer')).toHaveAttribute('data-frame', 'reply');
+    } else await page.locator('[data-action="compose"]').first().click();
+    const field = page.locator('#composer-sender-name');
+    await expect(field).toBeVisible();
+    await page.screenshot({ path: info.outputPath('name.png') });
+    if (width > 1000) expect((await page.locator('[data-field="sender-name"]').boundingBox())?.height).toBeLessThan(50);
+    const { sideways, out } = await layout(page);
+    expect([sideways, out]).toEqual([[0, 0, 0], []]);
+    expect(await serious(page)).toEqual([]);
+    await field.fill('Deniz Aksoy');
+    await page.keyboard.press('Enter');
+    await expect(field).toHaveCount(0);
+    await expect(page.locator('#composer-from')).toBeFocused();
+    await expect(page.locator('#composer-from option:checked')).toHaveText(/^Deniz Aksoy </);
+  });
+}
 
 for (const query of ['?', '?locale=tr', '?theme=dark', '?locale=tr&theme=dark']) {
   test(`axe: new, chips, suggestions, a wrong address, minimized, send times${query}`, async ({ page }) => {

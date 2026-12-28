@@ -29,6 +29,8 @@ interface Mail {
   text?: string;
   html?: string;
   headers?: { name: string; value: string }[];
+  /** The conversation it is in (default: one of its own). */
+  thread?: string;
 }
 export interface Mailbox { address: string; preset: string; state: ConnectionState; mails: Mail[] }
 
@@ -70,13 +72,14 @@ const CLUB: Mail[] = [
   { from: ['Kıyı Derneği', 'yonetim@kiyidernegi.example'], subject: 'Yönetim kurulu gündemi, 29 Aralık', snippet: 'Bütçe, gönüllü takvimi ve depo taşınması.', ago: 1100, unread: true },
   { from: ['Zeynep Ulusoy', 'zeynep@kiyidernegi.example'], subject: 'Gönüllü listesi güncellendi', snippet: 'On dört kişi kesinleşti.', ago: 7000 },
 ];
-export const BOXES = (): Mailbox[] => [
+/** The mailboxes, each call with mail of its own: a test may change it, and the next test of the worker sees nothing of that. */
+export const BOXES = (): Mailbox[] => structuredClone<Mailbox[]>([
   { address: 'deniz@kuzeyatolye.example', preset: 'google_workspace', state: 'connected', mails: WORK },
   { address: 'deniz.aksoy@posta.example', preset: 'gmail', state: 'connected', mails: HOME },
   { address: 'iletisim@kiyidernegi.example', preset: 'fastmail', state: 'connected', mails: CLUB },
-];
-/** What breaks a layout. */
-export const LONG_BOXES = (): Mailbox[] => [
+]);
+/** What breaks a layout; also a copy for each call. */
+export const LONG_BOXES = (): Mailbox[] => structuredClone<Mailbox[]>([
   { address: LONG_ADDRESS, preset: 'google_workspace', state: 'connected', mails: [
     { from: [LONG_WORD, LONG_ADDRESS], subject: `${LONG_WORD} ${LONG_WORD}`, snippet: LONG_WORD.repeat(3), ago: 30, unread: true, star: true, text: `${LONG_WORD.repeat(4)}\n${PLAIN}`,
       files: [[`${LONG_WORD}.pdf`, 'application/pdf', 2_400_000], ['kuzey-duvari.png', 'image/png', 860_000]],
@@ -84,7 +87,7 @@ export const LONG_BOXES = (): Mailbox[] => [
     ...Array.from({ length: 110 }, (_, i): Mail => ({ from: [`Gönderen ${i} ${LONG_WORD}`, `g${i}@kiyidernegi.example`], subject: `Konu ${i} ${LONG_WORD}`, snippet: LONG_WORD, ago: 60 + i })),
   ] },
   { address: `x${LONG_ADDRESS}`.slice(2), preset: 'gmail', state: 'auth_required', mails: HOME },
-];
+]);
 
 export class DesignBackend {
   readonly session = new SessionBackend();
@@ -106,7 +109,7 @@ export class DesignBackend {
         // a draft names what it answers by a UUID, as the backend's IDs are
         const id = `01900000-0000-7000-8000-${String((i + 1) * 100_000 + n).padStart(12, '0')}`;
         const meta: MessageMeta = {
-          message_id: id, thread_id: `t-${id}`, received_at: new Date(NOW.getTime() - m.ago * 60_000).toISOString().replace('.000Z', 'Z'), size: 2048, revision: 1, folder_ids: [inbox],
+          message_id: id, thread_id: m.thread ?? `t-${id}`, received_at: new Date(NOW.getTime() - m.ago * 60_000).toISOString().replace('.000Z', 'Z'), size: 2048, revision: 1, folder_ids: [inbox],
           flags: { seen: m.unread !== true, flagged: m.star === true, answered: false, draft: false },
         };
         b.messages.set(id, meta);
@@ -208,7 +211,7 @@ export async function openDesign(page: Page, fake: DesignBackend, look: Record<s
   await expect(page.locator('.inbox-row').first()).toBeVisible({ timeout: 45_000 });
   // the headers come after the list, and the files of the newest message after those
   await expect.poll(async () => {
-    const waits = await page.locator('.inbox-subject', { hasText: /^\((no subject|konu yok)\)$/ }).count() + (await page.locator('.inbox-attachment').count() > 0 ? 0 : 1);
+    const waits = await page.locator('.inbox-row[data-loading]').count() + (await page.locator('.inbox-attachment').count() > 0 ? 0 : 1);
     if (waits > 0) await page.evaluate(() => void globalThis.dispatchEvent(new Event('online')));
     return waits;
   }, { timeout: 30_000, intervals: [100, 500] }).toBe(0);

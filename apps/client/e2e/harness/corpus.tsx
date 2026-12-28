@@ -103,7 +103,8 @@ function Probes() {
 
 // the app's stylesheet (design tokens + layout: the reader frame spans its column), as the app mounts it
 const tokenStyle = document.createElement('style');
-tokenStyle.textContent = buildStylesheet() + buildLayoutStylesheet();
+// The images were taken when a frame was never lower than a browser's own 150 px; the app gives a short mail less (P22.31).
+tokenStyle.textContent = `${buildStylesheet()}${buildLayoutStylesheet()}#corpus-case > iframe { min-block-size: 150px; }`;
 document.head.append(tokenStyle);
 const container = document.getElementById('root');
 if (!container) throw new Error('#root element missing');

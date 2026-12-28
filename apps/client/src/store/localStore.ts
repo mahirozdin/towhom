@@ -29,7 +29,7 @@ import {
 } from './syncApply';
 import {
   CANCELLABLE_STATES, ROLLED_BACK_STATES, cancelActionTx, claimNextTx, compensationFor, dismissActionTx, enqueueActionTx, foldersAreLabels, maybeApplied,
-  listActionsTx, readAction, reconcileTx, recoverInFlightTx, retryActionTx, settleActionTx, requestOf, validateNewAction,
+  listActionsTx, readAction, reconcileTx, recoverInFlightTx, retryActionTx, settleActionTx, requestOf, validateNewAction, wakeActionsTx, dropConfirmedTx,
   type ActionOutcome, type LocalAction, type NewAction, type UndoOutcome, type UndoRequest,
 } from './outboxApply';
 import type { MailActionRequest } from '../generated/api';
@@ -43,7 +43,7 @@ import {
   type MailboxAccount, type BoxCounts, type SmartCategory, HAS_REASON, IN_CATEGORY, IS_POSSIBLY_MISSED, IS_REVIEW, POSSIBLY_MISSED_DAYS,
   SMART_CATEGORIES, daysAgo,
 } from './importance';
-import { IN_FOLDER, type MailboxFolder, identitySetting, sortFolders } from './mailboxes';
+import { IN_FOLDER, type MailboxFolder, identitySetting, nameAskedSetting, sortFolders } from './mailboxes';
 import {
   SCREENER_DENIED, SCREENER_OFF, SCREENER_SETTING, SCREENER_WAITING, ScreenerError, isScreenerChoice, screenerSetting,
   screenerWaitingBind,
@@ -80,8 +80,10 @@ export interface MessageEnvelope {
 export type EnvelopeState = 'headers' | 'complete' | 'preview_unavailable';
 /** The step a message waits for: any envelope at all, or the preview of one that has its headers. */
 export type EnvelopeStep = 'headers' | 'preview';
-/** `messages.envelope_state` (0 = no envelope). */
+/** `messages.envelope_state` (0 = no envelope yet). */
 const ENVELOPE_STATES: Readonly<Record<EnvelopeState, number>> = { headers: 1, complete: 2, preview_unavailable: 3 };
+/** No envelope, and the backend has none (P22.32): the next runtime asks once more, but nobody waits for it. */
+const ENVELOPE_MISSING = -1;
 
 /** One message a correspondent appears in (P11.08 history), with the roles they had in it. */
 export interface ContactHistoryItem {
@@ -104,6 +106,13 @@ export interface StoredMessage {
   revision: number;
   folderIds: string[];
   envelope: MessageEnvelope | null;
+  /** P22.32: there is no envelope because the backend has none; without this a null `envelope` is still on its way. */
+  envelopeMissing?: true;
+  /**
+   * P22.32: whom a message in a Sent or Drafts folder goes to, as header values: To, else Cc and Bcc; empty = nobody. Absent
+   * for any other message, and while the envelope is not known.
+   */
+  recipients?: string[];
   /** Flags and folders include an optimistic overlay of pending outbox actions (P6.05). */
   pending: boolean;
   /** The backend decision model's result for this message (P11.01); `pending` until one arrived. */
@@ -444,8 +453,8 @@ export class LocalStore {
   /**
    * Messages of `accountId` that have no envelope yet, newest first (P16.22: the envelope filler asks the backend for
    * them after each sync), skipping `exclude` (IDs the backend already said it has no envelope for). Step `preview`
-   * (P20.08): the messages that have only their headers; those of `first` (the rows on screen, in that order) come
-   * alone while any of them waits.
+   * (P20.08): the messages that have only their headers. Those of `first` (the rows on screen, in that order) come first:
+   * previews alone while any of them waits, headers with the newest others after them (P22.32).
    */
   listMissingEnvelopes(
     accountId: string, limit = 50, exclude: readonly string[] = [], step: EnvelopeStep = 'headers', first: readonly string[] = [],
@@ -453,16 +462,16 @@ export class LocalStore {
     return this.serial(() => {
       const skip = new Set(exclude);
       const out: string[] = [];
-      if (step === 'preview') {
-        for (const id of first) {
-          if (out.length >= limit) break;
-          if (!skip.has(id) && this.db.selectValue(
-            'SELECT 1 FROM messages WHERE message_id = ? AND account_id = ? AND envelope_state = 1', [id, accountId])) out.push(id);
-        }
-        if (out.length > 0) return out;
+      const waits = step === 'preview' ? 'envelope_state = 1' : 'envelope IS NULL';
+      for (const id of first) {
+        if (out.length >= limit) break;
+        if (skip.has(id)) continue;
+        skip.add(id);
+        if (this.db.selectValue(`SELECT 1 FROM messages WHERE message_id = ? AND account_id = ? AND ${waits}`, [id, accountId])) out.push(id);
       }
+      if (out.length >= limit || (step === 'preview' && out.length > 0)) return out;
       const rows = this.db.selectArrays(
-        `SELECT message_id FROM messages WHERE account_id = ? AND ${step === 'preview' ? 'envelope_state = 1' : 'envelope IS NULL'}
+        `SELECT message_id FROM messages WHERE account_id = ? AND ${waits}
          ORDER BY received_at DESC, id DESC LIMIT ?`,
         [accountId, Math.max(0, limit) + skip.size]);
       for (const [mid] of rows) {
@@ -471,6 +480,19 @@ export class LocalStore {
       }
       return out;
     });
+  }
+
+  /** P22.32: the backend has no envelope for these messages. Resolves to how many of them were still waited for. */
+  markEnvelopesMissing(accountId: string, messageIds: readonly string[]): Promise<number> {
+    return this.serial(() => transaction(this.db, () => {
+      let changed = 0;
+      for (const id of messageIds) {
+        run(this.db, 'UPDATE messages SET envelope_state = ? WHERE message_id = ? AND account_id = ? AND envelope IS NULL AND envelope_state <> ?',
+          [ENVELOPE_MISSING, id, accountId, ENVELOPE_MISSING]);
+        changed += Number(this.db.selectValue('SELECT changes()'));
+      }
+      return changed;
+    }));
   }
 
   /**
@@ -1112,6 +1134,16 @@ export class LocalStore {
     return this.serial(() => transaction(this.db, () => settleActionTx(this.db, actionId, outcome, now)));
   }
 
+  /** The waiting actions of an account are due at once, except those the server told to wait (P22.34); how many. */
+  wakeActions(accountId: string, now: string = new Date().toISOString()): Promise<number> {
+    return this.serial(() => transaction(this.db, () => wakeActionsTx(this.db, accountId, now)));
+  }
+
+  /** After a complete read of the feed begun at `readFrom`: confirmed actions it should have shown long ago go (P22.34); how many. */
+  dropConfirmed(accountId: string, readFrom: string, now: string = new Date().toISOString()): Promise<number> {
+    return this.serial(() => transaction(this.db, () => dropConfirmedTx(this.db, accountId, readFrom, now)));
+  }
+
   /** The user's retry of a rolled-back action (FAILED / CONFLICT / UNKNOWN_OUTCOME). */
   retryAction(actionId: string, now: string = new Date().toISOString()): Promise<LocalAction> {
     return this.serial(() => transaction(this.db, () => retryActionTx(this.db, actionId, now)));
@@ -1129,9 +1161,9 @@ export class LocalStore {
    * state the user saw before it (`compensationFor`), queued behind it in per-account order. One that waits or failed
    * but may be done, or done for some of its messages (`maybeApplied`; P20.21, P20.24), is removed and restored the
    * same way, with one action per message: the backend refuses a whole action that names a message it no longer has, and
-   * that must not keep the others where they are.
+   * that must not keep the others where they are. `labelStays`: the messages that keep the label a move gave them (P22.33).
    */
-  undoAction(u: UndoRequest, now: string = new Date().toISOString()): Promise<{ outcome: UndoOutcome; actions: LocalAction[] }> {
+  undoAction(u: UndoRequest, now: string = new Date().toISOString()): Promise<{ outcome: UndoOutcome; actions: LocalAction[]; labelStays?: string[] }> {
     return this.serial(async () => {
       const a = readAction(this.db, u.actionId);
       if (a && a.accountId !== u.accountId) throw new Error('local store: undo names another mailbox');
@@ -1144,7 +1176,7 @@ export class LocalStore {
         transaction(this.db, () => dismissActionTx(this.db, u.actionId));
         return { outcome: 'dismissed' as const, actions: [] };
       }
-      const back = compensationFor(this.db, u);
+      const { actions: back, labelStays } = compensationFor(this.db, u);
       const plans = (maybeDone ? back.flatMap((n) => n.messageIds.map((id) => ({ ...n, messageIds: [id] }))) : back).map((n) => {
         const actionId = crypto.randomUUID();
         return { actionId, valid: validateNewAction(this.db, n, actionId) };
@@ -1155,7 +1187,7 @@ export class LocalStore {
         if (a && maybeDone && ROLLED_BACK_STATES.includes(a.state)) dismissActionTx(this.db, u.actionId);
         return plans.map((p, i) => enqueueActionTx(this.db, p.actionId, p.valid, sealed[i] as Uint8Array, now));
       });
-      return { outcome: 'compensated' as const, actions };
+      return { outcome: 'compensated' as const, actions, ...(labelStays.length === 0 ? {} : { labelStays }) };
     });
   }
 
@@ -1330,12 +1362,12 @@ export class LocalStore {
     });
   }
 
-  /** Ends a claim without a send (the draft stays queued, `waiting`); `unpin` also forgets the recorded revision. */
-  releaseSend(draftId: string, sendKey: string, unpin = false): Promise<void> {
+  /** Ends a claim without a send (the draft stays queued, `waiting`); `unpin` also forgets the recorded revision, `code`: the refusal. */
+  releaseSend(draftId: string, sendKey: string, unpin = false, code: string | null = null): Promise<void> {
     return this.serial(async () => {
       const prev = await this.readDraft(draftId);
       if (!prev || prev.status !== 'pending_send' || prev.sendKey !== sendKey) return;
-      await this.writeDraft({ ...prev, claimedAt: null, waiting: true, ...(unpin ? { sendRevision: null } : {}) });
+      await this.writeDraft({ ...prev, claimedAt: null, waiting: true, waitCode: code, ...(unpin ? { sendRevision: null } : {}) });
     });
   }
 
@@ -1622,7 +1654,7 @@ export class LocalStore {
         run(this.db, 'DELETE FROM fts_messages WHERE rowid IN (SELECT id FROM messages WHERE account_id = ?)', [accountId]);
         run(this.db, 'DELETE FROM messages WHERE account_id = ?', [accountId]);
         run(this.db, 'DELETE FROM accounts WHERE account_id = ?', [accountId]);
-        run(this.db, 'DELETE FROM settings WHERE k = ?', [identitySetting(accountId)]);
+        run(this.db, 'DELETE FROM settings WHERE k IN (?, ?)', [identitySetting(accountId), nameAskedSetting(accountId)]);
         pruneCorrespondents(this.db);
       });
     });
@@ -1792,6 +1824,15 @@ export class LocalStore {
     return blob ? unsealJson<MessageEnvelope>(this.keys, `messages:${messageId}`, blob) : null;
   }
 
+  /** Whom a message goes to: To, else Cc and Bcc (`StoredMessage.recipients`). */
+  private async readRecipients(id: number, messageId: string): Promise<string[]> {
+    const rows = this.db.selectArrays('SELECT role, address FROM participants WHERE message = ? ORDER BY id', [id]).map(([role, blob], i) => ({ role, blob, i }));
+    const to = rows.filter((r) => r.role === 'to');
+    const shown = to.length > 0 ? to : rows.filter((r) => r.role === 'cc' || r.role === 'bcc');
+    return Promise.all(shown.map(async ({ blob, i }) =>
+      (await unsealJson<Participant>(this.keys, `participants:${messageId}:${i}`, asBytes(blob) ?? new Uint8Array())).address));
+  }
+
   private async readParticipants(id: number, messageId: string): Promise<Participant[]> {
     const rows = this.db.selectArrays('SELECT address FROM participants WHERE message = ? ORDER BY id', [id]);
     return Promise.all(rows.map(([blob], i) =>
@@ -1875,11 +1916,13 @@ export class LocalStore {
   }
 
   private async toMessage(r: unknown[]): Promise<StoredMessage> {
-    const [id, mid, account, thread, received, seen, flagged, answered, draft, size, revision, env, overlay, moved, decision, reasons] = r;
+    const [id, mid, account, thread, received, seen, flagged, answered, draft, size, revision, env, overlay, moved, decision, reasons, envelopeState] = r;
     const messageId = String(mid);
     const blob = asBytes(env);
     const locations = moved === 1 ? 'overlay_locations' : 'message_locations';
-    const folders = this.db.selectArrays(`SELECT folder_id FROM ${locations} WHERE message = ? ORDER BY folder_id`, [Number(id)]);
+    const folders = this.db.selectArrays(`SELECT l.folder_id, f.role FROM ${locations} l LEFT JOIN folders f ON f.folder_id = l.folder_id
+      WHERE l.message = ? ORDER BY l.folder_id`, [Number(id)]);
+    const own = blob !== null && folders.some(([, role]) => role === 'sent' || role === 'drafts');
     return {
       messageId,
       accountId: String(account),
@@ -1890,6 +1933,8 @@ export class LocalStore {
       revision: Number(revision),
       folderIds: folders.map((f) => String(f[0])),
       envelope: blob ? await unsealJson<MessageEnvelope>(this.keys, `messages:${messageId}`, blob) : null,
+      ...(blob === null && envelopeState === ENVELOPE_MISSING ? { envelopeMissing: true as const } : {}),
+      ...(own ? { recipients: await this.readRecipients(Number(id), messageId) } : {}),
       pending: overlay !== null,
       importance: importanceOf(decision, reasons),
     };
@@ -1901,7 +1946,7 @@ export const MAX_THREAD = 200;
 
 // Reads show the optimistic projection: overlay flags and, when the overlay moved the message, overlay locations.
 const MSG_COLS = `m.id, m.message_id, m.account_id, m.thread_id, m.received_at, coalesce(o.seen, m.seen), coalesce(o.flagged, m.flagged),
-  m.answered, m.draft, m.size, m.revision, m.envelope, o.message, o.has_locations, c.decision, c.reasons`;
+  m.answered, m.draft, m.size, m.revision, m.envelope, o.message, o.has_locations, c.decision, c.reasons, m.envelope_state`;
 const MSG_FROM = 'messages m LEFT JOIN message_overlay o ON o.message = m.id LEFT JOIN classifications c ON c.message = m.id';
 
 interface SealedAttachment {

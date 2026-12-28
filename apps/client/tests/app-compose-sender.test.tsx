@@ -9,7 +9,7 @@
 //   * another mailbox moves the draft: the text stays, one draft in the new mailbox, the old one and its provider copy
 //     go, the send leaves from the new one; a signature nobody edited is the new mailbox's; a forward that keeps files of
 //     its original stays in its mailbox and says why;
-//   * Settings sets and removes the name recipients see, and From shows it.
+//   * Settings sets and removes the name recipients see, and From shows it; a mailbox without one is asked for it (P22.36).
 import { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CreateDraftRequest, SenderAddress } from '../src/generated/api';
@@ -391,5 +391,50 @@ describe('the name recipients see (P21.07b)', () => {
     await app.backToMail();
     await app.tap('[data-action="compose"]');
     expect(await app.from()).toBe('birinci@example.org');
+  }, TIMEOUT);
+
+  it('the first message of a mailbox without a name asks for it, an answer too; the next one does not (P22.36)', async () => {
+    const app = await start();
+    const field = '#composer-sender-name';
+    await app.tap(row('m-1'));
+    await app.tap('[data-action="reply"]');
+    await app.shown(field);
+    expect(document.activeElement?.id).toBe('composer-body');
+    await app.type(field, 'Ayşe Yılmaz');
+    await app.press('[data-field="sender-name"] [data-action="sender-name"]');
+    await app.settle();
+    expect(await app.from()).toBe('Ayşe Yılmaz <birinci@example.org>');
+    await app.shown(field, false);
+    await app.tap('[data-action="compose"]');
+    expect(await app.from()).toBe('Ayşe Yılmaz <birinci@example.org>');
+    expect(app.has(field)).toBe(false);
+    // the other mailbox has none yet
+    await app.choose('ikinci@example.org');
+    await app.shown(field);
+  }, TIMEOUT);
+
+  it('a name given on the last step of onboarding is in From, and the composer does not ask (P22.36)', async () => {
+    const w = world();
+    w.net.accounts = [ACC];
+    w.names.set(ACC, 'Ayşe Yılmaz');
+    const app = hands(await openApp(w.net), w);
+    await app.shown(row('m-1'));
+    await app.openSettings();
+    await app.tap('[data-action="add-account"]');
+    await app.tap('[data-preset="icloud"]');
+    await app.type('#password-email', 'ikinci@example.org');
+    await app.type('#password-secret', 'abcd-efgh');
+    await app.submit('#password-secret');
+    // the mail behind it reads the addresses of the new mailbox before it has a name
+    await app.until(() => app.asked('GET', new RegExp(`^/v1/accounts/${ACC2}/sender-addresses`)).length > 1);
+    await app.settle();
+    await app.type('input[name="sender-name"]', 'Ayşe Y.');
+    await app.tap('[data-action="open-inbox"]');
+    await app.shown('[data-screen="mail"]');
+    expect(w.names.get(ACC2)).toBe('Ayşe Y.');
+    await app.tap(row('m-2'));
+    await app.tap('[data-action="compose"]');
+    expect(await app.from()).toBe('Ayşe Y. <ikinci@example.org>');
+    expect(app.has('#composer-sender-name')).toBe(false);
   }, TIMEOUT);
 });

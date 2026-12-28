@@ -883,6 +883,32 @@ async fn a_newly_opened_event_source_is_a_change_notice() {
     assert_eq!(server.to("/jmap/eventsource/").len(), 1);
 }
 
+/// P23.06: a stream that broke off may mean that the server is away, and only the next sync tells, so the wait ends soon;
+/// but a server that ends every stream is not asked more often than others.
+#[tokio::test(flavor = "current_thread")]
+async fn a_lost_event_source_ends_the_wait_soon_but_not_again_and_again() {
+    let server = jmap_server(cert(), json!({}), |_| sse(vec![": open\n\n"], false)).await;
+    let account = provider_core::AccountRef::new(
+        "01900000-0000-7000-8000-0000000000b1".parse().unwrap(),
+        "01900000-0000-7000-8000-0000000000a1".parse().unwrap(),
+    );
+    let adapter =
+        provider_jmap::JmapAdapter::new(account, connect(&server, Limits::default()).await);
+    let long = Duration::from_secs(20);
+    assert_eq!(adapter.wait_for_change(long).await, Ok(true), "opened");
+    let started = std::time::Instant::now();
+    assert_eq!(adapter.wait_for_change(long).await, Ok(false));
+    let took = started.elapsed();
+    assert!(took >= provider_jmap::adapter::AFTER_LOSS, "{took:?}");
+    assert!(took < long / 2, "{took:?}");
+
+    assert_eq!(adapter.wait_for_change(long).await, Ok(true), "opened");
+    let bound = provider_jmap::adapter::AFTER_LOSS * 2;
+    let started = std::time::Instant::now();
+    assert_eq!(adapter.wait_for_change(bound).await, Ok(false));
+    assert!(started.elapsed() >= bound, "the second loss waits its time");
+}
+
 /// P21.06: the limit known before Send is the `maxSizeUpload` the server announces; the engine's fallback for a server
 /// that announces none is not passed off as its limit.
 #[tokio::test(flavor = "current_thread")]

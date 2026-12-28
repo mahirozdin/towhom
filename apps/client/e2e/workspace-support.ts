@@ -12,6 +12,7 @@
 //     Back buttons; resizing switches layout live;
 //   * new mail above a scrolled list moves nothing on screen; at the top it is visible (P21.08);
 //   * another density keeps the first message at the top, also before the next page is there (P22.25);
+//   * another window height before that page is there leaves no needless empty space below the rows and keeps the place (P22.29);
 //   * visual regression (Chromium baselines): workspace-visual.spec.ts;
 //   * nothing here writes a provider action (I-07).
 import { expect, type Page } from '@playwright/test';
@@ -276,6 +277,43 @@ export const SCENARIOS: Scenario[] = [
       // the second page: 100 rows of 48 px
       await expect.poll(() => list.evaluate((el) => el.querySelector('ul')?.getBoundingClientRect().height)).toBeGreaterThanOrEqual(100 * 48);
       expect(await first()).toBe('l1161');
+      expect(errors).toEqual([]);
+    },
+  },
+  {
+    name: 'another window height before the next page is there keeps the place and no needless empty space (P22.29)',
+    run: async (page, url) => {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      const errors = await open(page, url('?long=1'));
+      await page.locator('.tree-item[data-folder-id="a-user"]').click();
+      await expect(page.locator('.inbox-row[data-message-id="l1199"]')).toBeVisible();
+      const list = page.locator('.inbox');
+      // what the page asks of the store Worker waits until `release`: the next page stays on its way
+      await list.evaluate((el) => {
+        const held: (() => void)[] = [];
+        const undo = [Worker.prototype, MessagePort.prototype].map((proto: { postMessage: (...a: never[]) => void }) => {
+          const real = proto.postMessage;
+          proto.postMessage = function (this: unknown, ...a: never[]) { held.push(() => real.apply(this, a)); };
+          return () => { proto.postMessage = real; };
+        });
+        (globalThis as unknown as { release(): void }).release = () => { undo.forEach((f) => f()); held.forEach((f) => f()); };
+        el.scrollTop = 38 * (el.querySelector('li')?.getBoundingClientRect().height ?? 0);
+        el.dispatchEvent(new Event('scroll'));
+        (globalThis as unknown as { __towhomE2E: { density(d: string): void } }).__towhomE2E.density('compact');
+      });
+      const TOP = 38 * 48;
+      const at = () => list.evaluate((el) => ({ top: el.scrollTop, pane: el.clientHeight, rows: el.querySelector('ul')?.getBoundingClientRect().height ?? 0 }));
+      for (const height of [900, 760, 500, 900, 1100]) {
+        await page.setViewportSize({ width: 1440, height });
+        // the 50 loaded rows, or as far as the pane reaches
+        await expect.poll(async () => {
+          const x = await at();
+          return { top: x.top, spare: x.rows - Math.max(50 * 48, TOP + x.pane) };
+        }, { message: `window ${height} px high` }).toEqual({ top: TOP, spare: 0 });
+      }
+      await page.evaluate(() => (globalThis as unknown as { release(): void }).release());
+      await expect.poll(async () => (await at()).rows).toBeGreaterThanOrEqual(100 * 48);
+      expect((await at()).top).toBe(TOP);
       expect(errors).toEqual([]);
     },
   },

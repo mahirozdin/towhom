@@ -157,9 +157,10 @@ describe('virtualized list', () => {
   });
 
   it('shows pending, missing-envelope and empty states in English and Turkish', () => {
-    const html = render({ items: [stored(1, { pending: true, envelope: null })], hasMore: false, loading: false, error: false }, 'tr');
+    const html = render({ items: [stored(1, { pending: true, envelope: null, envelopeMissing: true }), stored(2, { envelope: null })], hasMore: false, loading: false, error: false }, 'tr');
     expect(html).toContain('(bilinmeyen gönderen)');
     expect(html).toContain('(konu yok)');
+    expect(html.match(/İleti yükleniyor…/g)).toHaveLength(1); // P22.32: headers on their way are not missing
     expect(html).toContain('Değişiklik bekliyor');
     expect(render({ items: [], hasMore: false, loading: false, error: false })).toContain('No messages here yet.');
   });

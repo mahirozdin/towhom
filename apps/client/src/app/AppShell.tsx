@@ -9,7 +9,7 @@
 // view shows one screen at a time; the devices and the approval queue are in the mail area's Settings.
 import { type ReactNode, Suspense, lazy } from 'react';
 import { AuthPage } from '../features/signin/AuthPage';
-import { SignInScreen } from '../features/signin/SignInScreen';
+import { SignInScreen, type SignInScreenProps } from '../features/signin/SignInScreen';
 import { type SignedInOnboarding, SignedInView } from '../features/signin/SignedInView';
 import type { AppLockStore } from '../features/security/deviceSecurity';
 import type { Shell } from '../features/shell/shell';
@@ -36,6 +36,8 @@ export interface AppShellProps {
   initialAddress: string;
   /** The name of the build's own server when this device knows it as self-hosted (P22.06). */
   defaultServer?: string | null;
+  /** The server the page comes from, on the web (P22.37). */
+  ownServer?: SignInScreenProps['own'];
   /** What the page says above the sign-in: how to delete an account, or that a consent request waits. */
   above?: ReactNode;
   /** Check `initialAddress` at once (the page reloaded for it, P16 review r1). */
@@ -83,7 +85,7 @@ function MailboxReturned() {
   );
 }
 
-export function AppShell({ session, signedIn, signInError, initialAddress, defaultServer, above, autoConnect, connect, signIn, signOut, lockOut, startLocked, onUnlocked, dismissNotice, signOutQuestion, sessionEnded, removeLocalData, leftBehind, onboarding, mailboxReturned, appLock, accounts = null, mail }: AppShellProps) {
+export function AppShell({ session, signedIn, signInError, initialAddress, defaultServer, ownServer, above, autoConnect, connect, signIn, signOut, lockOut, startLocked, onUnlocked, dismissNotice, signOutQuestion, sessionEnded, removeLocalData, leftBehind, onboarding, mailboxReturned, appLock, accounts = null, mail }: AppShellProps) {
   if (session) {
     return (
       <Suspense fallback={null}>
@@ -100,6 +102,7 @@ export function AppShell({ session, signedIn, signInError, initialAddress, defau
       key={signInError ?? ''}
       initialAddress={initialAddress}
       defaultServer={defaultServer ?? null}
+      own={ownServer}
       autoConnect={autoConnect ?? false}
       connect={connect}
       signIn={signIn}

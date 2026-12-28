@@ -812,6 +812,7 @@ async fn disconnect_cascade(f: &ApiFixture) {
                 value: Some(true),
                 target_folder: None,
                 also_folders: Vec::new(),
+                from_folder: None,
             },
         )
         .await
