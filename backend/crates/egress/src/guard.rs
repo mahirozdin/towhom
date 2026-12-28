@@ -5,11 +5,9 @@ use std::fmt;
 use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tokio::net::TcpStream;
-use tokio::task::JoinSet;
-use tokio::time::{Instant, timeout, timeout_at};
 use url::Url;
 
 use crate::host::{TargetHost, parse_host, parse_name};
@@ -21,10 +19,6 @@ pub const DEFAULT_DNS_TIMEOUT: Duration = Duration::from_secs(5);
 pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Default deadline of [`EgressGuard::connect`] over all addresses of the target (P23.06). [TARGET]
 pub const DEFAULT_CONNECT_TOTAL: Duration = Duration::from_secs(12);
-/// How long [`EgressGuard::connect`] waits for an address before it also tries the next one (RFC 8305). [TARGET]
-const NEXT_ADDRESS_AFTER: Duration = Duration::from_millis(250);
-/// The most addresses [`EgressGuard::connect`] tries at the same moment: whoever owns a name decides how many it has.
-pub const MAX_CONNECTING: usize = 8;
 /// A connection with [`notice_silence`] whose peer's TCP says nothing for this long is lost (P23.06). [TARGET]
 pub const SILENT_FOR: Duration = Duration::from_secs(20);
 
@@ -218,43 +212,26 @@ impl<R: Resolve> EgressGuard<R> {
         self.check_url(next, schemes).await
     }
 
-    /// Connects to the pinned address that accepts first. Each address is re-checked against the policy before the
-    /// attempt and the peer address after it. The next address is tried once the ones before it failed or are silent for a
-    /// moment, and those go on beside it: each keeps its whole connect deadline, and silent ones do not add up (P23.06). At
-    /// most [`MAX_CONNECTING`] are tried at once, all within one total deadline.
+    /// Connects to the first pinned address that accepts within the deadline. Each address is re-checked
+    /// against the policy before the attempt and the peer address after it. The addresses share one total deadline, and each
+    /// gets its share of what is left: silent ones neither add up nor keep a later one from its turn (P23.06).
     pub async fn connect(&self, target: &PinnedTarget) -> Result<TcpStream> {
         let end = Instant::now() + self.connect_total;
-        let gaps = u32::try_from(target.addrs.len().saturating_sub(1)).unwrap_or(u32::MAX);
-        let spare = self.connect_total.saturating_sub(self.connect_timeout);
-        let step = NEXT_ADDRESS_AFTER.min(spare / gaps.max(1));
-        let mut to_try = target.addrs.iter().copied().peekable();
-        let mut attempts = JoinSet::new(); // dropping it ends the attempts still open
-        loop {
-            if attempts.len() < MAX_CONNECTING
-                && let Some(addr) = to_try.next()
-            {
-                self.policy.check_ip(addr.ip())?;
-                let attempt = timeout(self.connect_timeout, TcpStream::connect(addr));
-                attempts.spawn(async move { Some((addr, attempt.await.ok()?.ok()?)) });
-            }
-            let next = if attempts.len() < MAX_CONNECTING && to_try.peek().is_some() {
-                end.min(Instant::now() + step)
-            } else {
-                end
-            };
-            let (addr, stream) = match timeout_at(next, attempts.join_next()).await {
-                Ok(Some(Ok(Some(connected)))) => connected,
-                Ok(None) => return Err(EgressError::ConnectFailed),
-                Err(_) if Instant::now() >= end => return Err(EgressError::ConnectFailed),
-                _ => continue, // one failed, or it is the next one's turn
-            };
+        for (addr, to_try) in target.addrs.iter().zip((1..=target.addrs.len()).rev()) {
+            self.policy.check_ip(addr.ip())?;
+            let share = end.saturating_duration_since(Instant::now())
+                / u32::try_from(to_try).unwrap_or(u32::MAX);
+            let within = share.min(self.connect_timeout);
+            let attempt = tokio::time::timeout(within, TcpStream::connect(addr)).await;
+            let Ok(Ok(stream)) = attempt else { continue };
             let peer = stream.peer_addr().map_err(|_| EgressError::ConnectFailed)?;
-            if peer != addr {
+            if peer != *addr {
                 return Err(EgressError::ConnectFailed);
             }
             self.policy.check_ip(peer.ip())?;
             return Ok(stream);
         }
+        Err(EgressError::ConnectFailed)
     }
 
     async fn check_url(&self, url: Url, schemes: &[&str]) -> Result<GuardedUrl> {
