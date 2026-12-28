@@ -130,10 +130,9 @@ test.describe('a finger on the list', () => {
   test('a notice that moves the list does not take the swipe from its row', async ({ page }) => {
     const cdp = await openTouch(page);
     const seen = await fingers(page);
+    await page.route((url) => url.pathname.endsWith('/changes'), (route) => route.abort('failed'));
     const { y } = await place(page, SELIN);
     await swipe(page, cdp, seen, SELIN, [120, 290], 6, async () => {
-      // lost only from here on: a sync of the app's own would show the notice before the first look
-      await page.route((url) => url.pathname.endsWith('/changes'), (route) => route.abort('failed'));
       await page.evaluate(() => void dispatchEvent(new Event('online')));
       await expect(page.locator('.sync-health')).toBeVisible();
     });
