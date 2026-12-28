@@ -256,7 +256,6 @@ pub(crate) async fn send<R: Resolve>(
     let exchange = async {
         let target = req.url.target();
         let tcp = guard.connect(target).await?;
-        egress::notice_silence(&tcp);
         let name =
             ServerName::try_from(target.host().to_owned()).map_err(|_| JmapError::TlsHandshake)?;
         let tls = trust

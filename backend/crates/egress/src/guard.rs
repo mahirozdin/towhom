@@ -5,7 +5,7 @@ use std::fmt;
 use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use tokio::net::TcpStream;
 use url::Url;
@@ -17,25 +17,6 @@ use crate::{EgressError, EgressPolicy, Result};
 pub const DEFAULT_DNS_TIMEOUT: Duration = Duration::from_secs(5);
 /// Default deadline per connect attempt.
 pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-/// Default deadline of [`EgressGuard::connect`] over all addresses of the target (P23.06). [TARGET]
-pub const DEFAULT_CONNECT_TOTAL: Duration = Duration::from_secs(12);
-/// A connection with [`notice_silence`] whose peer's TCP says nothing for this long is lost (P23.06). [TARGET]
-pub const SILENT_FOR: Duration = Duration::from_secs(20);
-
-/// Lets the kernel end `stream` once the peer's TCP is silent for [`SILENT_FOR`], as after a cut network: a waiting connection
-/// is probed, and sent data must be acknowledged. A peer that is only slow to answer still acknowledges and is not cut.
-/// Best effort: without it the caller's own deadlines remain. Not for SMTP: a server may stop reading for longer while it
-/// takes a large message, and a cut there leaves the outcome open.
-pub fn notice_silence(stream: &TcpStream) {
-    let socket = socket2::SockRef::from(stream);
-    let probes = socket2::TcpKeepalive::new()
-        .with_time(SILENT_FOR / 2)
-        .with_interval(SILENT_FOR / 4)
-        .with_retries(2);
-    let _ = socket.set_tcp_keepalive(&probes);
-    #[cfg(target_os = "linux")]
-    let _ = socket.set_tcp_user_timeout(Some(SILENT_FOR));
-}
 
 /// A DNS resolver. The production one is [`SystemResolver`]; tests script answers (rebinding).
 pub trait Resolve: Send + Sync {
@@ -129,7 +110,6 @@ pub struct EgressGuard<R = SystemResolver> {
     resolver: R,
     dns_timeout: Duration,
     connect_timeout: Duration,
-    connect_total: Duration,
 }
 
 impl EgressGuard<SystemResolver> {
@@ -147,7 +127,6 @@ impl<R: Resolve> EgressGuard<R> {
             resolver,
             dns_timeout: DEFAULT_DNS_TIMEOUT,
             connect_timeout: DEFAULT_CONNECT_TIMEOUT,
-            connect_total: DEFAULT_CONNECT_TOTAL,
         }
     }
 
@@ -155,12 +134,6 @@ impl<R: Resolve> EgressGuard<R> {
     pub fn with_timeouts(mut self, dns: Duration, connect: Duration) -> Self {
         self.dns_timeout = dns;
         self.connect_timeout = connect;
-        self
-    }
-
-    /// Replaces the deadline of [`Self::connect`] over all addresses.
-    pub fn with_connect_total(mut self, total: Duration) -> Self {
-        self.connect_total = total;
         self
     }
 
@@ -213,16 +186,12 @@ impl<R: Resolve> EgressGuard<R> {
     }
 
     /// Connects to the first pinned address that accepts within the deadline. Each address is re-checked
-    /// against the policy before the attempt and the peer address after it. The addresses share one total deadline, and each
-    /// gets its share of what is left: silent ones neither add up nor keep a later one from its turn (P23.06).
+    /// against the policy before the attempt and the peer address after it.
     pub async fn connect(&self, target: &PinnedTarget) -> Result<TcpStream> {
-        let end = Instant::now() + self.connect_total;
-        for (addr, to_try) in target.addrs.iter().zip((1..=target.addrs.len()).rev()) {
+        for addr in &target.addrs {
             self.policy.check_ip(addr.ip())?;
-            let share = end.saturating_duration_since(Instant::now())
-                / u32::try_from(to_try).unwrap_or(u32::MAX);
-            let within = share.min(self.connect_timeout);
-            let attempt = tokio::time::timeout(within, TcpStream::connect(addr)).await;
+            let attempt =
+                tokio::time::timeout(self.connect_timeout, TcpStream::connect(addr)).await;
             let Ok(Ok(stream)) = attempt else { continue };
             let peer = stream.peer_addr().map_err(|_| EgressError::ConnectFailed)?;
             if peer != *addr {
