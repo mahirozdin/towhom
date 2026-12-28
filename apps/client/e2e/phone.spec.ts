@@ -77,35 +77,67 @@ test.describe('a finger on the list', () => {
     return { ...b, middle: b.y + b.height / 2 };
   };
 
+  /** Where each finger came down and how long it stayed, as the page saw it. */
+  const fingers = (page: Page) => page.evaluateHandle(() => {
+    const seen: { on: string | null; ms: number }[] = [];
+    let down = 0;
+    addEventListener('pointerdown', (e) => {
+      down = e.timeStamp;
+      seen.push({ on: (e.target as Element).closest('.inbox-item')?.querySelector<HTMLElement>('.inbox-row')?.dataset['messageId'] ?? null, ms: -1 });
+    }, true);
+    addEventListener('pointerup', (e) => { (seen.at(-1) as { ms: number }).ms = Math.round(e.timeStamp - down); }, true);
+    return seen;
+  });
+  /**
+   * Swipes the row of `subject` from x to x. A request that the host's network lost puts a notice over the list, and the rows go
+   * down between the look and the finger (network-change.ts): a finger that did not come down on the row swipes again where
+   * the row is now. `between` runs after the first look.
+   */
+  const swipe = async (page: Page, cdp: CDPSession, seen: Awaited<ReturnType<typeof fingers>>, subject: string, [from, to]: [number, number], rise: number, between?: () => Promise<void>) => {
+    const id = await row(page, subject).getAttribute('data-message-id');
+    for (let tries = 0; tries < 5; tries++) {
+      const b = await place(page, subject);
+      if (tries === 0) await between?.();
+      await finger(cdp, [b.x + from, b.middle], [b.x + to, b.middle + rise]);
+      const last = (await seen.jsonValue()).at(-1);
+      // a swipe took the time it says, not the time this machine needed to send it
+      if (last?.on === id) return expect(last?.ms).toBe(SWIPE_MS);
+    }
+    throw new Error(`no finger came down on ${subject}: ${JSON.stringify(await seen.jsonValue())}`);
+  };
+
   test('a swipe archives or toggles read, from the text and from the avatar, and opens nothing', async ({ page }) => {
     const cdp = await openTouch(page);
-    const took = await page.evaluateHandle(() => {
-      const times: number[] = [];
-      let down = 0;
-      addEventListener('pointerdown', (e) => { down = e.timeStamp; }, true);
-      addEventListener('pointerup', (e) => { times.push(Math.round(e.timeStamp - down)); }, true);
-      return times;
-    });
-    let b = await place(page, SELIN);
+    const seen = await fingers(page);
     await expect(row(page, SELIN)).toHaveAttribute('data-unread', 'true');
-    await finger(cdp, [b.x + 120, b.middle], [b.x + 290, b.middle + 6]);
+    await swipe(page, cdp, seen, SELIN, [120, 290], 6);
     await expect(row(page, SELIN)).toHaveAttribute('data-unread', 'false');
-    b = await place(page, SELIN);
-    await finger(cdp, [b.x + 24, b.middle], [b.x + 194, b.middle]);
+    await swipe(page, cdp, seen, SELIN, [24, 194], 0);
     await expect(row(page, SELIN)).toHaveAttribute('data-unread', 'true');
     await expect(page.locator('.inbox-select:checked')).toHaveCount(0);
-    b = await place(page, SELIN);
-    await finger(cdp, [b.x + 280, b.middle], [b.x + 130, b.middle - 6]);
+    await swipe(page, cdp, seen, SELIN, [280, 130], -6);
     await expect(row(page, SELIN)).toHaveCount(0);
     await expect(page.locator('.mail-notice')).toBeVisible();
     await expect(page.locator('.workspace')).toHaveAttribute('data-stage', 'list');
-    // each swipe took the time it says, not the time this machine needed to send it
-    expect(await took.jsonValue()).toEqual([SWIPE_MS, SWIPE_MS, SWIPE_MS]);
     // the next press is an ordinary one once the browser has ended the movement of this one: until then it only ends it
     await expect(async () => {
       if (!await page.locator('#reader-subject').isVisible()) await row(page, 'Contract draft v3').tap({ timeout: 1_000 });
       await expect(page.locator('#reader-subject')).toBeVisible({ timeout: 2_000 });
     }).toPass({ timeout: 10_000 });
+  });
+
+  // P22-K2: a request lost to a network change of the host, forced here between the look and the finger
+  test('a notice that moves the list does not take the swipe from its row', async ({ page }) => {
+    const cdp = await openTouch(page);
+    const seen = await fingers(page);
+    await page.route((url) => url.pathname.endsWith('/changes'), (route) => route.abort('failed'));
+    const { y } = await place(page, SELIN);
+    await swipe(page, cdp, seen, SELIN, [120, 290], 6, async () => {
+      await page.evaluate(() => void dispatchEvent(new Event('online')));
+      await expect(page.locator('.sync-health')).toBeVisible();
+    });
+    expect((await place(page, SELIN)).y).toBeGreaterThan(y);
+    await expect(row(page, SELIN)).toHaveAttribute('data-unread', 'false');
   });
 
   test('a finger that goes up scrolls the list and changes nothing', async ({ page }) => {
