@@ -36,7 +36,7 @@
 | P20 | IN_PROGRESS | Live MVP: trust | P20.28 |
 | P21 | DONE | Live MVP: wiring | — |
 | P22 | IN_PROGRESS | Live MVP: design, direction B | P22.27 |
-| P23 | IN_PROGRESS | Live MVP: live acceptance | P23.02 |
+| P23 | IN_PROGRESS | Live MVP: live acceptance | P23.02, P23.07 |
 
 ## Sıradaki iş
 
@@ -790,7 +790,7 @@ Full specification per task: [p23-live-acceptance.md](docs/development/live-mvp/
 - [ ] ⛓P23.06 **P23.02 — The acceptance checklist and its run on web and desktop.** Steps 9–32 on the live account, each with a recorded result; needs the ignored `.env.live`. Also closes the open live acceptance of P23.01b. [Spec](docs/development/live-mvp/p23-live-acceptance.md#p2302--the-acceptance-checklist-and-its-run-on-web-and-desktop).
 - [ ] ⛓P23.02 **P23.03 — Fix findings, update docs and the record.** No open blocker or major finding; the docs match the product. [Spec](docs/development/live-mvp/p23-live-acceptance.md#p2303--fix-findings-update-docs-and-the-record).
 - [ ] ⛓P23.03 **P23.04 — The owner's trial address.** Private-network address with a passphrase sign-in and closed registration. [Spec](docs/development/live-mvp/p23-live-acceptance.md#p2304--the-owners-trial-address). Kritik yol.
-- [x] **P23.07 — `down` must not report `removed` while the keep-alive container remains.** A failed `docker rm -f` is ignored and the leftover list omits it (`infra/compose/live/live.sh:143`). Kaynak: P23 faz review.
+- [ ] **P23.07 — `down` must not report `removed` while the keep-alive container remains.** A failed `docker rm -f` is ignored and the leftover list omits it (`infra/compose/live/live.sh:143`). Kaynak: P23 faz review.
 
 ### Kabul kriterleri
 - All 32 steps recorded for one commit; every untagged message is as it was before.
