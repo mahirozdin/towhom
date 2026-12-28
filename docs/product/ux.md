@@ -416,7 +416,7 @@ says why. In code: `features/mail/FromField.tsx`; locked by `apps/client/tests/a
 **The name recipients see is asked for once (P22.36):** while a mailbox has none, the composer has a row "Name shown to recipients" under
 From, with "Save name" and "Not now". It never takes the focus and holds nothing back. It is gone for that mailbox on this device after a name,
 "Not now" or the first message sent without one; a name that is typed but not saved goes with Send, which waits at most 3 s [PROPOSED] for
-it. A refused name says why and is asked for again in the next message. Offline, and before the server named the addresses of the mailbox,
+it. A typed name belongs to its mailbox: after From changes it waits there, and the other mailbox neither shows nor saves it (P22.42). A refused name says why and is asked for again in the next message. Offline, and before the server named the addresses of the mailbox,
 there is no question. Locked by `apps/client/tests/{composer-truth,app-compose-sender,onboarding-ui}.test.tsx`.
 
 **Recipient suggestions (P21.12):** To, Cc and Bcc are comboboxes over the people of the mail on this device. The part after

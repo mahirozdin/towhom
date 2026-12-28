@@ -221,6 +221,9 @@ export interface SenderNameQuestion {
   onLater(): void;
 }
 
+type NameTry = Pick<SenderNameQuestion, 'value' | 'busy' | 'problem'>;
+const NO_NAME: NameTry = { value: '', busy: false, problem: null };
+
 /** The name recipients see, asked for in a row under From (P22.36). */
 function SenderNameRow({ q, locked }: { q: SenderNameQuestion; locked: boolean }) {
   const t = useT();
@@ -1222,9 +1225,9 @@ export function Composer({
   const fail = (e: unknown) => setStatus({ step: 'error', problem: draftProblem(e) ?? 'failed' });
   const editing = status.step === 'editing';
   const autosaveOn = autosave !== undefined;
-  const latest = useRef({ fields, signature, editing, status, attachments, inline, richTail, own });
+  const latest = useRef({ accountId, fields, signature, editing, status, attachments, inline, richTail, own });
   useEffect(() => {
-    latest.current = { fields, signature, editing, status, attachments, inline, richTail, own };
+    latest.current = { accountId, fields, signature, editing, status, attachments, inline, richTail, own };
   });
   // The saved body: the user's text, then (new messages) the signature, then the quoted history. A reopened rich draft
   // keeps what it saved after its document (P12.20).
@@ -1433,7 +1436,10 @@ export function Composer({
   /** Per mailbox, whether the user was asked before; not read yet = no question. */
   const [nameAsked, setNameAsked] = useState<ReadonlyMap<string, boolean>>(new Map());
   const asksName = nameless && nameAsked.get(accountId) === false;
-  const [nameTry, setNameTry] = useState<Pick<SenderNameQuestion, 'value' | 'busy' | 'problem'>>({ value: '', busy: false, problem: null });
+  /** What was typed, per mailbox: a name typed for one is never saved for another (P22.42). */
+  const [nameTries, setNameTries] = useState<ReadonlyMap<string, NameTry>>(new Map());
+  const nameTry = nameTries.get(accountId) ?? NO_NAME;
+  const tryName = (change: Partial<NameTry>) => setNameTries((all) => new Map(all).set(accountId, { ...(all.get(accountId) ?? NO_NAME), ...change }));
   useEffect(() => {
     if (!nameless) return undefined;
     let live = true;
@@ -1457,17 +1463,17 @@ export function Composer({
     const name = nameTry.value.trim();
     if (!senders?.setName || name === '') return false;
     leaveNameRow('composer-sender-name');
-    setNameTry((n) => ({ ...n, busy: true, problem: null }));
+    tryName({ busy: true, problem: null });
     try {
       const set = await senders.setName(accountId, name);
-      leaveNameRow();
+      if (latest.current.accountId === accountId) leaveNameRow(); // else the row is another mailbox's by now
       // every address without a name of its own has this one now
       setFromLists((all) => new Map(all).set(accountId, (all.get(accountId) ?? []).map((s) => (s.name ? s : { ...s, name: set.name ?? name }))));
       nameAnswered();
-      setNameTry({ value: '', busy: false, problem: null });
+      tryName(NO_NAME);
       return true;
     } catch (e) {
-      setNameTry((n) => ({ ...n, busy: false, problem: nameProblem(e) }));
+      tryName({ busy: false, problem: nameProblem(e) });
       return false;
     }
   };
@@ -1736,7 +1742,7 @@ export function Composer({
       {...(asksName && senderKnown ? {
         senderName: {
           ...nameTry,
-          onChange: (value: string) => setNameTry((n) => ({ ...n, value, problem: null })),
+          onChange: (value: string) => tryName({ value, problem: null }),
           onSave: () => void saveName(),
           onLater: () => {
             leaveNameRow();

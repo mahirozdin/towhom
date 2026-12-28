@@ -201,6 +201,77 @@ describe('the name recipients see is asked for once (live-8)', () => {
     await ui.unmount();
   });
 
+  // P22.42: From changes the mailbox the row asks for.
+  const TWO = [{ accountId: 'acc-1', label: 'Atölye' }, { accountId: 'acc-2', label: 'İkinci' }];
+  const chooseFrom = async (ui: Awaited<ReturnType<typeof write>>, accountId: string) => {
+    await act(async () => {
+      const f = ui.find<HTMLSelectElement>('#composer-from');
+      f.value = `${accountId} `;
+      f.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await settle();
+  };
+  const typed = (ui: Awaited<ReturnType<typeof write>>) => ui.find<HTMLInputElement>(NAME).value;
+
+  it('a name typed for one mailbox is not the name of another: it waits there and Send leaves it alone', async () => {
+    const store = await openStore();
+    const s = server();
+    const ui = await write({ store: caller(store), senders: s.senders, mailboxes: TWO });
+    await ui.type(NAME, 'Deniz Aksoy');
+    await chooseFrom(ui, 'acc-2');
+    expect(typed(ui)).toBe('');
+    await chooseFrom(ui, 'acc-1');
+    expect(typed(ui)).toBe('Deniz Aksoy');
+    await chooseFrom(ui, 'acc-2');
+    await ui.type('#composer-to', ME);
+    await ui.click(send);
+    expect((await store.listDrafts()).map((d) => [d.accountId, d.status])).toEqual([['acc-2', 'pending_send']]);
+    expect(s.set).not.toHaveBeenCalled();
+    await ui.unmount();
+  });
+
+  it('a name whose save is still running when From changes stays with its mailbox', async () => {
+    const store = await openStore();
+    const s = server();
+    let answer = () => {};
+    s.set.mockImplementationOnce(async (id, name) => {
+      await new Promise<void>((r) => { answer = r; });
+      s.names[id] = name;
+      return { address: ME, source: 'account', status: 'verified', usable: true, name };
+    });
+    const ui = await write({ store: caller(store), senders: s.senders, mailboxes: TWO });
+    await ui.type(NAME, 'Deniz Aksoy');
+    await ui.click(`${ROW} [data-action="sender-name"]`);
+    await chooseFrom(ui, 'acc-2');
+    expect(ui.find<HTMLInputElement>(NAME).readOnly).toBe(false);
+    await ui.type(NAME, 'Kuzey');
+    ui.find(NAME).focus();
+    await act(async () => answer());
+    await settle();
+    expect(typed(ui)).toBe('Kuzey');
+    expect(document.activeElement?.id).toBe('composer-sender-name');
+    await ui.click(`${ROW} [data-action="sender-name"]`);
+    expect(s.set.mock.calls).toEqual([['acc-1', 'Deniz Aksoy'], ['acc-2', 'Kuzey']]);
+    await chooseFrom(ui, 'acc-1');
+    expect(ui.has(ROW)).toBe(false);
+    expect(from()).toBe(`Deniz Aksoy <${ME}>`);
+    await ui.unmount();
+  });
+
+  it('a refusal is said for its own mailbox only', async () => {
+    const store = await openStore();
+    const s = server();
+    s.set.mockRejectedValueOnce(new ApiError({ status: 403, code: 'scope_required', message: 'x', retryable: false, requestId: undefined, retryAfterSeconds: undefined }));
+    const ui = await write({ store: caller(store), senders: s.senders, mailboxes: TWO });
+    await ui.type(NAME, 'Deniz');
+    await ui.click(`${ROW} [data-action="sender-name"]`);
+    await chooseFrom(ui, 'acc-2');
+    expect(ui.has(`${ROW} [role="alert"]`)).toBe(false);
+    await chooseFrom(ui, 'acc-1');
+    expect(ui.has(`${ROW} [role="alert"]`)).toBe(true);
+    await ui.unmount();
+  });
+
   it('not for a mailbox with a name, not offline, and not before the server named its addresses', async () => {
     const store = await openStore();
     const named = await write({ store: caller(store), senders: server({ 'acc-1': 'Deniz' }).senders });
