@@ -6,6 +6,7 @@
 //   * the output goes through the sanitizer; a hostile or endless text finishes in time;
 //   * only where the caller asks for it: the source and the simplified copy have none.
 import { describe, expect, it } from 'vitest';
+import { mailtoFields } from '../src/reader/mailto';
 import { MAX_HTML_BYTES, MAX_TEXT_LINKS } from '../src/reader/policy';
 import { createMailSanitizer } from '../src/reader/sanitize';
 
@@ -44,6 +45,10 @@ describe('links in a plain text', () => {
     ['a port, a fragment, an IP address', 'http://127.0.0.1:8080/a#b http://[::1]/', ['http://127.0.0.1:8080/a#b', 'http://[::1]/']],
     ['a quoted line and two lines', '> https://a.example/x\n> https://b.example/y\r\n', ['https://a.example/x', 'https://b.example/y']],
     ['a plus and a dot in the name', 'deniz.aksoy+fatura@mail.example.org', ['mailto:deniz.aksoy+fatura@mail.example.org']],
+    ['an apostrophe in the name (P22.43)', "Write to o'neil@example.com, O'Neil.d'arcy@example.com's desk", ["mailto:o'neil@example.com", "mailto:O'Neil.d'arcy@example.com"]],
+    ['that address in quotes and brackets', "'o'neil@example.com' <o'neil@example.com>", ["mailto:o'neil@example.com", "mailto:o'neil@example.com"]],
+    ['quotes around a name without one', "'neil@example.com' ‘neil@example.com’ ''neil@example.com'' ('neil@example.com') -'neil@example.com'", Array<string>(5).fill('mailto:neil@example.com')],
+    ['the longest name with an apostrophe', `o'${'n'.repeat(62)}@example.com`, [`mailto:o'${'n'.repeat(62)}@example.com`]],
   ])('%s', (_name, text, expected) => {
     // a text with a carriage return is shown with line feeds only: that is the parser, not the links
     expect(links(text.replace(/\r/g, ''))).toEqual(expected);
@@ -55,10 +60,22 @@ describe('links in a plain text', () => {
     ['a word before the scheme', 'xhttps://a.example'],
     ['no name or no domain', '@deniz deniz@ a@b @ a@.example a@b..example a@b.c'],
     ['two at signs', 'a@b.example@c.example'],
+    // never the part after the apostrophe: that is somebody else (P22.43)
+    ['a typographic apostrophe in the name', 'o’neil@example.com o‘neil@example.com o´neil@example.com o`neil@example.com'],
+    ['two apostrophes in the name, one at its end', "o''neil@example.com neil'@example.com"],
+    ['a name that is too long, cut at its apostrophe', `o'${'n'.repeat(63)}@example.com o'${'n'.repeat(64)}@example.com`],
     ['a version', 'react@19.3.1'],
     ['nothing', ''],
   ])('%s: no link', (_name, text) => {
     expect(links(text)).toEqual([]);
+  });
+
+  it('an address with an apostrophe opens a message to that address (P22.43)', () => {
+    expect(links("o'neil@example.com").map((href) => mailtoFields(href ?? '').to)).toEqual(["o'neil@example.com"]);
+  });
+
+  it('a name after an apostrophe that ended a web address is not an address of its own (P22.43)', () => {
+    expect(links("https://a.example/o'neil@example.com")).toEqual(['https://a.example/o']);
   });
 
   it('markup around an address stays text, and an address cannot leave its attribute', () => {
@@ -82,7 +99,7 @@ describe('links in a plain text', () => {
 
   it('an endless text finishes in time, and only so many addresses become links', () => {
     const size = MAX_HTML_BYTES - 10;
-    for (const piece of ['a', '@', 'a@', 'a.', ')', 'https://', 'https://a.example/)', '.@a.', 'https://a/(((']) {
+    for (const piece of ['a', '@', 'a@', 'a.', ')', 'https://', 'https://a.example/)', '.@a.', 'https://a/(((', "'", "a'", "a'@", "a'b@c.example"]) {
       const text = piece.repeat(Math.floor(size / piece.length));
       const t0 = performance.now();
       sanitizer.sanitize(text, { kind: 'text', links: true });
