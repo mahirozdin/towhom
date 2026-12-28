@@ -703,28 +703,26 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
         Ok(s)
     }
 
-    /// Runs `f` on the command connection (opened on demand; dropped when it broke).
+    /// Runs `f` on the command connection (opened on demand; dropped when it broke). While `f` runs the connection is not in
+    /// its place: a caller that gives up halfway (the client of the request went away) drops it together with the rest of the
+    /// answer, which the next command would take for its own (P20.36).
     async fn with_session<T>(
         &self,
         f: impl AsyncFnOnce(&mut ImapSession) -> Result<T, ImapError>,
     ) -> Result<T, ProviderError> {
         let mut guard = self.session.lock().await;
-        if guard.is_none() {
-            *guard = Some(Box::pin(self.open()).await?);
-        }
-        let Some(session) = guard.as_mut() else {
-            return Err(err(ProviderErrorKind::Transient));
+        let mut session = match guard.take() {
+            Some(session) => session,
+            None => Box::pin(self.open()).await?,
         };
-        match Box::pin(f(session)).await {
-            Ok(v) => Ok(v),
-            Err(e) => {
-                if broken(&e) {
-                    *guard = None;
-                }
-                self.note_throttled(&e);
-                Err(e.into())
-            }
+        let done = Box::pin(f(&mut session)).await;
+        if !done.as_ref().is_err_and(broken) {
+            *guard = Some(session);
         }
+        done.map_err(|e| {
+            self.note_throttled(&e);
+            e.into()
+        })
     }
 
     /// Whether the command connection still answers (P20.31), asked with a `NOOP`; opened when there is none.

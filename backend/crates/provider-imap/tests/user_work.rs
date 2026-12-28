@@ -16,6 +16,8 @@
 //!   for a notice reports the refusal instead of sleeping.
 //! * P20.31: a connection the server closed while it was idle is reported as lost, with its code, whether the server said
 //!   goodbye or not; the check before a draft save finds it with one `NOOP` and nothing is appended to it.
+//! * P20.36: a call that was given up while the server answered (the reader went on to another message, the page was loaded
+//!   again) leaves nothing for the next call to stumble over.
 //! * P20 root cause: a delete that lost its connection between the copy and the removal (no `MOVE`) is finished when it is
 //!   asked for again, by another adapter too; Trash gets no second copy. Only the copy that try can have made counts: in
 //!   doubt the message is copied again.
@@ -640,4 +642,29 @@ async fn a_copy_whose_answer_was_lost_is_told_from_other_messages() {
             assert_eq!(count(&srv, "UID STORE"), 1);
         }
     }
+}
+
+/// The API drops the call of a request whose client went away. What the server still sends for it must not reach the next
+/// command, which would end in `imap_protocol` and a 503 (seen on Gmail, 2026-12-28).
+#[tokio::test]
+async fn a_call_given_up_halfway_leaves_nothing_for_the_next_one() {
+    let cert = test_cert(&[HOST]);
+    let mut script = script(vec![4]);
+    script.pace = Some((1, Duration::from_millis(150)));
+    let srv = start(script, &cert).await;
+    let adapter = adapter(&srv, &cert, 50).await;
+    let account = account();
+    for _ in 0..3 {
+        let listing = adapter.list_folders(&account);
+        tokio::time::timeout(Duration::from_millis(200), listing)
+            .await
+            .expect_err("given up between two lines of the answer");
+        let folders = adapter.list_folders(&account).await;
+        assert_eq!(folders.expect("the next call").len(), 2);
+    }
+
+    // A call that ran to its end keeps its connection.
+    let before = srv.accepted();
+    adapter.list_folders(&account).await.expect("list");
+    assert_eq!(srv.accepted(), before);
 }
