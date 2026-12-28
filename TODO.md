@@ -740,14 +740,20 @@ Full specification per task: [p22-design.md](docs/development/live-mvp/p22-desig
 - [ ] **P22.27 — Bilinen sorun: a SIGKILL while a smoke test starts can leave its processes running.** `infra/scripts/test_smoke.py:111`: the run starts before the watchdog has a session of its own. Kaynak: P22 faz review.
 - [ ] **P22.28 — A lock wait with a leading zero is refused.** `SELFHOST_LOCK_WAIT=060` exits 2 in `infra/compose/e2e/run.sh:57`; it waited 60 s before. Kaynak: P22 faz review.
 - [x] **P22.29 — A smaller window can leave the end of a loading list empty.** `apps/client/src/features/mail/InboxList.tsx:95` does not measure the kept room again. Kaynak: P22 faz review.
-- [x] **P22.30 — Back closes what is open.** The browser's Back leaves the app with a message open; there are no history entries at all. [Points](docs/development/live-mvp/p22-walk-2.md#p2230--back-closes-what-is-open).
-- [x] **P22.31 — The open message is whole at every width.** A long message loses its end when the window gets narrower; 600 px newsletters are cut on a phone; addresses in plain text are not links. [Points](docs/development/live-mvp/p22-walk-2.md#p2231--the-open-message-is-whole-at-every-width). Kritik yol.
-- [x] **P22.32 — Lists tell the truth on Gmail.** Sent shows the own name instead of recipients; Delete slides under a second click on Archive; loading rows say "unknown sender". [Points](docs/development/live-mvp/p22-walk-2.md#p2232--lists-tell-the-truth-on-gmail).
-- [x] ⛓P22.32 **P22.33 — Undo of a move takes the label away again.** After an undone move to a Gmail label the label stays and the notice says otherwise. [Points](docs/development/live-mvp/p22-walk-2.md#p2233--undo-of-a-move-takes-the-label-away-again). Kritik yol.
-- [x] **P22.34 — What waits, what was sent, what failed.** Offline changes wait for minutes after the connection is back while the foot says "Up to date"; an archived row comes back on a slow line. [Points](docs/development/live-mvp/p22-walk-2.md#p2234--what-waits-what-was-sent-what-failed). Kritik yol.
-- [x] ⛓P22.31 **P22.35 — A conversation can be read and answered in place.** Reply under an expanded middle message goes to another person; what was read there stays unread; no key scrolls a message opened with J. [Points](docs/development/live-mvp/p22-walk-2.md#p2235--a-conversation-can-be-read-and-answered-in-place).
-- [x] **P22.36 — The composer says the right thing.** The sender name is never asked for; a scheduled send is confirmed with "Send". [Points](docs/development/live-mvp/p22-walk-2.md#p2236--the-composer-says-the-right-thing).
-- [x] **P22.37 — Snooze, sign-in and narrow heads.** One's own server is called the official cloud; squeezed rows; two equal snooze times on a Sunday. [Points](docs/development/live-mvp/p22-walk-2.md#p2237--snooze-sign-in-and-narrow-heads).
+- [x] **P22.30 — Back closes what is open.** [Detail](docs/todo/archive.md).
+- [x] **P22.31 — The open message is whole at every width.** [Detail](docs/todo/archive.md). Kritik yol.
+- [x] **P22.32 — Lists tell the truth on Gmail.** [Detail](docs/todo/archive.md).
+- [x] ⛓P22.32 **P22.33 — Undo of a move takes the label away again.** [Detail](docs/todo/archive.md). Kritik yol.
+- [x] **P22.34 — What waits, what was sent, what failed.** [Detail](docs/todo/archive.md). Kritik yol.
+- [x] ⛓P22.31 **P22.35 — A conversation can be read and answered in place.** [Detail](docs/todo/archive.md).
+- [x] **P22.36 — The composer says the right thing.** [Detail](docs/todo/archive.md).
+- [x] **P22.37 — Snooze, sign-in and narrow heads.** [Detail](docs/todo/archive.md).
+- [ ] **P22.38 — Bilinen sorun: Continue writing can open a shorter draft instead of the open one.** `apps/client/src/features/mail/DraftsView.tsx:87`: same account, recipient and subject, a 199-character draft and a longer one with the same start; the preview cut at a word equals the short body, so the long copy opens the short draft. Kaynak: P22 faz review.
+- [ ] **P22.39 — A retry can skip the wait a 503 asked for.** `apps/client/src/sync/outbox.ts:74`: after `Retry-After: 120`, an `online` event sends the action again at once, because only 429 pauses are kept. Kritik yol. Kaynak: P22 faz review.
+- [ ] **P22.40 — A reply in a conversation can dock under the wrong message.** `apps/client/src/features/mail/MailWorkspace.tsx:366` uses the last message's id for a reply to an older one. Kaynak: P22 faz review.
+- [ ] **P22.41 — A confirmed snooze is lost by an offline restart.** `apps/client/src/features/reminders/Reminders.tsx:217` keeps it only in React state, so the message is back in the inbox too early. Kaynak: P22 faz review.
+- [ ] **P22.42 — The sender name can move to another mailbox.** `apps/client/src/features/mail/Composer.tsx:1462`: a name typed for one account stays in the field after From changes and is saved for the other. Kaynak: P22 faz review.
+- [ ] **P22.43 — An address with an apostrophe in plain text goes to someone else.** `apps/client/src/reader/policy.ts:170`: `o'neil@example.com` opens a message to `neil@example.com`. Kritik yol. Kaynak: P22 faz review.
 
 ### Kabul kriterleri
 - The specification is in the detail file before the first task starts.
