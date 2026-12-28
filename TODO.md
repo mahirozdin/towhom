@@ -790,7 +790,7 @@ Full specification per task: [p23-live-acceptance.md](docs/development/live-mvp/
 - [ ] ⛓P23.06 **P23.09 — Steps 9–32 written and tried on the local server.** Web and desktop, with the guards for tagged mail; no real account. [Spec](docs/development/live-mvp/p23-live-acceptance.md#p2309--steps-932-written-and-tried-on-the-local-server).
 - [ ] ⛓P23.09 **P23.02 — The acceptance checklist and its run on web and desktop.** Steps 9–32 on the live account, each with a recorded result; needs the ignored `.env.live`. Also closes the open live acceptance of P23.01b. [Spec](docs/development/live-mvp/p23-live-acceptance.md#p2302--the-acceptance-checklist-and-its-run-on-web-and-desktop).
 - [ ] ⛓P23.02 **P23.03 — Fix findings, update docs and the record.** No open blocker or major finding; the docs match the product. [Spec](docs/development/live-mvp/p23-live-acceptance.md#p2303--fix-findings-update-docs-and-the-record).
-- [ ] ⛓P23.05 **P23.04 — The owner's trial address.** Private-network address with a passphrase sign-in and closed registration. [Spec](docs/development/live-mvp/p23-live-acceptance.md#p2304--the-owners-trial-address). Kritik yol.
+- [x] ⛓P23.05 **P23.04 — The owner's trial address.** Private-network address with a passphrase sign-in and closed registration. [Spec](docs/development/live-mvp/p23-live-acceptance.md#p2304--the-owners-trial-address). Kritik yol.
 - [x] **P23.07 — `down` must not report `removed` while the keep-alive container remains.** [Detail](docs/todo/archive.md).
 - [ ] **P23.08 — A silently cut provider network is named within a minute.** When packets vanish without an error, two connection attempts of 30 s pass before the account is `degraded`. Only the check after a failure may get a shorter limit; no race between addresses: that way was tried and brought new faults (`park/towhom-202612271501-P23`). Kaynak: P23 faz review.
 
@@ -854,6 +854,7 @@ The owner tries it on a private address; a permanent installation is a later rou
 | MV-05 | P15.05 | StoreKit / Play Billing sandbox purchase, restore, refund | iOS, Android | OPEN |
 | MV-06 | P10.08 | Real-device push: opaque lock screen, preview opt-in, delta on open | iOS, Android | OPEN |
 | MV-07 | P17.02 | Mobile scroll/start budgets on mid-range Android, older iPhone | iOS, Android | OPEN |
+| MV-08 | P23.04 | Handover of the trial after P23.03: first real `trial.sh up`, valid certificate and live updates on a second device, desktop app, no answer from outside the private network | Web, desktop | OPEN |
 
 ## Faz üstü yayın blokajları
 

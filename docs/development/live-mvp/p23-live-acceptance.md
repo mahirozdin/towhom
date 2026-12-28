@@ -1,6 +1,6 @@
 # P23 — Live acceptance: task specifications
 
-> Last updated: 2026-12-28 — P23.09, P23.07, P23.06, P23.05, P23.01
+> Last updated: 2026-12-28 — P23.04, P23.09, P23.07, P23.06, P23.05, P23.01
 > Source: owner-approved live MVP plan and decisions of 2026-12-24; [live run of 2026-12-24](../../quality/live-gmail-2026-12-24.md); code at `b7cbe69` · Owner of: the scope, first red tests and acceptance of P23.01–P23.04, and the numbered live acceptance checklist
 
 P23 answers one question with evidence: can a person use ToWhom for a real mailbox for a day, without losing mail or
@@ -541,6 +541,10 @@ finding is open.
 
 **Critical path rules.** [credentials.md](../../../.claude/rules/credentials.md) for the API setting; security review of the
 passphrase service and of the published ports.
+
+**Built (2026-12-28).** `infra/compose/trial/trial.sh`, guide: [Trial on one machine](../../self-hosting/deployment.md#trial-on-one-machine);
+[ADR-0036](../../adr/0036-closed-registration.md). The passphrase page is on the address of the app (`/trial-signin`), because the trial
+has one Serve port. The first real `up`, a second device and the owner's mailbox are the handover after P23.03: `NOT RUN` until then.
 
 **Docs to update.** `docs/self-hosting/deployment.md` (the new setting, a "Trial on one machine" section) ·
 `docs/security/threat-model.md` · `infra/compose/config.schema.json` + `check-config.py` tests.

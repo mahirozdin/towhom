@@ -34,6 +34,7 @@
 //! | `TOWHOM_SIGNIN_REDIRECT_URIS` | the exact redirect URIs of ToWhom's own clients, separated by spaces or commas (web `https://<app>/auth/callback`, shells `towhom://auth/callback`, desktop loopback `http://127.0.0.1/<path>`) |
 //! | `TOWHOM_SIGNIN_DATA_REGION` | data region of a first sign-in's personal organization (required with sign-in) |
 //! | `TOWHOM_SIGNIN_LOCALE`, `TOWHOM_SIGNIN_ORGANIZATION_NAME` | a first sign-in's locale (default `en`) and personal organization name (default `Personal`) |
+//! | `TOWHOM_SIGNIN_NEW_USERS` | `open` (default): an unknown identity gets a user at its first sign-in; `closed`: it is refused, only the first sign-in with the bootstrap code creates a user (ADR-0036) |
 //! | `TOWHOM_MCP_PUBLIC_ORIGIN` | `https://<api>` origin of this API; set → the remote MCP server (`/mcp`, `/mcp/read-only`, RFC 9728 metadata) is served (P14.04); unset → no MCP endpoint |
 //! | `TOWHOM_MCP_AUTHORIZATION_SERVERS`, `TOWHOM_MCP_ALLOWED_ORIGINS` | with `TOWHOM_MCP_PUBLIC_ORIGIN`: authorization server URLs named in the metadata, and browser origins allowed to call the MCP endpoint (spaces or commas); default none |
 //! | `TOWHOM_MCP_CONSENT_URL` | with `TOWHOM_MCP_PUBLIC_ORIGIN`: the `https://` consent screen of the web client (e.g. `https://<app>/mcp/consent`); set → the OAuth authorization-code flow for MCP clients is served (`/.well-known/oauth-authorization-server`, `/oauth/register`, `/oauth/authorize`, `/oauth/token`; issuer = the public origin, P14.12); unset → MCP clients use tokens issued in Developer settings |
@@ -53,7 +54,7 @@ use events::cursor::{CursorKey, CursorKeyring};
 use std::sync::Arc;
 
 use auth::oidc::OidcProvider;
-use auth::session::{NewAccountDefaults, RedirectUris, SessionPolicy};
+use auth::session::{NewAccountDefaults, NewUsers, RedirectUris, SessionPolicy};
 use server_api::http::{InstanceConfig, router};
 use service::abuse::{AbuseConfig, AbuseConfigError, AbuseGuard};
 use service::entitlements::{Deployment, DeploymentError, EntitlementMatrix};
@@ -136,6 +137,7 @@ const SIGN_IN_VARS: &[&str] = &[
     "TOWHOM_SIGNIN_DATA_REGION",
     "TOWHOM_SIGNIN_LOCALE",
     "TOWHOM_SIGNIN_ORGANIZATION_NAME",
+    "TOWHOM_SIGNIN_NEW_USERS",
 ];
 
 /// Reads the product sign-in configuration through `var` (empty values already filtered out).
@@ -221,6 +223,12 @@ pub fn parse_sign_in(
     let organization_name = var("TOWHOM_SIGNIN_ORGANIZATION_NAME")
         .map(|v| v.trim().to_owned())
         .unwrap_or_else(|| "Personal".to_owned());
+    // ADR-0036: a wrong word stops the process, so that nobody believes a server is closed that is not.
+    let new_users = match var("TOWHOM_SIGNIN_NEW_USERS").as_deref().map(str::trim) {
+        None | Some("open") => NewUsers::Open,
+        Some("closed") => NewUsers::Closed,
+        Some(_) => return Err("TOWHOM_SIGNIN_NEW_USERS must be open or closed".to_owned()),
+    };
     Ok(Some(SignInSettings {
         config: SignInConfig {
             provider,
@@ -231,6 +239,7 @@ pub fn parse_sign_in(
                 organization_name,
                 data_region,
             },
+            new_users,
         },
         transport,
     }))

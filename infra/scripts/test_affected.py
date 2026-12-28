@@ -151,6 +151,7 @@ def test_smoke_runs_only_the_touched_surfaces():
               'apps/client/src/reader/x.test.tsx', 'apps/shell-capacitor/src/a.ts', 'tools/license-audit/a.py',
               'apps/client/e2e/journeys-android.spec.ts', 'infra/smoke/mobile.sh',
               # P23.01: the live test kit is started by a person only
+              'infra/compose/trial/trial.sh', 'infra/compose/trial/idp.mjs',  # P23.04: so is the trial
               'infra/compose/live/live.sh', 'infra/compose/live/compose.live.yaml', '.env.live.example',
               'apps/client/e2e/live.spec.ts', 'apps/client/e2e/live-support.ts', 'apps/client/e2e/live-reporter.ts',
               'apps/client/e2e/live-local.ts', 'infra/compose/live/compose.local.yaml',

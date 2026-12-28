@@ -33,8 +33,8 @@ use std::time::Duration;
 use auth::oidc::{self, Callback, Jwks, LoginPurpose, OidcError, OidcProvider, PendingLogin};
 use auth::secret::Secret;
 use auth::session::{
-    self, ClientRequest, CodeRedemption, Device, NewAccountDefaults, RedirectUris, SessionError,
-    SessionPolicy, SignInIds, SignInRequest,
+    self, ClientRequest, CodeRedemption, Device, NewAccountDefaults, NewUsers, RedirectUris,
+    SessionError, SessionPolicy, SignInIds, SignInRequest,
 };
 use base64::Engine as _;
 use bytes::Bytes;
@@ -102,6 +102,8 @@ pub struct SignInConfig {
     pub policy: SessionPolicy,
     /// Values for a first sign-in (locale, personal organization name, data region).
     pub defaults: NewAccountDefaults,
+    /// Whether an identity unknown to this instance may create a user (ADR-0036).
+    pub new_users: NewUsers,
 }
 
 /// One started login: the backend's pending OIDC login plus the client's request it answers.
@@ -246,7 +248,8 @@ fn session_error(e: SessionError) -> ServiceError {
         | SessionError::StepUpRequired
         | SessionError::IdentityMismatch
         | SessionError::UserInactive
-        | SessionError::BootstrapRequired => ServiceError::Unauthorized,
+        | SessionError::BootstrapRequired
+        | SessionError::RegistrationClosed => ServiceError::Unauthorized,
         SessionError::Randomness => ServiceError::Internal("randomness"),
         SessionError::Database(_) => ServiceError::Internal("database"),
     }
@@ -400,6 +403,7 @@ impl Service {
                 identity: &identity,
                 client: &pending.client,
                 defaults: &state.config.defaults,
+                new_users: state.config.new_users,
                 ids,
                 bootstrap_code: pending.bootstrap_code.as_deref().map(String::as_str),
                 now: now_s(),
@@ -411,9 +415,11 @@ impl Service {
                 ("code", s.code.expose()),
                 ("state", &pending.client_state),
             ])),
-            Err(SessionError::UserInactive | SessionError::BootstrapRequired) => {
-                Ok(refused("access_denied"))
-            }
+            Err(
+                SessionError::UserInactive
+                | SessionError::BootstrapRequired
+                | SessionError::RegistrationClosed,
+            ) => Ok(refused("access_denied")),
             Err(_) => Ok(refused("server_error")),
         }
     }

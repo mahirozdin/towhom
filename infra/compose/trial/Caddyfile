@@ -1,0 +1,38 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Reverse proxy of the owner's trial (P23.04), in place of infra/compose/Caddyfile. TLS ends at Tailscale Serve on the same
+# machine, which hands every request (WebSockets included) to the one loopback port of this proxy; so there is no
+# certificate and no redirect here.
+#
+# No Strict-Transport-Security: browsers apply it to a host name on every port, and other projects of the machine use the
+# same name on other ports, some of them without TLS.
+{
+	admin off
+	persist_config off
+	auto_https off
+}
+
+# Container health check only (not published).
+http://:8081 {
+	respond /healthz 200
+}
+
+# Only requests for the trial's own host name: a page that points another name at 127.0.0.1 gets an empty answer.
+http://{$TOWHOM_DOMAIN}:8080 {
+	encode zstd gzip
+	header -Server
+	# Of the passphrase service a browser sees this page only; token and key requests come from the API directly.
+	handle /trial-signin {
+		rewrite * /authorize
+		reverse_proxy https://idp.towhom.test:8443 {
+			transport http {
+				tls_trust_pool file /run/towhom-trial/ca.pem
+			}
+		}
+	}
+	handle_path /api/* {
+		reverse_proxy api:8080
+	}
+	handle {
+		reverse_proxy api:8080
+	}
+}

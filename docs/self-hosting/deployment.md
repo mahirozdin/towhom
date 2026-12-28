@@ -1,6 +1,6 @@
 # Self-hosted deployment and custom server address
 
-> Last updated: 2026-12-25 — P21.14, P21.12, P20.15, P20.13, P17.29, P17.25, P17.15, P16.21, P16.10, P14.13, P14.12, P16.01, P16.02, P16.08, P10.13
+> Last updated: 2026-12-28 — P23.04, P21.14, P21.12, P20.15, P20.13, P17.29, P17.25, P17.15, P16.21, P16.10, P14.13, P14.12, P16.01, P16.02, P16.08, P10.13
 > Source: blueprint §15.2–15.3 · Owner of: the self-host deployment bundle, production compose requirements, official apps with a custom server address, self-hosted mobile push options
 
 Self-hosting is allowed by the [license](licensing.md) without feature or usage limits. A backend account is
@@ -153,12 +153,21 @@ product sign-in refuses every identity of the identity provider (`error=access_d
 sign-in presents the code: the operator enters it in the **Setup code** field of the sign-in screen (self-hosted
 servers only), the client forwards it as `bootstrap_code` to `GET /v1/auth/authorize`, and the first sign-in with it
 becomes the **instance admin** (`admin_user_id`) in the same transaction that creates its user; the hash is erased.
-From then on every user of the identity provider signs in freely, as before (the admin console that uses the role is
+From then on every user of the identity provider signs in freely, as before, unless the server is
+[closed to new users](#closing-the-server-to-new-users) (the admin console that uses the role is
 post-MVP). A rerun prints nothing; a lost code is replaced with `towhom-migrate --new-bootstrap-code` (`docker compose
 run --rm migrate towhom-migrate --new-bootstrap-code`) while the instance is unclaimed. A database that already has
 users when this step first runs is adopted as claimed without an admin (no lock-out on upgrade); a database
 `towhom-migrate` never prepared (development, tests) is not gated. Tests: `backend/crates/auth/tests/bootstrap.rs`,
 `backend/bin/api/tests/bootstrap_code.rs`, `backend/crates/server-api/tests/sign_in.rs`.
+
+### Closing the server to new users
+
+`TOWHOM_SIGNIN_NEW_USERS=closed` (P23.04, [ADR-0036](../adr/0036-closed-registration.md)) refuses every identity that has no user on
+this server yet: the sign-in returns with `error=access_denied` and nothing is created. The first sign-in with the bootstrap
+code still works, and known users notice nothing. To add somebody, set it to `open`, restart the `api` service, let them sign in and
+close it again. A deleted account cannot come back while the server is closed. Empty or unset means `open`; any other value stops the
+API at start with exit 2.
 
 ### One-shot migration
 
@@ -251,6 +260,7 @@ its client is configured. `--fake-provider` refuses the mailbox variables; `--re
 | `TOWHOM_SIGNIN_REDIRECT_URIS` | Exact redirect URIs of the ToWhom clients, space or comma separated: web `https://<app>/auth/callback`, shells `towhom://auth/callback`, desktop loopback `http://127.0.0.1/<path>` (any port) |
 | `TOWHOM_SIGNIN_DATA_REGION` | Data region of a first sign-in's personal organization (required with sign-in) |
 | `TOWHOM_SIGNIN_LOCALE`, `TOWHOM_SIGNIN_ORGANIZATION_NAME` | A first sign-in's locale (default `en`) and personal organization name (default `Personal`) |
+| `TOWHOM_SIGNIN_NEW_USERS` | `open` (default) or `closed`: whether an identity unknown to this server gets a user at its first sign-in ([closing the server](#closing-the-server-to-new-users)) |
 | `TOWHOM_VAULT_DATABASE_URL_FILE`, `TOWHOM_KEK_FILE`, `TOWHOM_FIELD_ROOTS_FILE`, `TOWHOM_EGRESS`, `TOWHOM_EGRESS_PRIVATE_ALLOW`, `TOWHOM_MAIL_CA_FILE` | `--real-providers` only, the worker's values (below): vault login, KEK and field roots, provider egress policy, private-network allow list and mail-server CA file (also trusted by the JMAP autodiscovery probe) |
 | `TOWHOM_STREAM_KEYS_FILE` | `--real-providers`: secret file of stream grant keys, cursor key format (first signs) |
 | `TOWHOM_TRUSTED_AUTHSERV_IDS` | `--real-providers`: authserv-ids whose topmost `Authentication-Results` the one-click unsubscribe and the "Authentication results" row of the message details (P21.14) trust, space or comma separated (unset: none, fail closed: every unsubscribe is refused with `409` and the row is not shown). The value is the first word of the topmost `Authentication-Results` field of a received message, which the reader lists under Details, "All header fields"; name only a server that receives your mail and writes this field on every message. A message opened before the list was changed keeps its old answer on the device. For Gmail it is expected to be `mx.google.com` [PROPOSED]: not confirmed on a real message yet, so check it there first (P21.12) |
@@ -303,6 +313,44 @@ one-click unsubscribe) never trusts these roots. The production compose does not
 compose override, for example a read-only volume `./ca/mail-ca.pem:/etc/towhom/mail-ca.pem:ro` on `api` and `worker`
 with `TOWHOM_MAIL_CA_FILE: /etc/towhom/mail-ca.pem` in their environment. A mail server on a private address also needs
 its network in `TOWHOM_EGRESS_PRIVATE_ALLOW`.
+
+## Trial on one machine
+
+`infra/compose/trial/trial.sh` (P23.04) runs the production compose for **one person on a machine they already use**, reachable from
+their own devices in a [Tailscale](https://tailscale.com/kb/1312/serve) network. It is a way to try ToWhom, not a permanent
+installation:
+
+- **No backup.** A lost disk, a deleted checkout or `down --purge` ends it. The mail itself stays at the provider.
+- **A development machine protects little.** Every process of the same user can read the trial's secrets in
+  `infra/compose/trial/.state/` and, through them and Docker, the mailbox password. Whoever may use Docker on the machine can too.
+- No updates by themselves, no monitoring, no Google or company sign-in.
+
+| Command | Does |
+|---|---|
+| `trial.sh up [--port N]` | Asks for a passphrase the first time, builds, starts, opens `https://<machine>.<tailnet>.ts.net:N` (default 9443) and prints that address |
+| `trial.sh status` | The address and whether it is open, the services, the number of messages |
+| `trial.sh down` | Closes the address and stops the services. Mail data, secrets and images stay for the next `up` |
+| `trial.sh down --purge` | Also removes the volumes, the secrets and the images. There is no way back |
+
+Before the first `up`: Docker, Tailscale with HTTPS certificates switched on for the network, and a user who may change Serve
+(`tailscale set --operator=<user>`, once, as root). Use the main checkout: a linked worktree is refused, because the secrets would be
+deleted with it.
+
+1. Run `infra/compose/trial/trial.sh up` and choose a passphrase of at least 12 characters. Only its scrypt hash is kept.
+2. Open the printed address on a device in the private network. Enter the setup code from `.state/setup-code` (once, for the first
+   sign-in), continue, and enter the passphrase. The desktop app signs in the same way with the address as its custom server.
+3. Connect the mailbox in the app, with an app password made for this trial. Type it nowhere else.
+
+**What guards it.** One port is published, on `127.0.0.1`; Tailscale Serve ends TLS in front of it and shows it to the private network
+only. The script adds and removes the Serve entry of its own port and no other, refuses a port that is in use or was ever opened with
+Funnel, and never uses Funnel. The registration is [closed](#closing-the-server-to-new-users). After five wrong passphrases within 15
+minutes everybody waits, the owner too, until the oldest of them is 15 minutes old. Other devices of the private network can open the
+page and make the owner wait; sessions that are already signed in go on.
+
+**Good to know.** The services come back after a reboot. The address, port included, is what the devices have stored, so the port can only
+change after `down --purge`. For another passphrase: `down`, delete `.state/secrets/trial_passphrase`, `up`; devices that are signed in
+stay signed in until you sign them out in the app. The trial and the live test kit (`infra/compose/live/`) share no name, network,
+lock or image and can run side by side. Offline proof: `infra/scripts/test_trial.py`.
 
 ## Official apps with a custom server address
 

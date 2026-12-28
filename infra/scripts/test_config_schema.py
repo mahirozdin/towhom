@@ -115,6 +115,9 @@ def main():
         code, out = run(['TOWHOM_CORS_ORIGINS="capacitor://localhost, CAPACITOR://LOCALHOST,https://localhost,app://towhom"'],
                         secrets)
         expect(code == 0, f'the iOS app origin capacitor://localhost is valid: {out}')
+        for value in ('open', 'closed'):  # P23.04
+            code, out = run(sign_in + [f'TOWHOM_SIGNIN_NEW_USERS={value}'], secrets)
+            expect(code == 0, f'TOWHOM_SIGNIN_NEW_USERS={value} is valid: {out}')
         code, out = run(['TOWHOM_CORS_ORIGINS=none'], secrets)
         expect(code == 0, f'TOWHOM_CORS_ORIGINS=none is valid: {out}')
         code, out = run(sign_in, secrets)
@@ -141,6 +144,8 @@ def main():
             ([l for l in sign_in if not l.startswith('TOWHOM_SIGNIN_DATA_REGION')], 'TOWHOM_SIGNIN_DATA_REGION',
              'issuer without data region'),
             (['TOWHOM_SIGNIN_LOCALE=tr'], 'TOWHOM_OIDC_ISSUER', 'sign-in value without issuer'),
+            (['TOWHOM_SIGNIN_NEW_USERS=closed'], 'TOWHOM_OIDC_ISSUER', 'closed registration without issuer'),
+            (sign_in + ['TOWHOM_SIGNIN_NEW_USERS=close'], 'TOWHOM_SIGNIN_NEW_USERS', 'neither open nor closed'),
             (['TOWHOM_MCP_ALLOWED_ORIGINS=https://a.example'], 'TOWHOM_MCP_PUBLIC_ORIGIN', 'MCP origin missing'),
             (['TOWHOM_MCP_PUBLIC_ORIGIN=https://mail.example.org/path'], 'TOWHOM_MCP_PUBLIC_ORIGIN', 'origin with path'),
             (['TOWHOM_SIGNIN_DATA_REGION=' + 'r' * 65] + [l for l in sign_in if 'DATA_REGION' not in l],

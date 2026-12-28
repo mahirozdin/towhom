@@ -50,7 +50,7 @@ SMOKE_RULES = [(re.compile(p), set(s.split())) for p, s in [
     (r'\.md$|^docs/|^\.github/|^\.claude/|^spikes/|^(\.gitignore|\.gitattributes|\.env\.example|\.env\.live\.example|LICENSE|NOTICE)$', ''),
     (r'^infra/scripts/(smoke\.sh|webkit_host\.sh)$', 'app corpus surfaces bench selfhost'),
     (r'^infra/(scripts|observability|perf|deployment|dev|release)/|^infra/supply-chain\.json$|^infra/smoke/mobile\.sh$', ''),
-    (r'^infra/compose/live/', ''),  # P23.01: the live test kit, started by a person only
+    (r'^infra/compose/(live|trial)/', ''),  # P23.01, P23.04: the live test kit and the trial, started by a person only
     (r'^infra/(compose|images)/|^models/|^tools/model-fetch/|^\.dockerignore$', 'selfhost'),
     (r'^tools/|^tests/(load|chaos|drill|security|injection-suite)/', ''),
     (r'^backend/(crates|bin)/[^/]+/(tests|fuzz|benches)/', ''),
