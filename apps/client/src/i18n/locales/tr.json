@@ -409,6 +409,7 @@
   "mail.drafts.emptyBody": "Yazdıklarınız gönderilene kadar burada durur.",
   "mail.drafts.noRecipient": "Alıcı yok",
   "mail.drafts.openOwn": "Bu taslağı bu cihazda yazdınız.",
+  "mail.drafts.openSeveral": "Bu cihazda buna benzeyen birden çok taslak var. Yazmaya Taslaklar listesinden devam edin.",
   "mail.drafts.openElsewhere": "Bu bir taslak. Yazıldığı programda ya da cihazda tamamlayın.",
   "mail.drafts.continue": "Yazmaya devam et",
   "mail.drafts.changed": "Son değişiklik: {time}",

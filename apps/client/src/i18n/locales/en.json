@@ -409,6 +409,7 @@
   "mail.drafts.emptyBody": "What you write is kept here until you send it.",
   "mail.drafts.noRecipient": "No recipient",
   "mail.drafts.openOwn": "You wrote this draft on this device.",
+  "mail.drafts.openSeveral": "This device has more than one draft like this one. Go on writing from the Drafts list.",
   "mail.drafts.openElsewhere": "This is a draft. Finish it in the program or on the device where it was written.",
   "mail.drafts.continue": "Continue writing",
   "mail.drafts.changed": "Last changed {time}",

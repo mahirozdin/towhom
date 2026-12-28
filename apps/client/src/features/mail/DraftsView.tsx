@@ -68,16 +68,25 @@ export function draftRecipients(d: LocalDraft): string {
 
 const addressesOf = (list: readonly string[]) => list.map((a) => parseMailbox(a).address.toLowerCase()).sort().join('\n');
 
+const packed = (text: string) => text.replace(/\s+/g, '');
+
 /**
- * The draft of this device that a message in the provider's Drafts folder is a copy of (P22.32). Nothing in the copy names it,
- * so the mailbox, the subject and the recipients say it; one that was never saved there has no copy.
+ * The drafts of this device that a message in the provider's Drafts folder can be a copy of (P22.32): one = it is that draft.
+ * Nothing in the copy names it, so the mailbox, the subject and the recipients say it; one that was never saved there has no
+ * copy. Where they fit several drafts the beginning of the text decides; several stay when it cannot, and none is a guess.
  */
-export function draftOf(m: StoredMessage, drafts: readonly LocalDraft[]): LocalDraft | undefined {
-  if (!m.envelope || m.recipients === undefined) return undefined;
+export function draftsOf(m: StoredMessage, drafts: readonly LocalDraft[]): readonly LocalDraft[] {
+  if (!m.envelope || m.recipients === undefined) return [];
   const subject = m.envelope.subject.trim();
   const to = addressesOf(m.recipients);
-  return drafts.find((d) => d.accountId === m.accountId && d.provider?.revision != null && d.subject.trim() === subject
+  const alike = drafts.filter((d) => d.accountId === m.accountId && d.provider?.revision != null && d.subject.trim() === subject
     && addressesOf(d.to.length > 0 ? d.to : [...d.cc, ...(d.bcc ?? [])]) === to);
+  const begins = packed(m.envelope.snippet);
+  if (alike.length < 2 || begins === '') return alike; // an empty snippet may only not be known yet
+  const whole = alike.filter((d) => packed(d.body) === begins);
+  if (whole.length === 1) return whole;
+  const begun = alike.filter((d) => packed(d.body).startsWith(begins));
+  return begun.length === 1 ? begun : alike;
 }
 
 export function DraftList({ drafts, currentId, account, onOpen, onDelete }: DraftListProps) {

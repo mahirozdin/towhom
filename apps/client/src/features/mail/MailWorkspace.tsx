@@ -69,7 +69,7 @@ import { StateView } from '../../design/controls/StateView';
 import { useBack } from '../../design/back';
 import { trapTab } from '../../design/focusTrap';
 import { Icon } from '../../design/Icon';
-import { forward, inbox, listFilter, mail, menu, reply, replyAll, search as searchIcon, send, settings as settingsIcon, squarePen, star } from '../../design/icons/mail';
+import { filePen, forward, inbox, listFilter, mail, menu, reply, replyAll, search as searchIcon, send, settings as settingsIcon, squarePen, star } from '../../design/icons/mail';
 import { useT } from '../../i18n/I18nProvider';
 import {
   ACTION_VIEWS, type ActionView, type BoxCounts, categoryOf, type InboxCounts, type InboxView, type MailboxAccount, POSSIBLY_MISSED_DAYS, daysAgo, isActionView,
@@ -89,7 +89,7 @@ import { DEFAULT_SENDER_SETTING, LAST_SENDER_SETTING, newMessageSender } from '.
 import { newDraftId } from '../../composer/draftId';
 import { OpenDraftsContext } from '../../composer/openDrafts';
 import type { LocalDraft } from '../../store/drafts';
-import { DraftList, draftOf } from './DraftsView';
+import { DraftList, draftsOf } from './DraftsView';
 import { EntryPlaceContext, EntryPlaces } from './EntryList';
 import { UnsentList } from './UnsentList';
 import { isNotSent } from './unsent';
@@ -940,9 +940,10 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     setComposing(false);
     if (under !== 'reader') go(under);
   };
-  /** P22.32: the open message is a draft: it is continued, not answered. Its copy on this device when it was written here. */
+  /** P22.32: the open message is a draft: it is continued, not answered. The drafts of this device it can be a copy of: one = it is that one. */
   const openIsDraft = open !== null && isDraft(open, folders);
-  const ownDraft = openIsDraft ? draftOf(open, draftList ?? []) : undefined;
+  const ownDrafts = openIsDraft ? draftsOf(open, draftList ?? []) : [];
+  const ownDraft = ownDrafts.length === 1 ? ownDrafts[0] : undefined;
   const deleteDraft = async (d: Pick<LocalDraft, 'draftId'>) => {
     paneTurn.current++;
     // The composer goes first: its last save is what an Undo brings back.
@@ -1738,9 +1739,10 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
               </div>
               {answering?.failed && answering.messageId === open.messageId ? <div className="reader-answer" data-answer="failed"><Notice tone="danger">{t('mail.search.remoteUnread')}</Notice></div> : null}
               {frame === 'reply' ? null : openIsDraft ? (
-                <div className="reply-actions" data-draft={ownDraft ? 'own' : 'elsewhere'}>
-                  <p>{t(ownDraft ? 'mail.drafts.openOwn' : 'mail.drafts.openElsewhere')}</p>
+                <div className="reply-actions" data-draft={ownDraft ? 'own' : ownDrafts.length > 0 ? 'several' : 'elsewhere'}>
+                  <p>{t(ownDraft ? 'mail.drafts.openOwn' : ownDrafts.length > 0 ? 'mail.drafts.openSeveral' : 'mail.drafts.openElsewhere')}</p>
                   {ownDraft ? <button type="button" className="btn btn-primary" data-action="continue-draft" onClick={() => openDraft(ownDraft.draftId)}><Icon of={squarePen} />{t('mail.drafts.continue')}</button> : null}
+                  {ownDrafts.length > 1 && listsDrafts ? <button type="button" className="btn btn-primary" data-action="open-drafts" onClick={() => openEntry('drafts')}><Icon of={filePen} />{t('mail.drafts.title')}</button> : null}
                 </div>
               ) : <div className="reply-actions" role="group" aria-label={t('mail.compose.reply')}>
                 <button type="button" className="btn btn-primary" data-action="reply" {...busyAnswer('reply')} onClick={() => answer(open, 'reply')}><Icon of={reply} />{t('mail.compose.reply')}</button>

@@ -6,6 +6,7 @@
 //     has no headers for does say it;
 //   * Sent and Drafts name the recipients, "No recipient" when there is none, and a received list still names the sender;
 //   * a draft of the provider's Drafts folder is not answered, reported or waited for; one written on this device goes on here;
+//   * of two drafts with one subject and recipient the text says which one is open; where it cannot, the list of drafts is offered;
 //   * an archived search result stays where it is; a deleted one leaves;
 //   * P22.33: the undo of a move to a label names the label, so the provider takes it away; where that cannot be, the notice says so.
 import { act } from 'react';
@@ -196,6 +197,59 @@ describe('a draft in the provider\'s Drafts folder (gmail-6)', () => {
     // the other draft is not that one
     await app.open('g-drafts', 'd-a');
     expect(app.has('[data-action="continue-draft"]')).toBe(false);
+  }, TIMEOUT);
+});
+
+describe('two drafts of this device with one subject and recipient (P22 review)', () => {
+  /** Two drafts written here and saved at the provider; the local list has the second one first. */
+  const two = async (texts: [string, string], snippet: string) => {
+    const app = await start({ language: 'tr' });
+    await act(async () => {
+      const call = app.store.call.bind(app.store) as (method: string, ...args: unknown[]) => Promise<unknown>;
+      for (const [i, body] of texts.entries()) {
+        const draftId = `01900000-0000-7000-8000-00000000dd0${i + 1}`;
+        await call('saveDraft', { draftId, accountId: ACC, to: ['can@example.com'], cc: [], subject: 'Teklif', body });
+        const d = (await call('listDrafts') as LocalDraft[]).find((x) => x.draftId === draftId);
+        await call('recordDraftProvider', draftId, { revision: 1, saved: d?.edit ?? 1 });
+      }
+    });
+    app.box.deliver({ ...COPY, snippet });
+    await act(async () => app.c.online());
+    await app.settle();
+    await app.open('g-drafts', 'd-b');
+    return app;
+  };
+  const composed = (app: Awaited<ReturnType<typeof start>>) => app.el.querySelector<HTMLTextAreaElement>('#composer-body')?.value || app.text('#composer-body');
+
+  it.each([
+    ['the first', 'İlk teklif: iki pano', 'İlk teklif:\n\niki pano'],
+    ['the second', 'İkinci teklif', 'İkinci teklif'],
+  ])('the opened copy of %s goes on with its own text', async (_, snippet, text) => {
+    const app = await two(['İlk teklif:\n\niki pano', 'İkinci teklif'], snippet);
+    await app.shown('[data-action="continue-draft"]');
+    await app.press('[data-action="continue-draft"]');
+    await app.shown('form.composer');
+    expect(composed(app)).toBe(text);
+  }, TIMEOUT);
+
+  it('one text is the beginning of the other: the whole one counts', async () => {
+    const app = await two(['Merhaba Can', 'Merhaba Can, ek yarın gelir'], 'Merhaba Can');
+    await app.press('[data-action="continue-draft"]');
+    await app.shown('form.composer');
+    expect(composed(app)).toBe('Merhaba Can');
+  }, TIMEOUT);
+
+  it.each([
+    ['the same text', ['Aynı metin', 'Aynı metin'], 'Aynı metin'],
+    ['a text that neither has any more', ['Bir', 'İki'], 'Üç'],
+    ['no known text', ['Bir', 'İki'], ''],
+  ] as [string, [string, string], string][])('with %s none is opened by a guess: the list of drafts is', async (_, texts, snippet) => {
+    const app = await two(texts, snippet);
+    expect(app.has('[data-action="continue-draft"]')).toBe(false);
+    expect(app.text('.reply-actions p')).toBe('Bu cihazda buna benzeyen birden çok taslak var. Yazmaya Taslaklar listesinden devam edin.');
+    await app.press('.reply-actions [data-action="open-drafts"]');
+    await app.shown('.draft-row');
+    expect(app.el.querySelectorAll('[data-draft-id]')).toHaveLength(2);
   }, TIMEOUT);
 });
 
