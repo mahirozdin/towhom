@@ -485,6 +485,81 @@ async fn connect_fails_closed_when_nothing_listens() {
     );
 }
 
+/// An address that swallows every connection attempt without a word: its queue of waiting connections is full, so the
+/// kernel drops what comes. Linux only.
+#[cfg(target_os = "linux")]
+fn silent(ip: &str, port: u16) -> (socket2::Socket, Vec<socket2::Socket>) {
+    use socket2::{Domain, Socket, Type};
+    let addr: SocketAddr = SocketAddr::new(ip.parse().unwrap(), port);
+    let listener = Socket::new(Domain::IPV4, Type::STREAM, None).unwrap();
+    listener.bind(&addr.into()).unwrap();
+    listener.listen(0).unwrap();
+    let addr = listener.local_addr().unwrap();
+    let waiting = (0..4)
+        .map(|_| {
+            let s = Socket::new(Domain::IPV4, Type::STREAM, None).unwrap();
+            s.set_nonblocking(true).unwrap();
+            let _ = s.connect(&addr);
+            s
+        })
+        .collect();
+    (listener, waiting)
+}
+
+/// P23 review r1: a cut network answers no connection attempt. The silent addresses of one server do not add up, and a
+/// working one behind them still gets its turn.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn silent_addresses_share_one_deadline_and_leave_a_turn_for_the_next() {
+    let policy =
+        || EgressPolicy::from_operator_config(Deployment::SelfHosted, &["127.0.0.0/8"]).unwrap();
+    let guard = |answers: Vec<&'static str>| {
+        EgressGuard::with_resolver(policy(), Scripted::new(vec![Answer::Addrs(answers)]))
+            .with_timeouts(Duration::from_secs(1), Duration::from_secs(1))
+            .with_connect_total(Duration::from_millis(1_200))
+    };
+    let first = silent("127.61.0.1", 0);
+    let port = first.0.local_addr().unwrap().as_socket().unwrap().port();
+    let _more = [silent("127.61.0.2", port), silent("127.61.0.3", port)];
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    let g = guard(vec!["127.61.0.1", "127.61.0.2", "127.61.0.3"]);
+    let target = g.resolve_host("mail.example.com", port).await.unwrap();
+    let started = std::time::Instant::now();
+    assert_eq!(
+        g.connect(&target).await.unwrap_err(),
+        EgressError::ConnectFailed
+    );
+    let took = started.elapsed();
+    assert!(took >= Duration::from_secs(1), "nothing answered: {took:?}");
+    assert!(took < Duration::from_millis(1_800), "{took:?}");
+
+    let _up = tokio::net::TcpListener::bind(("127.61.0.4", port))
+        .await
+        .unwrap();
+    let g = guard(vec!["127.61.0.1", "127.61.0.2", "127.61.0.4"]);
+    let target = g.resolve_host("mail.example.com", port).await.unwrap();
+    let stream = g.connect(&target).await.expect("the working address");
+    assert_eq!(stream.peer_addr().unwrap().ip(), ip("127.61.0.4"));
+}
+
+/// P23 review r1: the kernel is told to give a silent peer up. That it does so is measured on a cut network by
+/// `backend/bin/worker/tests/outage.rs`.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_watched_connection_is_probed_and_must_be_acknowledged() {
+    let up = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let stream = tokio::net::TcpStream::connect(up.local_addr().unwrap())
+        .await
+        .unwrap();
+    egress::notice_silence(&stream);
+    let s = socket2::SockRef::from(&stream);
+    assert!(s.keepalive().unwrap());
+    let probes = s.tcp_keepalive_interval().unwrap() * s.tcp_keepalive_retries().unwrap();
+    assert!(s.tcp_keepalive_time().unwrap() + probes <= egress::SILENT_FOR);
+    assert_eq!(s.tcp_user_timeout().unwrap(), Some(egress::SILENT_FOR));
+}
+
 // ---------------------------------------------------------------------------------------------------------
 // URLs (webhook, BYOK, JMAP, image proxy)
 

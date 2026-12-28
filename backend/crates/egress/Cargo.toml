@@ -14,6 +14,9 @@ workspace = true
 [dependencies]
 # DNS resolution and TCP connect to the pinned addresses only (MIT). `net` adds `lookup_host` / `TcpStream`.
 tokio = { version = "1.54.1", features = ["net", "time"] }
+# Keep-alive and unacknowledged-data limits of a TCP connection (`notice_silence`, P23.06), which Tokio does not set
+# (MIT OR Apache-2.0). Already in the graph through Tokio.
+socket2 = { version = "0.6.5", features = ["all"] }
 # WHATWG URL parser (MIT OR Apache-2.0): the same host normalization browsers use (IDNA, odd IPv4 forms such as
 # `0x7f.1` become their real address before the deny rules run). Already in the graph through sqlx.
 url = "2.5.9"

@@ -31,8 +31,8 @@ mod host;
 
 pub use addr::{AddressClass, InvalidCidr, IpCidr, canonical, classify};
 pub use guard::{
-    DEFAULT_CONNECT_TIMEOUT, DEFAULT_DNS_TIMEOUT, EgressGuard, GuardedUrl, PinnedTarget, Resolve,
-    SystemResolver,
+    DEFAULT_CONNECT_TIMEOUT, DEFAULT_CONNECT_TOTAL, DEFAULT_DNS_TIMEOUT, EgressGuard, GuardedUrl,
+    PinnedTarget, Resolve, SILENT_FOR, SystemResolver, notice_silence,
 };
 pub use host::{TargetHost, parse_host};
 

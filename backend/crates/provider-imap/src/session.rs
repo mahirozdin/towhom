@@ -428,6 +428,7 @@ impl ImapSession {
         let attempt = async {
             let target = guard.resolve_host(&server.host, server.port).await?;
             let tcp = guard.connect(&target).await?;
+            egress::notice_silence(&tcp);
             match server.security {
                 Security::ImplicitTls => {
                     let tls = handshake(trust, target.host(), tcp).await?;

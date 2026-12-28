@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! A throwaway Stalwart in Docker for the load suites that measure the worker against a real server (P17.13, P20.07):
-//! `classified.rs` and `first_sync.rs`. Synthetic data only (I-15).
+//! `classified.rs` and `first_sync.rs`, and for the outage test of the worker (`backend/bin/worker/tests/outage.rs`, P23.06).
+//! Synthetic data only (I-15).
 
 #![allow(dead_code)]
 
@@ -76,7 +77,61 @@ impl Drop for Stalwart {
     }
 }
 
+/// Gives `eth0` the second address `$ARGV[1]` (`SIOCSIFADDR`) and points the ARP entry of the address `$ARGV[0]` at a
+/// hardware address nobody has, for good (`SIOCSARP`).
+const LOSE_REPLIES: &str = r#"socket(S, 2, 2, 0) or die $!;
+my $entry = pack("S n a4 x8", 2, 0, pack("C4", split /\./, $ARGV[0]))
+  . pack("S a6 x8", 1, "\x02\0\0\0\0\x99") . pack("i x16 a16", 6, "eth0");
+my $twin = pack("a16 S n a4 x8", "eth0:1", 2, 0, pack("C4", split /\./, $ARGV[1]));
+ioctl(S, 0x8916, $twin) or die $!;
+ioctl(S, 0x8955, $entry) or die $!;"#;
+
 impl Stalwart {
+    /// The container's address on Docker's bridge: a connection to it has the container as its TCP peer and not Docker's
+    /// port proxy, so it feels [`Self::cut_network`].
+    pub fn bridge_ip(&self) -> IpAddr {
+        let networks = "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}";
+        docker(&["inspect", "-f", networks, &self.id])
+            .parse()
+            .expect("bridge address")
+    }
+
+    /// A second address of the server, as large providers have several: the end of Docker's default bridge network (a /16),
+    /// which Docker hands out last. Nothing answers there before [`Self::cut_network`], and nothing after it.
+    pub fn twin_ip(&self) -> IpAddr {
+        let IpAddr::V4(ip) = self.bridge_ip() else {
+            panic!("an IPv4 bridge")
+        };
+        let [a, b, _, d] = ip.octets();
+        IpAddr::V4(Ipv4Addr::new(a, b, 255, d))
+    }
+
+    /// Cuts the network between this host and the container without a word: packets still leave, nothing comes back, no
+    /// reset and no "host unreachable" (P23 review r1).
+    pub fn cut_network(&self) {
+        let networks = "{{range .NetworkSettings.Networks}}{{.Gateway}}{{end}}";
+        let host = docker(&["inspect", "-f", networks, &self.id]);
+        docker(&[
+            "run",
+            "--rm",
+            "--label",
+            "t3.project=towhom",
+            "--user",
+            "0",
+            "--network",
+            &format!("container:{}", self.id),
+            "--cap-add",
+            "NET_ADMIN",
+            "--entrypoint",
+            "perl",
+            IMAGE,
+            "-e",
+            LOSE_REPLIES,
+            &host,
+            &self.twin_ip().to_string(),
+        ]);
+    }
+
     /// The published admin port; right after a restart Docker may not name it yet.
     fn admin_port(&self) -> u16 {
         for _ in 0..40 {

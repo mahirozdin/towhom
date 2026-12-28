@@ -4427,6 +4427,9 @@ fn a_stopped_provider_is_found_out_within_seconds() {
     ] {
         let waits = after_loss + c.first_retry_after + c.claim_every;
         assert!(waits <= Duration::from_secs(7), "{waits:?}");
+        // A silently cut network (P23 review r1): the waiting connection is given up, then two attempts get no answer.
+        let silent = egress::SILENT_FOR + waits + 2 * egress::DEFAULT_CONNECT_TOTAL;
+        assert!(silent < Duration::from_secs(55), "{silent:?}");
     }
 }
 

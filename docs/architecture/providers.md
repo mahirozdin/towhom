@@ -486,8 +486,14 @@ is cut into rounds of 5 s [TARGET] (`SHORT_ROUND`): `IDLE`, `DONE`, one `NOOP`, 
 A lost IDLE connection may mean nothing or that the server is away; only the next sync tells. So `wait_for_change` then ends
 after 1 s [TARGET] (`AFTER_LOSS`) and not at its bound, but only once in 60 s: a server that drops every IDLE is not asked more often.
 A server that does not answer `DONE` or `NOOP` within 10 s [TARGET] (`ANSWER_WITHIN`) is lost too, and the command connection,
-as old as that one, is given up with it. JMAP does the same for an EventSource stream that broke off; a silent stream runs to the bound of
-the wait (30 s), and the next sync asks on a new connection. Tests: `tests/delta_idle.rs`, `provider-jmap/tests/scripted.rs`.
+as old as that one, is given up with it. JMAP does the same for an EventSource stream that broke off. Tests: `tests/delta_idle.rs`,
+`provider-jmap/tests/scripted.rs`.
+
+A silently cut network ends no connection by itself. So the kernel gives an IMAP or JMAP connection up once the peer's TCP is silent
+for 20 s [TARGET] (`egress::notice_silence`: keep-alive probes; on Linux also a limit on unacknowledged data). A server that is only slow
+still acknowledges and is not cut. SMTP does without it: a server may stop reading for longer while it takes a large message. A new
+connection gets 12 s [TARGET] over all addresses of the server (`DEFAULT_CONNECT_TOTAL`), shared out so that each address gets
+its turn; before, each silent address cost 10 s. Tests: `egress/tests/guard.rs`, `backend/bin/worker/tests/outage.rs`.
 
 <sub>Blueprint §7.5</sub>
 
