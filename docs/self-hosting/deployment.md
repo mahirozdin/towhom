@@ -1,6 +1,6 @@
 # Self-hosted deployment and custom server address
 
-> Last updated: 2026-12-28 — P23.04, P21.14, P21.12, P20.15, P20.13, P17.29, P17.25, P17.15, P16.21, P16.10, P14.13, P14.12, P16.01, P16.02, P16.08, P10.13
+> Last updated: 2026-12-28 — P23.14, P23.04, P21.14, P21.12, P20.15, P20.13, P17.29, P17.25, P17.15, P16.21, P16.10, P14.13, P14.12, P16.01, P16.02, P16.08, P10.13
 > Source: blueprint §15.2–15.3 · Owner of: the self-host deployment bundle, production compose requirements, official apps with a custom server address, self-hosted mobile push options
 
 Self-hosting is allowed by the [license](licensing.md) without feature or usage limits. A backend account is
@@ -327,7 +327,7 @@ installation:
 
 | Command | Does |
 |---|---|
-| `trial.sh up [--port N]` | Asks for a passphrase the first time, builds, starts, opens `https://<machine>.<tailnet>.ts.net:N` (default 9443) and prints that address, without the port when it is 443 |
+| `trial.sh up [--port N]` | Asks for a passphrase the first time, builds, starts, opens `https://<machine>.<tailnet>.ts.net:N` (default 9443) and prints that address. 443, 8443 and 10000 are refused: Tailscale can open these to the internet |
 | `trial.sh status` | The address and whether it is open, the services, the number of messages |
 | `trial.sh down` | Closes the address and stops the services. Mail data, secrets and images stay for the next `up` |
 | `trial.sh down --purge` | Also removes the volumes, the secrets and the images. There is no way back |
@@ -347,7 +347,9 @@ Funnel, and never uses Funnel. The registration is [closed](#closing-the-server-
 minutes everybody waits, the owner too, until the oldest of them is 15 minutes old. Other devices of the private network can open the
 page and make the owner wait; sessions that are already signed in go on.
 
-**Good to know.** The services come back after a reboot. The address, port included, is what the devices have stored, so the port can only
+**Good to know.** The services come back after a reboot, once Docker runs; where Docker starts only on first use (`systemctl is-enabled
+docker.service` says `disabled`), `up` says so. A running trial keeps the version of its last `up`: for a newer one, `down` and `up`. The
+address, port included, is what the devices have stored, so the port can only
 change after `down --purge`. For another passphrase: `down`, delete `.state/secrets/trial_passphrase`, `up`; devices that are signed in
 stay signed in until you sign them out in the app. The trial and the live test kit (`infra/compose/live/`) share no name, network,
 lock or image and can run side by side. Offline proof: `infra/scripts/test_trial.py`.

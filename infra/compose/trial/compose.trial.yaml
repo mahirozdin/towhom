@@ -3,7 +3,7 @@
 # infra/compose/trial/trial.sh. It adds a sign-in that asks for a passphrase, closes the registration and publishes one port
 # on loopback, in front of which trial.sh puts Tailscale Serve. No port may ever be published on another address.
 #
-# Unlike the live test kit it is kept: the services come back after a reboot (compose.yaml, unless-stopped) and the volumes
+# Unlike the live test kit it is kept: the services come back after a reboot, once Docker runs (compose.yaml, unless-stopped), and the volumes
 # stay until `trial.sh down --purge`. `towhom.trial.state` names the checkout a trial belongs to.
 #
 # Variables (trial.sh sets them): TOWHOM_TRIAL_STATE (the state directory), TOWHOM_TRIAL_ORIGIN (https://host:port),
@@ -32,8 +32,8 @@ services:
       IDP_PASSPHRASE_FILE: /run/secrets/trial_passphrase
     secrets: [trial_passphrase]
     volumes:
-      # relative paths resolve against the first compose file's directory (infra/compose)
-      - ./trial/idp.mjs:/trial/idp.mjs:ro
+      # trial.sh copies the files there: a restart must not pick up a newer checkout
+      - ${TOWHOM_TRIAL_STATE:?}/files/idp.mjs:/trial/idp.mjs:ro
       - ${TOWHOM_TRIAL_STATE:?}/pki:/trial/certs:ro
     networks:
       signin:
@@ -92,7 +92,7 @@ services:
     ports: !override
       - "127.0.0.1:${TOWHOM_TRIAL_LOOPBACK_PORT:?}:8080"
     volumes:
-      - ./trial/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ${TOWHOM_TRIAL_STATE:?}/files/Caddyfile:/etc/caddy/Caddyfile:ro
       - ${TOWHOM_TRIAL_STATE:?}/pki/ca.pem:/run/towhom-trial/ca.pem:ro
     networks: [signin]
 

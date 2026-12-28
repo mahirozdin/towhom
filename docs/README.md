@@ -55,7 +55,7 @@ from the task slice (`npm run next`) and open only what the slice points to.
 | If you are asking… | Look at |
 |---|---|
 | Which threats and controls exist; how does the credential vault work; how do auth and access work? | [security/threat-model.md](security/threat-model.md) |
-| What did the separate security reviews of phase P20 (session, sealed record, sending, mailbox password) find, and what is still open? | [security/review-p20.md](security/review-p20.md) |
+| What did the separate security reviews of phase P20 (session, sealed record, sending, mailbox password) find, and what is still open? | [security/review-p20.md](security/review-p20.md) · [trial address](security/review-trial.md) |
 | What do we claim about privacy, consent, encryption (not E2EE) and provider/store compliance? | [security/privacy-compliance.md](security/privacy-compliance.md) |
 
 ## Self-hosting
