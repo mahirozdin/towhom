@@ -1,6 +1,6 @@
 # Live acceptance: record of results
 
-> Last updated: 2026-12-27 — P23.05
+> Last updated: 2026-12-28 — P23.06, P23.05
 > Source: [checklist of P23.02](../development/live-mvp/p23-live-acceptance.md#checklist) · Owner of: the result of every checklist step per surface, and the findings F1… of the acceptance
 
 What a step does and what it expects stands in the checklist only. A cell is `PASS`, `FAIL` with its findings, or `NOT RUN`
@@ -12,6 +12,7 @@ with the reason; `—` means that the step is not for that surface. Step 32 has 
 | Part | Date | Product code | Client version | Where |
 |---|---|---|---|---|
 | Steps 1–8 | 2026-12-27 | `eba093d0`; the commit of P23.05 changes no product code | 0.0.0 | `live.sh up --local` and `walk --local`, on one fresh stack; Chromium and the Linux desktop shell |
+| Steps 1–8 on W, 5 and 7 on D, again | 2026-12-28 | the commit of P23.06 | 0.0.0 | The same way, on a new stack. After the first walk step 7 on D was repeated once, see its note |
 | Steps 9–32 | — | — | — | Not run yet (P23.02) |
 
 Times are single observations.
@@ -24,9 +25,9 @@ Times are single observations.
 | 2 | PASS | — | Shown after 64 s; 1 refused login in 3 minutes. Shown to be able to fail: red on a server whose password was not changed. More than 5 minutes after the sign-in to ToWhom the app asks for a new one first; that way was seen in an earlier run |
 | 3 | PASS | — |  |
 | 4 | NOT RUN | — | The image proxy refuses the private test network by design (`EgressPolicy::official_cloud()` in `backend/bin/api/src/mail.rs`), so the one request to an image host cannot be seen here. What can be seen passed: nothing is asked for before the click; after it the browser asks only the ToWhom server, and the app says that images could not be loaded |
-| 5 | PASS | PASS | With a folder to archive to. A new mailbox of the test server has none, and there Archive fails: F2 |
+| 5 | PASS | PASS | A new mailbox of the test server has no folder to archive to: Archive is off there (seen on W); with such a folder it works |
 | 6 | PASS | — | The word stands far down in the text of the message; its row in the list is on the device |
-| 7 | FAIL F1 | FAIL F1 | Everything else in the step held: the message arrived once, 34 s after the server was back, and no list lost a row |
+| 7 | PASS | PASS | The provider was named after 7 s on W and on D; the message arrived once, 23 s and 21 s after the server was back; no list lost a row. The first run on D was red because the step counted drawn rows, and the notice of the outage takes room from the list; it counts the length of the list now |
 | 8 | PASS | — | Reason shown: "The server or your provider refused the message." |
 | 9 | NOT RUN | — | P23.02: needs the live account (`.env.live`) |
 | 10 | — | NOT RUN | P23.02: needs the live account (`.env.live`) |
@@ -57,5 +58,5 @@ Times are single observations.
 
 | # | Severity | Step, surface | Expected | Seen | Owning code | Task |
 |---|---|---|---|---|---|---|
-| F1 | Major | 7, W and D | While the mail server is away the app shows that the provider cannot be reached | During an outage of 1 minute the foot of the sidebar says "Up to date, just now", and the outgoing card says "Waiting for the connection", which names no provider. The account becomes `degraded` only at the third failure in a row; with a cut network `selfhost.spec.ts` measured 135 s and 269 s for that | `DEGRADED_AFTER` in `backend/bin/worker/src/process.rs`; `apps/client/src/features/mail/{syncHealth.ts,OutgoingBar.tsx}` | P23.06 |
-| F2 | Major | 5, W | Archive is offered only where it can work | In a mailbox without an Archive folder the app says "Archived: 1 message" and the row leaves. The server refuses the action (`unsupported`), "Some changes need your attention" appears, and the message is back in the list after about 30 s. It never moved at the provider | `archive_target` in `backend/crates/provider-imap/src/mutate.rs`; `movedBy` in `apps/client/src/features/mail/mailActions.ts` | P23.06 |
+| F1 | Major | 7, W and D | While the mail server is away the app shows that the provider cannot be reached | During an outage of 1 minute the foot of the sidebar says "Up to date, just now", and the outgoing card says "Waiting for the connection", which names no provider. The account becomes `degraded` only at the third failure in a row; with a cut network `selfhost.spec.ts` measured 135 s and 269 s for that | `DEGRADED_AFTER` in `backend/bin/worker/src/process.rs`; `apps/client/src/features/mail/{syncHealth.ts,OutgoingBar.tsx}` | P23.06, closed: the outgoing card and the foot name the provider as soon as the server could not hand the message over, and the account is `degraded` at the second failure in a row, 14 s after the server stopped and 40 s after its network was cut (`wiring.rs`, `delta_idle.rs`, `app-send-outcome.test.tsx`) |
+| F2 | Major | 5, W | Archive is offered only where it can work | In a mailbox without an Archive folder the app says "Archived: 1 message" and the row leaves. The server refuses the action (`unsupported`), "Some changes need your attention" appears, and the message is back in the list after about 30 s. It never moved at the provider | `archive_target` in `backend/crates/provider-imap/src/mutate.rs`; `movedBy` in `apps/client/src/features/mail/mailActions.ts` | P23.06, closed: Archive is off, by button, key and swipe, in a mailbox without a folder to archive to (`mail-actions.test.ts`, `commands-ui.test.tsx`) |

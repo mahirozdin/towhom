@@ -1,6 +1,6 @@
 # P23 — Live acceptance: task specifications
 
-> Last updated: 2026-12-27 — P23.05, P23.01
+> Last updated: 2026-12-28 — P23.06, P23.05, P23.01
 > Source: owner-approved live MVP plan and decisions of 2026-12-24; [live run of 2026-12-24](../../quality/live-gmail-2026-12-24.md); code at `b7cbe69` · Owner of: the scope, first red tests and acceptance of P23.01–P23.04, and the numbered live acceptance checklist
 
 P23 answers one question with evidence: can a person use ToWhom for a real mailbox for a day, without losing mail or
@@ -288,8 +288,8 @@ mailbox can be connected, read, searched, sorted and answered from start to end,
 **Before a live run (all required)**
 
 1. P20.08 is done. In the first live run Gmail reported `THROTTLED` while the old client downloaded every message.
-2. Steps 1–8 passed on the same commit. In the first run F1 and F2 were open and step 4 could not run by design
-   ([record](../../quality/live-acceptance.md)); P23.06 closes the two findings before the live run.
+2. Steps 1–8 passed on the same commit. P23.06 closed F1 and F2, the findings of the first run; step 4 cannot run
+   there by design ([record](../../quality/live-acceptance.md)).
 3. `gmail_audit.py probe` reports no `THROTTLED`; `snapshot` is written; the account's owner is not using the mailbox.
    Then, before the app is connected, `compare` exits 0 with equal unread counts (open acceptance of P23.01b).
 4. The peer has sent four tagged messages: **A** plain text with Turkish letters, an emoji and ₺; **B** HTML with a table and a

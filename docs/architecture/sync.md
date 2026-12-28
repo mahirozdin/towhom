@@ -1,6 +1,6 @@
 # Sync and message operations
 
-> Last updated: 2026-12-27 — P22.36, P22.34, P22.33, P22.32, P20.31, P20 root cause
+> Last updated: 2026-12-28 — P23.06, P22.36, P22.34, P22.33, P22.32, P20.31, P20 root cause
 > Source: blueprint §8.1–§8.6 · Owner of: the two sync planes, initial and delta sync, jobs/idempotency, offline commands and conflicts, sending/scheduled send/snooze, local cache/search/threading/attachments
 
 Related decisions: [ADR-0006 canonical IDs, threading, draft and sync protocol](../adr/0006-canonical-ids-threading-sync-protocol.md) ·
@@ -97,7 +97,7 @@ The [`worker`](../../backend/bin/worker/src/lib.rs) library runs the P8.07 piece
 - **Connection state (P20.13, [ADR-0033](../adr/0033-mailbox-credential-renewal.md)):** the sign-in runs with the first command, so the state comes from the task's result, not from the connector. `Worker` writes it behind the lease fence, only when it changes, together with one `account.updated` change and one webhook event (the code only).
   - A cycle whose delta succeeded → `connected`; user work alone says nothing.
   - One refused mailbox sign-in → `auth_required`, whoever meets it: the listing, an action, the Sent check, a submission, the backfill or the wait for a notice. The task ends, the lease is released, nobody claims the account until the credential is renewed. The job goes back unrun and the send keeps its attempts; scheduled sends wait. An adapter presents a refused credential once, on whichever connection. While the database does not take the state, the lease is kept.
-  - 3 provider failures in a row [PROPOSED] (`DEGRADED_AFTER`) → `degraded`, retried as before.
+  - 2 provider failures in a row [PROPOSED] (`DEGRADED_AFTER`) → `degraded` (P23.06). The first one may be only a connection the provider closed, so the next attempt comes after 5 s [TARGET] (`first_retry_after`), on a new connection; after a throttling answer and every later failure the pause is 30 s. A [lost wait](providers.md#a-wait-that-lost-its-connection-p2306) starts the count soon. Measured once each on the local live kit: 14 s after the mail server stopped, 40 s after its network was cut.
   - A vault, key or database failure, a lost lease and a shutdown write nothing.
   - A refusal by the **submission** server alone fails that attempt of the send and leaves the account as it is [PROPOSED].
   - A withdrawn OAuth grant or a missing credential cancels the scheduled sends, then → `auth_required`.

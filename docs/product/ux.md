@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-27 — P22.37, P22.36, P22.35, P22.34, P22.33, P22.32, P22.31, P22.30, P22.22, P20.26, P22.21, P22.20, P22.19, P22.18, P22.17, P22.16, P22.15, P22.13, P22.12, P22.10, P20.25, P22.08, P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
+> Last updated: 2026-12-28 — P23.06, P22.37, P22.36, P22.35, P22.34, P22.33, P22.32, P22.31, P22.30, P22.22, P20.26, P22.21, P22.20, P22.19, P22.18, P22.17, P22.16, P22.15, P22.13, P22.12, P22.10, P20.25, P22.08, P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -435,6 +435,7 @@ the [notices](#notices) (`features/mail/OutgoingBar.tsx`, on every screen) says 
 | Will be sent in a moment, with the seconds left | Undo Send runs | Undo: the composer is back with the text |
 | Sending… | the server has it, or takes it now | — |
 | Waiting for the connection | a try did not get through | Undo |
+| Your mail provider cannot be reached (P23.06) | the server answered that it found no provider, or the mailbox is `degraded` | Undo while it is still on this device |
 | Waits until you sign in to this mailbox again (P22.34) | the provider refused the sign-in of the mailbox; the message leaves once it is renewed | Undo while it is still on this device |
 | Sent. Your provider accepted the message (10 s) | the provider accepted it; never "delivered" | — |
 | Not sent, with the reason | refused by the server or the provider, or the draft was changed elsewhere | Edit and send again (a new draft with the same recipients, text and files), Dismiss |
@@ -665,7 +666,7 @@ says the state in a few words with a dot and opens the details in a dialog; over
 problem that is not one mailbox's sign-in or an unsent message, which have their own place; a hidden status tells every change
 to screen readers. The **state** is, most urgent first: Offline (no response at all), The ToWhom server is not available
 (the backend answered 5xx / 429), Sign in again (401/403), A mail provider is having problems (the backend reports a
-mailbox `degraded`), Some changes need your attention (a rolled-back change, a mailbox that needs sign-in), Syncing…, or
+mailbox `degraded`, or a message waits because the server could not reach its provider, P23.06), Some changes need your attention (a rolled-back change, a mailbox that needs sign-in), Syncing…, or
 Up to date — with **Last synced** (the stalest active mailbox; "never on this device" until one run succeeded; kept in
 the store across restarts) and how many changes wait to be sent; a plain-words explanation says what still works and
 that nothing is lost. **Retry now** runs every mailbox's sync at once, and so do the connection coming back and the first sync
@@ -820,7 +821,8 @@ Locked by `apps/client/tests/{app-states,app-waiting}.test.tsx`, `apps/client/e2
   the notice counts the rest. An Undo that failed says so and stays.
 - **Archive and Delete work only where they change something (P22.17):** not Delete in Trash, not Archive for a message
   that is already archived. The buttons keep their place there and are off (P22.32), so a second click on Archive never meets
-  Delete. Their keys do nothing, and in a mixed selection only the messages that move are counted.
+  Delete. Their keys do nothing, and in a mixed selection only the messages that move are counted. A mailbox without a folder to
+  archive to (no Archive, and no All Mail of Gmail) never offers Archive: the server would refuse it (P23.06).
 - **Lists tell the truth (P22.32):** a row whose headers are on their way shows two grey lines and says "Loading message…";
   "(unknown sender)" and "(no subject)" are only for mail that has none, or whose headers the server cannot give. The Sent view
   and the provider's Sent and Drafts folders name the recipients ("To: …", else Cc and Bcc, else "No recipient"), also when

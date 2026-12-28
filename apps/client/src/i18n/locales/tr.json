@@ -284,6 +284,7 @@
   "mail.outgoing.countdown": "Geri almak için {seconds} sn.",
   "mail.outgoing.sending": "Gönderiliyor…",
   "mail.outgoing.waiting": "Bağlantı bekleniyor. Bağlantı gelince bir kez gönderilir.",
+  "mail.outgoing.provider": "Posta sağlayıcınıza ulaşılamıyor. Sağlayıcı yeniden yanıt verince ileti bir kez gönderilir.",
   "mail.outgoing.signIn": "Bu posta kutusunda yeniden oturum açılınca gönderilir.",
   "mail.outgoing.sent": "Gönderildi. Sağlayıcınız iletiyi kabul etti.",
   "mail.outgoing.failed": "Gönderilmedi.",

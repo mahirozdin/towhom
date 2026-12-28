@@ -256,7 +256,8 @@ const intentOf = (r: ActionRequest) => ({ kind: r.kind, value: r.value ?? null, 
 
 /**
  * The messages an archive, a delete or a move would take somewhere else (P22.17): Delete in Trash and Archive in Archive change
- * nothing, so they are not offered and never reported as done. Before the folders are known every message counts.
+ * nothing, so they are not offered and never reported as done. Nor is Archive in a mailbox without a folder to archive to:
+ * the server refuses it there (P23.06). Before the folders are known every message counts.
  */
 export function movedBy(r: ActionRequest, targets: readonly StoredMessage[], folders: readonly MailboxFolder[]): StoredMessage[] {
   const roles = new Map<string, ReturnType<typeof rolesIn> | null>();
@@ -268,6 +269,7 @@ export function movedBy(r: ActionRequest, targets: readonly StoredMessage[], fol
       roles.set(m.accountId, own);
     }
     if (own === null) return true;
+    if (r.kind === 'archive' && own.archive === null && own.all === null) return false;
     return foldersAfter(r, m, own).join('\n') !== [...m.folderIds].sort().join('\n');
   });
 }
