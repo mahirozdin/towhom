@@ -3732,9 +3732,7 @@ async fn sends_leave_while_the_folder_listing_fails() {
     drop(w);
     immediate_send(&pool, &env, 1, T0).await;
     immediate_send(&pool, &env, 2, T0 + 60_000).await;
-    now.store(T0 + 11_000, Ordering::SeqCst);
     env.list_down.store(true, Ordering::SeqCst);
-    env.calls.take();
     let a = process_with(
         &pool,
         "worker-a",
@@ -3743,6 +3741,11 @@ async fn sends_leave_while_the_folder_listing_fails() {
         CountingBodies::default(),
         Duration::from_secs(600),
     );
+    // The first failure is checked again soon (P23.06); the long pause comes after the second one. Nothing is due yet.
+    assert!(matches!(drive_once(&a).await, Ended::Failed(_)));
+    assert_eq!(env.fake.sent_count(&account()), 0);
+    now.store(T0 + 11_000, Ordering::SeqCst);
+    env.calls.take();
     let lease = a.claim().await.unwrap().pop().expect("lease");
     let (stop, stopped) = watch::channel(false);
     let driven = tokio::spawn({
