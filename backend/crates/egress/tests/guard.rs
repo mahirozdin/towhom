@@ -616,6 +616,51 @@ async fn many_silent_addresses_end_with_the_total_deadline() {
     assert!((2..=egress::MAX_CONNECTING).contains(&open), "{open}");
 }
 
+/// P23 root cause: accepting TCP proves nothing. The address that gets through what the caller needs wins, and the others,
+/// refused, silent or accepting without a word, only cost their turn.
+#[tokio::test]
+async fn an_address_wins_only_once_the_caller_can_use_it() {
+    let first = tokio::net::TcpListener::bind("127.64.0.1:0").await.unwrap();
+    let port = first.local_addr().unwrap().port();
+    let _others = [
+        tokio::net::TcpListener::bind(("127.64.0.2", port)).await,
+        tokio::net::TcpListener::bind(("127.64.0.3", port)).await,
+    ]
+    .map(Result::unwrap);
+    let addresses = vec!["127.64.0.1", "127.64.0.2", "127.64.0.3"];
+    let policy = EgressPolicy::from_operator_config(Deployment::SelfHosted, &["127.0.0.0/8"]);
+    let g = EgressGuard::with_resolver(
+        policy.unwrap(),
+        Scripted::new(vec![Answer::Addrs(addresses)]),
+    );
+    let target = g.resolve_host("mail.example.com", port).await.unwrap();
+    let last = |tcp: &tokio::net::TcpStream| match tcp.peer_addr().unwrap().ip() {
+        IpAddr::V4(v4) => v4.octets()[3],
+        IpAddr::V6(_) => unreachable!(),
+    };
+
+    // One without a word, one that is refused, one that works.
+    let won = g
+        .connect_ready(&target, async |tcp| match last(&tcp) {
+            1 => std::future::pending().await,
+            2 => Err(2),
+            n => Ok(n),
+        })
+        .await;
+    assert_eq!(won, Ok(Ok(3)));
+
+    // None works: the caller hears about the first one, also when that one is found out last.
+    let lost = g
+        .connect_ready(&target, async |tcp| {
+            let n = last(&tcp);
+            let slow = Duration::from_millis(if n == 1 { 2_500 } else { 0 });
+            tokio::time::sleep(slow).await;
+            Err::<(), _>(n)
+        })
+        .await;
+    assert_eq!(lost, Ok(Err(1)));
+}
+
 /// P23 review r1: the kernel is told to give a silent peer up. That it does so is measured on a cut network by
 /// `backend/bin/worker/tests/outage.rs`.
 #[cfg(target_os = "linux")]

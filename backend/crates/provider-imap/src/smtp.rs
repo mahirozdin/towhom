@@ -891,6 +891,51 @@ impl fmt::Debug for SmtpSession {
     }
 }
 
+/// Secures one accepted connection (implicit TLS, or STARTTLS before anything else) and reads the greeting and the extensions
+/// with `EHLO` over TLS. An address that fails here is not usable; the guard goes on with the others.
+async fn secure(
+    tcp: TcpStream,
+    host: &str,
+    security: Security,
+    trust: &TlsTrust,
+    config: &SmtpConfig,
+) -> SmtpResult<(SmtpWire<TlsStream<TcpStream>>, SmtpExtensions)> {
+    let tls = match security {
+        Security::ImplicitTls => handshake(trust, host, tcp)
+            .await
+            .map_err(|_| SmtpError::TlsHandshake)?,
+        Security::StartTls => {
+            let mut plain = SmtpWire::new(tcp, config);
+            greeting(&mut plain).await?;
+            let ext = ehlo(&mut plain, &config.helo_name).await?;
+            if !ext.has("STARTTLS") {
+                return Err(SmtpError::StartTlsUnavailable);
+            }
+            let reply = plain.command(b"STARTTLS\r\n").await.map_err(|e| match e {
+                SmtpError::Protocol => SmtpError::StartTlsRefused,
+                other => other,
+            })?;
+            if reply.code != 220 {
+                return Err(SmtpError::StartTlsRefused);
+            }
+            // Anything already received belongs to the plaintext phase (CVE-2011-0411 class).
+            if plain.buffered() > 0 {
+                return Err(SmtpError::StartTlsInjection);
+            }
+            handshake(trust, host, plain.into_stream())
+                .await
+                .map_err(|_| SmtpError::TlsHandshake)?
+        }
+    };
+    let mut wire = SmtpWire::new(tls, config);
+    if security == Security::ImplicitTls {
+        greeting(&mut wire).await?;
+    }
+    // Pre-TLS extensions are discarded (RFC 3207 §4.2).
+    let ext = ehlo(&mut wire, &config.helo_name).await?;
+    Ok((wire, ext))
+}
+
 impl SmtpSession {
     /// Refuses port 25, resolves and checks `server.host` through the SSRF guard, connects to the pinned
     /// addresses only, secures the connection (implicit TLS, or STARTTLS before anything else) and reads the
@@ -909,41 +954,8 @@ impl SmtpSession {
         }
         let attempt = async {
             let target = guard.resolve_host(&server.host, server.port).await?;
-            let tcp = guard.connect(&target).await?;
-            let tls = match server.security {
-                Security::ImplicitTls => handshake(trust, target.host(), tcp)
-                    .await
-                    .map_err(|_| SmtpError::TlsHandshake)?,
-                Security::StartTls => {
-                    let mut plain = SmtpWire::new(tcp, &config);
-                    greeting(&mut plain).await?;
-                    let ext = ehlo(&mut plain, &config.helo_name).await?;
-                    if !ext.has("STARTTLS") {
-                        return Err(SmtpError::StartTlsUnavailable);
-                    }
-                    let reply = plain.command(b"STARTTLS\r\n").await.map_err(|e| match e {
-                        SmtpError::Protocol => SmtpError::StartTlsRefused,
-                        other => other,
-                    })?;
-                    if reply.code != 220 {
-                        return Err(SmtpError::StartTlsRefused);
-                    }
-                    // Anything already received belongs to the plaintext phase (CVE-2011-0411 class).
-                    if plain.buffered() > 0 {
-                        return Err(SmtpError::StartTlsInjection);
-                    }
-                    handshake(trust, target.host(), plain.into_stream())
-                        .await
-                        .map_err(|_| SmtpError::TlsHandshake)?
-                }
-            };
-            let mut wire = SmtpWire::new(tls, &config);
-            if server.security == Security::ImplicitTls {
-                greeting(&mut wire).await?;
-            }
-            // Pre-TLS extensions are discarded (RFC 3207 §4.2).
-            let ext = ehlo(&mut wire, &config.helo_name).await?;
-            Ok::<_, SmtpError>((wire, ext))
+            let open = |tcp| secure(tcp, target.host(), server.security, trust, &config);
+            guard.connect_ready(&target, open).await?
         };
         let (wire, ext) = tokio::time::timeout(config.connect_timeout, attempt)
             .await

@@ -98,21 +98,23 @@ impl<R: Resolve> GuardedFetch<R> {
         accept: &str,
         form: Option<&'static str>,
     ) -> Result<(hyper::Response<Incoming>, Driver), FetchError> {
-        let tcp = self
-            .guard
-            .connect(url.target())
-            .await
-            .map_err(egress_error)?;
         if url.url().scheme() == "https" {
             let name = ServerName::try_from(url.target().host().to_owned())
                 .map_err(|_| FetchError::Refused)?;
+            let handshake = |tcp| self.tls.connect(name.clone(), tcp);
             let tls = self
-                .tls
-                .connect(name, tcp)
+                .guard
+                .connect_ready(url.target(), handshake)
                 .await
+                .map_err(egress_error)?
                 .map_err(|_| FetchError::Failed)?;
             exchange(tls, method, url, accept, form).await
         } else {
+            let tcp = self
+                .guard
+                .connect(url.target())
+                .await
+                .map_err(egress_error)?;
             exchange(tcp, method, url, accept, form).await
         }
     }

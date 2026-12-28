@@ -101,21 +101,23 @@ impl<R: Resolve> GuardedWebhookTransport<R> {
             .resolve_url(request.url, self.schemes)
             .await
             .map_err(egress_error)?;
-        let tcp = self
-            .guard
-            .connect(url.target())
-            .await
-            .map_err(egress_error)?;
         if url.url().scheme() == "https" {
             let name = ServerName::try_from(url.target().host().to_owned())
                 .map_err(|_| TransportError::Refused)?;
+            let handshake = |tcp| self.tls.connect(name.clone(), tcp);
             let tls = self
-                .tls
-                .connect(name, tcp)
+                .guard
+                .connect_ready(url.target(), handshake)
                 .await
+                .map_err(egress_error)?
                 .map_err(|_| TransportError::Failed)?;
             exchange(tls, &url, request).await
         } else {
+            let tcp = self
+                .guard
+                .connect(url.target())
+                .await
+                .map_err(egress_error)?;
             exchange(tcp, &url, request).await
         }
     }

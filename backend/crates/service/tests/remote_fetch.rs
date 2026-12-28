@@ -14,10 +14,12 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use egress::{Deployment, EgressGuard, EgressPolicy, Resolve};
+use events::webhooks::{WebhookRequest, WebhookTransport};
 use rustls::ServerConfig;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use service::remote::{FetchError, ONE_CLICK_BODY, RemoteFetch, RemoteLimits};
 use service::remote_http::GuardedFetch;
+use service::webhook_http::GuardedWebhookTransport;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio_rustls::TlsAcceptor;
@@ -546,4 +548,66 @@ async fn the_jmap_well_known_probe_sends_no_credential_and_follows_nothing() {
     ] {
         assert_eq!(jmap_present(status), expected, "{status}");
     }
+}
+
+/// Two addresses for every name; the first one accepts TCP and closes, so it never gets through TLS.
+struct Two;
+
+impl Two {
+    const DEAD_END: [u8; 4] = [127, 74, 0, 3];
+
+    async fn guard(port: u16) -> EgressGuard<Self> {
+        let dead_end =
+            tokio::net::TcpListener::bind(std::net::SocketAddr::from((Self::DEAD_END, port)))
+                .await
+                .unwrap();
+        tokio::spawn(async move { while dead_end.accept().await.is_ok() {} });
+        let policy =
+            EgressPolicy::from_operator_config(Deployment::SelfHosted, &["127.0.0.0/8"]).unwrap();
+        EgressGuard::with_resolver(policy, Self)
+    }
+}
+
+impl Resolve for Two {
+    async fn lookup(&self, _: &str, port: u16) -> std::io::Result<Vec<std::net::SocketAddr>> {
+        Ok([Self::DEAD_END, [127, 0, 0, 1]]
+            .map(|ip| (ip, port).into())
+            .to_vec())
+    }
+}
+
+/// P23 root cause: an address that accepts TCP but not TLS does not hide the server behind it, neither for an image and an
+/// unsubscribe nor for a webhook, and each request is sent once.
+#[tokio::test]
+async fn an_address_that_does_not_get_through_tls_leaves_its_turn_to_the_next() {
+    let (cert, acceptor) = cert();
+    let (server, port) = Server::https(
+        |_, _| {
+            Some(reply(
+                "200 OK",
+                &[("Content-Length", PNG.len().to_string())],
+                PNG,
+            ))
+        },
+        acceptor.clone(),
+    )
+    .await;
+    let url = format!("https://list.test:{port}/a.png");
+    let fetch =
+        GuardedFetch::with_guard(Two::guard(port).await).with_only_roots(vec![cert.clone()]);
+    assert_eq!(fetch.fetch_image(&url, &limits()).await.unwrap(), PNG);
+    fetch.one_click(&url, &limits()).await.unwrap();
+    assert_eq!(server.requests().len(), 2);
+
+    let (server, port) =
+        Server::https(|_, _| Some(reply("204 No Content", &[], b"")), acceptor).await;
+    let hook =
+        GuardedWebhookTransport::with_guard(Two::guard(port).await).with_only_roots(vec![cert]);
+    let request = WebhookRequest {
+        url: &format!("https://list.test:{port}/hook"),
+        headers: Vec::new(),
+        body: b"{}",
+    };
+    assert_eq!(hook.post(&request).await.unwrap().status, 204);
+    assert_eq!(server.requests().len(), 1);
 }

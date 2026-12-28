@@ -18,7 +18,7 @@ mod support;
 use std::time::Duration;
 
 use domain::id::OperationId;
-use egress::{AddressClass, EgressError, EgressGuard, EgressPolicy};
+use egress::{AddressClass, Deployment, EgressError, EgressGuard, EgressPolicy, Resolve};
 use provider_core::ProviderErrorKind;
 use provider_imap::{
     Credentials, Envelope, OutgoingMessage, Security, SmtpConfig, SmtpError, SmtpServer,
@@ -426,4 +426,48 @@ async fn final_reply_rejections_are_definite() {
         }
     );
     assert!(srv.payloads().is_empty());
+}
+
+/// Two addresses for every name; the first one accepts TCP and closes, so it never gets through TLS.
+struct Two;
+
+impl Two {
+    const DEAD_END: [u8; 4] = [127, 74, 0, 1];
+
+    async fn guard(port: u16) -> EgressGuard<Self> {
+        let dead_end =
+            tokio::net::TcpListener::bind(std::net::SocketAddr::from((Self::DEAD_END, port)))
+                .await
+                .unwrap();
+        tokio::spawn(async move { while dead_end.accept().await.is_ok() {} });
+        let policy =
+            EgressPolicy::from_operator_config(Deployment::SelfHosted, &["127.0.0.0/8"]).unwrap();
+        EgressGuard::with_resolver(policy, Self)
+    }
+}
+
+impl Resolve for Two {
+    async fn lookup(&self, _: &str, port: u16) -> std::io::Result<Vec<std::net::SocketAddr>> {
+        Ok([Self::DEAD_END, [127, 0, 0, 1]]
+            .map(|ip| (ip, port).into())
+            .to_vec())
+    }
+}
+
+/// P23 root cause: an address that accepts TCP but is no submission server does not hide the one behind it.
+#[tokio::test]
+async fn an_address_that_does_not_get_through_tls_leaves_its_turn_to_the_next() {
+    let cert = test_cert(&[HOST]);
+    for (tls, security) in [
+        (starttls(), Security::StartTls),
+        (ServerTls::Implicit, Security::ImplicitTls),
+    ] {
+        let srv = start(SmtpScript::new(tls, FULL), &cert).await;
+        let guard = Two::guard(srv.port).await;
+        let server = server(srv.port, security);
+        let mut s = SmtpSession::connect(&guard, &server, &cert.trust(), config())
+            .await
+            .expect("the second address");
+        s.login(&creds()).await.expect("login");
+    }
 }

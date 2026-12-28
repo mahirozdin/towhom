@@ -599,6 +599,7 @@ checksum = "1aaf95b3e5c8f23aa320147307562d361db0ae0d51242340f558153b4eb2439b"
 name = "egress"
 version = "0.0.0"
 dependencies = [
+ "futures-util",
  "socket2",
  "tokio",
  "url",
