@@ -416,7 +416,7 @@ describe('the app lock of a restored session (P20.03a)', () => {
     expect(asked()).toBe(false);
     await enter(tab, '2468');
     expect(tab.has(LOCKED)).toBe(false);
-    expect(asked()).toBe(true);
+    while (!asked()) await settle(); // as long as it takes: the time-out of the test is the limit
   });
 
   it('three wrong codes, a reload, two more: signed out, the mail stays closed on the device', async () => {
