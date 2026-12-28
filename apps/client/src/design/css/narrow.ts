@@ -15,6 +15,7 @@ export const narrowCss = `
   .pane-header { padding-inline-start: 1rem; }
   .inbox-account { max-inline-size: 6.5rem; }
   .reminder-hint, .reminders > .reminder-error { padding-inline: 1rem; }
+  .workspace[data-layout="three"][data-sidebar="closed"] .pane-title { font-size: var(--font-size-lg); }
   .unified-filter-text { display: none; }
   .unified-filter { padding-inline: 0.5rem; }
 }

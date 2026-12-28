@@ -1062,6 +1062,11 @@ export function App({
     };
   }, [signedIn, api, organizationId, mailStore, pending, surface, openDrafts, publicComputer, confirmWipe, startSignIn, kickMail]);
   const unlocked = useCallback(() => setStartLocked(false), []);
+  /** On the web an empty address is the server of this page: it says itself who it is (P22.37). A shell has none. */
+  const ownServer = useMemo(() => (surface.devicePlatform() !== 'web' || !pageOrigin ? undefined : {
+    host: new URL(endpointFor({ kind: 'official' }, pageOrigin).httpBase).host,
+    ask: (signal: AbortSignal) => connectToServer('', { store: addresses, pageOrigin, remember: false, signal, ...(fetchFn ? { fetch: fetchFn } : {}) }),
+  }), [surface, pageOrigin, addresses, fetchFn]);
   const waiting = aside || (startStep !== 'ready' && !signedIn);
   return (
     <main id="app-root" data-backend={backend}>
@@ -1089,6 +1094,7 @@ export function App({
             signInError={signInError}
             initialAddress={resumeCheck && resumeAddress !== null ? resumeAddress : addressText(addresses.load())}
             defaultServer={addresses.defaultServer()}
+            ownServer={ownServer}
             above={
               <>
                 {deletionPage ? <AccountDeletionInfo /> : null}

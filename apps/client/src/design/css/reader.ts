@@ -75,6 +75,10 @@ ${under}
 .workspace[data-layout="one"] .reader-from .reader-address { display: block; }
 /* under the addresses, in line with them: beside them it breaks an ordinary address (P22.20) */
 .workspace[data-layout="one"] .reader-date { order: 1; flex: 1 1 100%; margin-block: 0; margin-inline-start: 3rem; }
+@media (max-width: 47.9375rem) {
+  .workspace[data-layout="two"] .reader-from .reader-address { display: block; }
+  .workspace[data-layout="two"] .reader-date { order: 1; flex: 1 1 100%; margin-block: 0; margin-inline-start: 3rem; }
+}
 .workspace[data-layout="one"] .reply-actions { gap: 0.375rem; padding: 0.5rem 0.5rem max(0.5rem, env(safe-area-inset-bottom)); }
 .workspace[data-layout="one"] .reply-actions .btn { flex: 1 1 auto; padding-inline: 0.5rem; }
 

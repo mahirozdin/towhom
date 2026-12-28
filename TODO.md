@@ -747,7 +747,7 @@ Full specification per task: [p22-design.md](docs/development/live-mvp/p22-desig
 - [x] **P22.34 — What waits, what was sent, what failed.** Offline changes wait for minutes after the connection is back while the foot says "Up to date"; an archived row comes back on a slow line. [Points](docs/development/live-mvp/p22-walk-2.md#p2234--what-waits-what-was-sent-what-failed). Kritik yol.
 - [x] ⛓P22.31 **P22.35 — A conversation can be read and answered in place.** Reply under an expanded middle message goes to another person; what was read there stays unread; no key scrolls a message opened with J. [Points](docs/development/live-mvp/p22-walk-2.md#p2235--a-conversation-can-be-read-and-answered-in-place).
 - [x] **P22.36 — The composer says the right thing.** The sender name is never asked for; a scheduled send is confirmed with "Send". [Points](docs/development/live-mvp/p22-walk-2.md#p2236--the-composer-says-the-right-thing).
-- [ ] **P22.37 — Snooze, sign-in and narrow heads.** One's own server is called the official cloud; squeezed rows; two equal snooze times on a Sunday. [Points](docs/development/live-mvp/p22-walk-2.md#p2237--snooze-sign-in-and-narrow-heads).
+- [x] **P22.37 — Snooze, sign-in and narrow heads.** One's own server is called the official cloud; squeezed rows; two equal snooze times on a Sunday. [Points](docs/development/live-mvp/p22-walk-2.md#p2237--snooze-sign-in-and-narrow-heads).
 
 ### Kabul kriterleri
 - The specification is in the detail file before the first task starts.

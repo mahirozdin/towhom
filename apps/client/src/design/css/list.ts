@@ -10,7 +10,8 @@ export const listCss = `
 .pane-title { flex: 0 1 auto; min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--font-size-xl); line-height: 1.4; font-weight: var(--font-weight-semibold); letter-spacing: -0.015em; }
 .pane-title:focus-visible { outline-offset: -2px; }
 /* The native select lies over its text and icon: it is what is clicked, focused and read. */
-.unified-filter { position: relative; flex: 0 1 auto; min-inline-size: 0; font-weight: var(--font-weight-regular); color: var(--color-text-muted); }
+/* its text gives way before the title does (P22.37) */
+.unified-filter { position: relative; flex: 0 1000 auto; min-inline-size: 0; font-weight: var(--font-weight-regular); color: var(--color-text-muted); }
 .unified-filter-text { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* The list head also holds the menu button and New message then: the title needs the room (as below 1280 px, narrow.ts). */
 .workspace[data-layout="three"][data-sidebar="closed"] .unified-filter-text { display: none; }
@@ -61,6 +62,9 @@ export const listCss = `
 .inbox-account > span:last-child, .inbox-sender, .inbox-subject, .inbox-snippet { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .inbox-state { white-space: normal; overflow-wrap: anywhere; }
 .inbox-state > .inbox-reason { display: block; }
+/* a row of a reminder has no date: the mailbox stands there, and the state has the whole line (P22.37) */
+:root:not([data-density="compact"]) .reminder-item .inbox-account { grid-row: 1; }
+:root:not([data-density="compact"]) .reminder-item .inbox-state { grid-column: 2 / 4; }
 .inbox-date { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .inbox-star { color: var(--color-star); }
 .inbox-importance { white-space: nowrap; }

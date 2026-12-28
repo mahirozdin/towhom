@@ -106,9 +106,13 @@ export function ReconnectMailbox({ accountId, providerPreset, state, inDialog, o
         <button type="button" className="btn btn-primary" disabled={busy} onClick={authorize}>{t('onboarding.microsoft.signIn')}</button>
       ) : (
         <form onSubmit={submit} noValidate>
-          {preset.method === 'app_password' ? (
-            <p>{t(preset.guide === 'gmail' ? 'onboarding.gmail.createPassword.body' : `onboarding.password.${preset.key as 'icloud'}.steps`)}</p>
-          ) : null}
+          {preset.guide === 'gmail' ? (
+            <ol className="steps">
+              <li><div><b>{t('onboarding.gmail.steps.open')}</b></div></li>
+              <li><div><b>{t('onboarding.gmail.steps.name')}</b></div></li>
+              <li><div><b>{t('onboarding.gmail.steps.copy')}</b><span className="muted">{t('onboarding.gmail.steps.copyHint')}</span></div></li>
+            </ol>
+          ) : preset.method === 'app_password' ? <p>{t(`onboarding.password.${preset.key as 'icloud'}.steps`)}</p> : null}
           {preset.passwordPage ? (
             <a className="btn btn-secondary" href={preset.passwordPage} target="_blank" rel="noopener noreferrer"><Icon of={externalLink} />{t('onboarding.password.open')}</a>
           ) : null}

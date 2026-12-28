@@ -1,6 +1,6 @@
 # Client architecture — one codebase, six surfaces
 
-> Last updated: 2026-12-27 — P22.35, P22.32, P22.31, P22.30, P22.29, P22.25, P22.19, P22.17, P22.13, P22.12, P22.08, P22.07, P22.06, P22.04, P22.03, P22.02, P22.01, P21.18, P21.14, P20.18, P21.12, P21.10, P21.09, P21.03, P21.08, P21.05
+> Last updated: 2026-12-27 — P22.37, P22.35, P22.32, P22.31, P22.30, P22.29, P22.25, P22.19, P22.17, P22.13, P22.12, P22.08, P22.07, P22.06, P22.04, P22.03, P22.02, P22.01, P21.18, P21.14, P20.18, P21.12, P21.10, P21.09, P21.03, P21.08, P21.05
 > Source: blueprint §6.1–§6.6 · Owner of: ToWhom's single TypeScript/React client, its shells, surface matrix, client rules, local storage/offline, HTML mail rendering and notifications.
 
 Related: [system overview](overview.md) · [sync](sync.md) · [data model (client SQLite schema)](data-model.md) · [threat model](../security/threat-model.md) · [performance budget](../benchmarks/performance-budget.md)
@@ -83,7 +83,8 @@ The mobile shell choice (Capacitor) and the local store on mobile web views rema
   credentials, query or fragment) and remembers a custom address in local storage (blocked or tampered storage reads
   as official); `connect.ts` binds the network layer to it and runs `handshake.ts` (`GET /v1/capabilities`: a TLS or
   network failure = unreachable, a non-capabilities answer = not ToWhom, no shared API minor = incompatible; a custom
-  server is never shown as official), and only a verified address is remembered — by the latest remembering check
+  server is never shown as official; on the web the sign-in screen asks the page's own server the same when it opens, only to
+  name it: nothing is kept, P22.37), and only a verified address is remembered — by the latest remembering check
   only: per store object (P6.13) and across tabs on one origin via a shared check token in the same storage
   (`towhom.serverAddress.check`, freed when its check ends; P6.16). `signIn.ts` is the client OIDC leg:
   PKCE S256 + 256-bit `state`, `PlatformAdapter.openSystemBrowser` to the backend's `/v1/auth/authorize` (web: the
@@ -166,7 +167,8 @@ The mobile shell choice (Capacitor) and the local store on mobile web views rema
   opens (`features/reminders/reminderLoads.ts`, one load at a time), then after the user's own change there and after a
   [hint](sync.md#message-envelopes-p1622) that concerns them: a send that moved, a mailbox that came or went, the connection
   being back, new mail while a follow-up waits. Any other list refresh asks at most once per five minutes (30 s after a
-  failed load), so a change made on another device can show that much later.
+  failed load), so a change made on another device can show that much later. The answer to a new snooze or follow-up is shown before
+  the lists are read again, an answer of the lists that was asked for before it is dropped, and the end of a snooze asks for them (P22.37).
 - **Search in the shipped app (P21.03):** `mailArea.tsx` hands over the server search and `createEnvelopeReader`
   (`sync/envelopes.ts`). The server is asked once per submitted search and mailbox; a refresh keeps its answer and a
   request on its way, and repeats only a failed one. `LocalStore.matchHeld` says which hits the device holds: those are

@@ -6,6 +6,8 @@
 //   * the build's own server, self-hosted and new to this device: it is shown first with the field for its setup code;
 //   * a failed check opens the address form with the error and the typed address; a changed address opens no browser;
 //   * the setup code of a remembered server is behind a button, and the official cloud never has one;
+//   * P22.37: the server a web page comes from is asked when the screen opens: nothing about the cloud before it said so, its
+//     name and the setup code after, its host when it does not answer;
 //   * an expired session says that the mail is locked, without a number; data goes only after a question.
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -162,6 +164,97 @@ describe('one click to the browser (P22.06)', () => {
     expect(s.find(FIELD)).toBeNull();
     await s.press(GO);
     expect(s.calls).toHaveLength(1);
+  });
+});
+
+describe('the server a web page comes from (P22.37, live-1)', () => {
+  const own = (over: Partial<SignInScreenProps> = {}) => {
+    const answer: { resolve(s: ServerIdentity): void; reject(e: unknown): void }[] = [];
+    const ask = vi.fn<(signal: AbortSignal) => Promise<ServerIdentity>>(() => new Promise((resolve, reject) => { answer.push({ resolve, reject }); }));
+    return { answer, ask, props: { own: { host: 'app.towhom.example', ask }, ...over } satisfies Partial<SignInScreenProps> };
+  };
+  const server = (s: Awaited<ReturnType<typeof mount>>) => s.find('.signin-server')?.textContent ?? '';
+
+  it('is not called the official cloud before it answered; then it has its name, its host and the field for the setup code', async () => {
+    const o = own();
+    const s = await mount(o.props);
+    expect(server(s)).toContain('app.towhom.example');
+    expect(s.el.innerHTML).not.toMatch(/official/i);
+    expect(s.find(CODE)).toBeNull();
+    const kuzey = await identity('', 'Kuzey Atölye');
+    await s.settle(() => o.answer[0]?.resolve(kuzey));
+    expect(server(s)).toContain('Self-hosted server: Kuzey Atölye');
+    expect(server(s)).toContain('app.towhom.example');
+    expect(s.el.innerHTML).not.toMatch(/official/i);
+    // it was shown first (ADR-0035), so Continue checks it once more and goes on
+    await s.type(CODE, 'twb_3');
+    await s.press(GO);
+    expect(s.calls.map((c) => c.input)).toEqual(['']);
+    await s.settle(() => s.calls[0]?.resolve(kuzey));
+    expect(s.signIn.mock.calls).toEqual([[kuzey, { publicComputer: false, bootstrapCode: 'twb_3' }]]);
+  });
+
+  it('the official cloud says so once it answered', async () => {
+    const o = own();
+    const s = await mount(o.props);
+    const cloud = await identity('', 'ToWhom', true);
+    await s.settle(() => o.answer[0]?.resolve(cloud));
+    expect(server(s)).toContain('Official ToWhom cloud');
+    expect(s.find(CODE)).toBeNull();
+  });
+
+  it('without an answer it is called by its host, and Continue still checks it', async () => {
+    const o = own();
+    const s = await mount(o.props);
+    await s.settle(() => o.answer[0]?.reject(new HandshakeError('unreachable', 'x')));
+    expect(server(s)).toBe('app.towhom.exampleChange');
+    expect(s.el.innerHTML).not.toMatch(/official/i);
+    expect(s.find('[role="alert"]')).toBeNull();
+    await s.press(GO);
+    expect(s.calls).toHaveLength(1);
+  });
+
+  it('another name than the one shown is shown first', async () => {
+    const o = own();
+    const s = await mount(o.props);
+    const kuzey = await identity('', 'Kuzey Atölye');
+    await s.settle(() => o.answer[0]?.resolve(kuzey));
+    await s.press(GO);
+    const other = await identity('', 'Güney');
+    await s.settle(() => s.calls[0]?.resolve(other));
+    expect(s.signIn).not.toHaveBeenCalled();
+    expect(server(s)).toContain('Güney');
+  });
+
+  it('the address form says what an empty address means here', async () => {
+    const o = own();
+    const s = await mount(o.props);
+    const kuzey = await identity('', 'Kuzey Atölye');
+    await s.settle(() => o.answer[0]?.resolve(kuzey));
+    await s.press('[data-action="server-change"]');
+    expect(s.find<HTMLInputElement>(FIELD)?.placeholder).toBe('Self-hosted server: Kuzey Atölye');
+    expect(s.find('form.signin-server')?.textContent).toContain('Leave empty for Kuzey Atölye');
+    expect(s.el.innerHTML).not.toMatch(/official/i);
+  });
+
+  it('nothing is asked where another server or a known one is chosen (I-12), and the question ends with the screen', async () => {
+    const a = own({ initialAddress: 'https://mail.example.org' });
+    await mount(a.props);
+    expect(a.ask).not.toHaveBeenCalled();
+    await act(async () => root?.unmount());
+    host?.remove();
+    const b = own({ defaultServer: 'Kuzey Atölye' });
+    await mount(b.props);
+    expect(b.ask).not.toHaveBeenCalled();
+    await act(async () => root?.unmount());
+    host?.remove();
+    const c = own();
+    await mount(c.props);
+    expect(c.ask).toHaveBeenCalledTimes(1);
+    const signal = c.ask.mock.calls[0]?.[0] as AbortSignal;
+    expect(signal.aborted).toBe(false);
+    await act(async () => root?.unmount());
+    expect(signal.aborted).toBe(true);
   });
 });
 

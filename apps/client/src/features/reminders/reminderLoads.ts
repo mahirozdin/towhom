@@ -11,7 +11,18 @@ export class KeptReminders {
   /** What the store holds, as JSON; null until the server answered: from then on its answers count. */
   private kept: string | null = null;
 
+  private count = 0;
+
   constructor(private readonly store: MailStoreCaller) {}
+
+  /** How often the server took something from here: an answer that was asked for before that does not know it (P22.37). */
+  get changes(): number {
+    return this.count;
+  }
+
+  changed(): void {
+    this.count++;
+  }
 
   /** What an earlier session kept; null when there is nothing or the server answered first. */
   async earlier(): Promise<ReminderView[] | null> {

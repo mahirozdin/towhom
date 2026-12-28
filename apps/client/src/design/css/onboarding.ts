@@ -46,13 +46,6 @@ ${[1, 2, 3, 4, 5, 6].map((n) => `.preset-mark[data-tint="${n}"] { background: va
 .onboarding-text > :is(p, .page-actions) + :is(h2, p) { margin-block-start: 0.75rem; }
 .onboarding [role="status"]:empty { display: none; }
 .onboarding-looking { display: flex; align-items: center; gap: 0.5rem; }
-.steps { display: grid; counter-reset: step; }
-.steps > li { position: relative; display: grid; grid-template-columns: 1.75rem minmax(0, 1fr); gap: 0 0.875rem; padding-block-end: 1.25rem; counter-increment: step; }
-.steps > li:last-child { padding-block-end: 0; }
-.steps > li::before { content: counter(step); display: grid; place-items: center; inline-size: 1.75rem; block-size: 1.75rem; border-radius: 50%; background: var(--color-selected); color: var(--color-accent-text); font-size: min(var(--font-size-sm), 1.125rem); font-weight: var(--font-weight-semibold); }
-.steps > li:not(:last-child)::after { content: ""; position: absolute; inset-block: 2.125rem 0.375rem; inset-inline-start: calc(0.875rem - 1px); inline-size: 2px; background: var(--color-border); }
-.steps > li > div { display: grid; grid-template-columns: minmax(0, 1fr); justify-items: start; gap: 0.5rem; min-inline-size: 0; padding-block-start: 0.1875rem; }
-.steps b { font-weight: var(--font-weight-semibold); }
 .copy-box { padding: 0.75rem 1rem; border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface); font-size: var(--font-size-sm); overflow-wrap: anywhere; }
 .server-grid { display: grid; grid-template-columns: minmax(0, 1fr) 7.5rem 8.25rem; align-items: end; gap: 0.75rem; margin-block-start: 0.375rem; }
 .server-grid + .field-error { margin-block-start: 0.375rem; }

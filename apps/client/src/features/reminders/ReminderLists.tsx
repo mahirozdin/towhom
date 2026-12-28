@@ -82,6 +82,9 @@ function useTime() {
   }, [locale]);
 }
 
+/** A time in a sentence stays on one line. */
+const unbroken = (time: string) => time.replace(/\s/g, '\u00a0');
+
 /** What this device knows of `ids`; null until it was read once. */
 function useStored<T>(ids: readonly (string | null)[], read: (id: string) => Promise<T | null>): ReadonlyMap<string, T | null> | null {
   const key = ids.filter((id) => id !== null).join('\n');
@@ -142,11 +145,11 @@ function ReminderRows({ items, name, load, store, now, account, currentId, onOpe
         const m = r.messageId === null ? null : messages.get(r.messageId) ?? null;
         const from = parseMailbox(m?.envelope?.sender.trim() ?? '');
         const subject = r.threadId ? t('reminders.item.thread') : m?.envelope?.subject || t('reminders.item.noSubject');
-        const status = r.kind === 'followup' ? followupStatus(r, now) : r.state === 'due' ? 'back' : 'until';
+        const status = r.kind === 'followup' ? followupStatus(r, now) : r.state === 'due' || Date.parse(r.dueAt) <= now.getTime() ? 'back' : 'until';
         const undo = r.kind === 'snooze' ? t('reminders.item.unsnooze') : t('reminders.item.stop');
         return (
-          <EntryRow key={r.id} itemClassName="reminder-item" data={{ 'data-reminder-id': r.id, 'data-state': r.state, 'data-status': status }}
-            name={from.name || from.address || t('mail.message.noSender')} subject={subject} state line={<span className="reminder-state">{t(`reminders.status.${status}`, { time: time(r.dueAt) })}</span>}
+          <EntryRow key={r.id} below itemClassName="reminder-item" data={{ 'data-reminder-id': r.id, 'data-state': r.state, 'data-status': status }}
+            name={from.name || from.address || t('mail.message.noSender')} subject={subject} state line={<span className="reminder-state">{t(`reminders.status.${status}`, { time: unbroken(time(r.dueAt)) })}</span>}
             account={account?.(r.accountId)} current={m !== null && m.messageId === currentId} onOpen={m ? () => onOpen(m) : undefined}>
             {r.state === 'pending' || r.state === 'due' ? (
               <button type="button" className="btn btn-quiet" data-action="cancel-reminder" aria-label={named(undo, subject)} onClick={() => onCancel(r.id)}>

@@ -19,6 +19,7 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, type Mock, vi } from 'vitest';
 import { AppShell } from '../src/app/AppShell';
 import { ReconnectContext } from '../src/features/mailboxes/reconnect';
+import { ReconnectMailbox } from '../src/features/mailboxes/ReconnectMailbox';
 import { Onboarding, type OnboardingProps } from '../src/features/onboarding/Onboarding';
 import type { MailboxCallback, OnboardingApi } from '../src/features/onboarding/mailboxConnect';
 import { type AccountSummary, ApiError, type ConnectionState, type Entitlements, type MailProtocol } from '../src/generated/api';
@@ -914,6 +915,51 @@ describe('what happened is said where the user looks (P22.19)', () => {
     expect(document.activeElement).toBe(field);
     await click('Not now');
     expect(document.activeElement?.getAttribute('data-action')).toBe('mailbox-reconnect');
+  });
+});
+
+// P22.37 (docs/development/live-mvp/p22-walk-2.md)
+describe('a Gmail app password again (P22.37)', () => {
+  it.each([
+    ['en', ["Open Google's page", 'Type "ToWhom" as the name and choose "Create"', 'Copy the 16-letter password and come back here']],
+    ['tr', ["Google'ın sayfasını açın", 'Ad olarak "ToWhom" yazıp "Oluştur"u seçin', '16 harfli şifreyi kopyalayıp buraya dönün']],
+  ] as const)('the steps to a new one are three entries of a list (recheck-13, %s)', async (locale, steps) => {
+    const reconnector = { renew: vi.fn(async () => undefined), authorize: vi.fn(), signInAgain: vi.fn(async () => true), returning: () => true, forgetReturn: vi.fn() };
+    const draw = async (preset: string) => {
+      host = document.createElement('div');
+      document.body.append(host);
+      root = createRoot(host);
+      await act(async () => root?.render(
+        <I18nProvider locale={locale}><ReconnectContext value={reconnector}><ReconnectMailbox accountId="a-1" providerPreset={preset} state="auth_required" /></ReconnectContext></I18nProvider>,
+      ));
+    };
+    await draw('gmail');
+    const shown = [...el().querySelectorAll('[data-reconnect] ol.steps > li')].map((li) => li.querySelector('b')?.textContent);
+    expect(shown).toEqual(steps);
+    expect(text()).not.toMatch(/1\. .*2\. /);
+    await act(async () => root?.unmount());
+    host?.remove();
+    await draw('icloud');
+    expect(el().querySelector('ol')).toBeNull();
+  });
+
+  it('the field of a refused password is brought on screen (recheck-14)', async () => {
+    const seen: [string, unknown][] = [];
+    const proto = Element.prototype as { scrollIntoView?: unknown };
+    proto.scrollIntoView = function scrollIntoView(this: Element, how: unknown) { seen.push([this.id, how]); };
+    try {
+      await render(baseProps(fakeApi(['pending'], { connectAccount: async () => { throw apiError(400); } })));
+      await click('iCloud Mail');
+      await type('#password-email', 'ali@icloud.com');
+      await type('#password-secret', 'abcd-efgh');
+      seen.length = 0;
+      await submit('#password-secret');
+      await wait(40);
+      expect(document.activeElement?.id).toBe('password-secret');
+      expect(seen).toContainEqual(['password-secret', { block: 'nearest' }]);
+    } finally {
+      delete proto.scrollIntoView;
+    }
   });
 });
 
