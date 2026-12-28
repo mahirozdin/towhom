@@ -39,6 +39,8 @@ ${[1, 2, 3, 4, 5, 6].map((n) => `.preset-mark[data-tint="${n}"] { background: va
 .onboarding-note .yes .icon { color: var(--color-success); }
 .onboarding-answers { display: grid; gap: 0.5rem; }
 .onboarding-answers .btn { justify-content: space-between; min-block-size: 3.25rem; padding-inline: 1.25rem 1rem; border-radius: var(--radius-lg); text-align: start; }
+.onboarding .input-with-button { flex-wrap: wrap; }
+.onboarding .input-with-button > .input { flex: 1 1 12rem; }
 .onboarding-text { gap: 0.375rem; }
 .onboarding-text h2 { font-weight: var(--font-weight-semibold); }
 .onboarding-text > :is(p, .page-actions) + :is(h2, p) { margin-block-start: 0.75rem; }

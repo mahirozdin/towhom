@@ -14,7 +14,8 @@ import { useT } from '../../i18n/I18nProvider';
 import type { MessageKey } from '../../i18n';
 import type { SenderAddress } from '../../generated/api';
 import { Row } from './parts';
-import { type SenderAliasSource, type SenderList, type SenderProblem, senderProblem, senderText } from './senderAliases';
+import { SenderNameForm } from './SenderNameForm';
+import { type SenderAliasSource, type SenderList, type SenderProblem, senderProblem } from './senderAliases';
 
 export interface SenderAliasesProps {
   source: SenderAliasSource;
@@ -156,28 +157,8 @@ function SenderAccount({ source, accountId, label }: { source: SenderAliasSource
   );
 }
 
-/** Longest name (characters, the contract's limit). */
-const MAX_NAME = 256;
-
 /** The name recipients see with this mailbox's address (P21.07). */
 function SenderName({ own, busy, onSave }: { own: SenderAddress; busy: boolean; onSave(name: string): void }) {
-  const t = useT();
-  const ids = useId();
   const [name, setName] = useState(own.name ?? '');
-  const clean = name.trim();
-  const shown = senderText({ address: own.address, ...(clean ? { name: clean } : {}) });
-  return (
-    <form className="settings-senders-name field" onSubmit={(e) => {
-      e.preventDefault();
-      onSave(clean);
-    }}>
-      <label htmlFor={`${ids}-name`}>{t('settings.senders.name')}</label>
-      <div className="input-with-button">
-      <input id={`${ids}-name`} className="input" name="sender-name" type="text" autoComplete="name" dir="auto" maxLength={MAX_NAME}
-        aria-describedby={`${ids}-preview`} value={name} onChange={(e) => setName(e.target.value)} />
-      <button type="submit" className="btn btn-secondary" data-action="sender-name" disabled={busy || clean === (own.name ?? '')}>{t('settings.senders.name.save')}</button>
-      </div>
-      <p id={`${ids}-preview`} className="field-hint" data-part="sender-preview">{t('settings.senders.name.preview', { sender: shown })}</p>
-    </form>
-  );
+  return <SenderNameForm address={own.address} saved={own.name ?? ''} value={name} onChange={setName} busy={busy} onSave={onSave} />;
 }

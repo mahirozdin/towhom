@@ -288,8 +288,8 @@ interface Composing {
   sendAt?: Date | null;
   /** The send it was before did not go through. */
   failure?: FailedSend | undefined;
-  /** It is written under the message it answers; kept when the composer was closed for another screen. */
-  under?: boolean;
+  /** An answer: the message it stands under while that one is open, else it is a window (P22.36). */
+  under?: string | undefined;
   /** The user made it cover the pane. */
   full?: boolean;
   /** A bar with the subject; the composer stays behind it. */
@@ -308,7 +308,7 @@ interface Away {
 }
 
 /** What a composer that was closed for another screen has again. */
-const sizeOf = ({ under = false, full = false, min = false, failure, from }: Composing) => ({ under, full, min, failure, ...(from ? { from } : {}) });
+const sizeOf = ({ under, full = false, min = false, failure, from }: Composing) => ({ under, full, min, failure, ...(from ? { from } : {}) });
 
 /** A list by the name `data-selection` has for it. */
 const listName = (s: MailboxSelection): string => (s.kind === 'view' ? `view:${s.view}` : `folder:${s.folderId}`);
@@ -348,7 +348,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     const draftId = c.draftId ?? newDraftId();
     focusComposer.current = draftId;
     focusField.current = null;
-    setCompose((before) => ({ under: c.reply !== undefined && c.reply.mode !== 'forward', ...c, draftId, turn: before.turn + 1 }));
+    setCompose((before) => ({ ...c, draftId, turn: before.turn + 1 }));
     setRoomy(false);
     setComposing(true);
   }, []);
@@ -362,8 +362,10 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
   // something else meanwhile: it never replaces what is being written (P20 review r2).
   const answer = (message: StoredMessage, mode: ReplyMode) => {
     const turn = ++paneTurn.current;
+    // in a conversation the open message, which may not be the answered one
+    const under = mode === 'forward' ? undefined : open?.messageId;
     const begin = (remote?: RemoteEnvelope) => startComposing({
-      accountId: message.accountId, reply: knownOriginal(remote ? { ...message, envelope: remote.envelope } : message, mode),
+      under, accountId: message.accountId, reply: knownOriginal(remote ? { ...message, envelope: remote.envelope } : message, mode),
       rest: loadReplyContext(store, bodySource, message, mode, listAttachments, remote),
     });
     if (!message.remoteOnly) {
@@ -449,7 +451,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     if (layout === 'one' && composing && !compose.min) setStage('reader');
   // P22.05: where the composer stands. One pane shows it alone; leaving that pane closes it.
   } else if (composing && layout === 'one' && (compose.min || chosenStage !== 'reader')) setComposing(false);
-  const frame: ComposerFrame | null = !composing ? null : compose.min ? 'min' : compose.full || layout === 'one' ? 'full' : compose.under && !roomy ? 'reply' : 'window';
+  const frame: ComposerFrame | null = !composing ? null : compose.min ? 'min' : compose.full || layout === 'one' ? 'full' : compose.under !== undefined && compose.under === open?.messageId && !roomy ? 'reply' : 'window';
   /** Nothing of the open message can be seen: no key changes it. */
   const covers = frame === 'full' || (frame === 'window' && width < WINDOW_PX);
   /** The composer makes room for something else; in one pane, or with its message queued, it closes. */
@@ -803,7 +805,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
         return;
       }
       // an answer stands under its message, when that is the open one (P22.18)
-      const under = (draft.answers === 'reply' || draft.answers === 'replyAll') && open?.messageId === draft.originalMessageId;
+      const under = draft.answers === 'reply' || draft.answers === 'replyAll' ? draft.originalMessageId : undefined;
       startComposing({ draftId, accountId: draft.accountId, draft, ...openDrafts.lacking(draft), failure, under, from: stage });
       go('reader');
     }, () => undefined);

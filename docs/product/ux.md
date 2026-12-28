@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-27 — P22.35, P22.34, P22.33, P22.32, P22.31, P22.30, P22.22, P20.26, P22.21, P22.20, P22.19, P22.18, P22.17, P22.16, P22.15, P22.13, P22.12, P22.10, P20.25, P22.08, P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
+> Last updated: 2026-12-27 — P22.36, P22.35, P22.34, P22.33, P22.32, P22.31, P22.30, P22.22, P20.26, P22.21, P22.20, P22.19, P22.18, P22.17, P22.16, P22.15, P22.13, P22.12, P22.10, P20.25, P22.08, P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -99,7 +99,9 @@ outside the address domain or guessed must be confirmed before the password fiel
 found the form is filled in by hand; an answer for an address the user has since edited is dropped (P12.22) ([ADR-0021](../adr/0021-onboarding-other-preset-and-journeys-deferred.md)). An error stands under its own field. **Step 4** (`Onboarding.tsx`): "Continue to your inbox" is the
 first and only primary button and works at once; below it the mailbox with its state (mail that arrives before the first sync ended reads as arriving, not as signing in; a
 refused password is replaced here, P20.13) and, while the server loads older mail by a plan, the percentage (`GET …/backfill`, never 100 % while running). "Connect another mailbox"
-goes to step 3 with an empty form while the first one keeps syncing; Back there returns to step 4. **What the server lacks is
+goes to step 3 with an empty form while the first one keeps syncing; Back there returns to step 4. Under the state stands **"Name shown to
+recipients"** (P22.36), as in Settings: empty, because the server knows no name of the member, and never required. A typed name stays over the
+other pages and is saved at the latest by "Continue to your inbox", which waits at most 3 s [PROPOSED] for it and goes on after a refusal too. **What the server lacks is
 not mentioned (P21.11, [ADR-0030](../adr/0030-start-view-without-decision-model.md)):** only with the `classification`
 flag step 4 links to the introduction (Important, All Inbox, categories, VIP, visible pending classification), only with `ai` to the AI page (BYOK pointer, the plan's trial,
 consent only on an explicit click). Locked by
@@ -407,6 +409,12 @@ draft in the new mailbox, the old one and its copy go. A signature the user did 
 A reopened draft keeps the signature that is in its text. A forward that keeps files of its original cannot change mailbox [PROPOSED] and
 says why. In code: `features/mail/FromField.tsx`; locked by `apps/client/tests/app-compose-sender.test.tsx`.
 
+**The name recipients see is asked for once (P22.36):** while a mailbox has none, the composer has a row "Name shown to recipients" under
+From, with "Save name" and "Not now". It never takes the focus and holds nothing back. It is gone for that mailbox on this device after a name,
+"Not now" or the first message sent without one; a name that is typed but not saved goes with Send, which waits at most 3 s [PROPOSED] for
+it. A refused name says why and is asked for again in the next message. Offline, and before the server named the addresses of the mailbox,
+there is no question. Locked by `apps/client/tests/{composer-truth,app-compose-sender,onboarding-ui}.test.tsx`.
+
 **Recipient suggestions (P21.12):** To, Cc and Bcc are comboboxes over the people of the mail on this device. The part after
 the last comma or semicolon is matched, Turkish letters folded, with the start of a name, an address or a domain; at most 8
 rows [PROPOSED], people the user has written to first, then the latest contact. The arrow keys choose, Enter, Tab or a click
@@ -428,6 +436,7 @@ the [notices](#notices) (`features/mail/OutgoingBar.tsx`, on every screen) says 
 | Not sent, with the reason | refused by the server or the provider, or the draft was changed elsewhere | Edit and send again (a new draft with the same recipients, text and files), Dismiss |
 | This message may have been sent. Check Sent | nobody can tell; it is never sent again by itself | the same |
 
+A message has one row there: "Sent" takes the place of "Sending…" at once (P22.36).
 While a message has not left the device, the card asks to keep the tab open. "Not sent" and "may have been sent" are one line
 of the card, which opens the list **Not sent** (P22.03, `UnsentList.tsx`): the first entry of the mailbox tree while there is
 one, with the reason and both actions in the row. They stay there until the user acts, over a reload too; Dismiss asks first, as it deletes the text. A scheduled send stays in the list Scheduled until its
@@ -783,7 +792,7 @@ What a pane shows without content (P22.08): an icon, what happened, one sentence
 | Empty list | In the words of that list: inbox, folder, Starred, Sent, Drafts, Snoozed, Scheduled, Follow-ups | none |
 | First read of a list | Rows without text, as high as rows, after 200 ms; never over rows that are there | none |
 | The list cannot be read | The copy on the device failed, the mail is safe on the server. Rows that are there stay, under a notice | Try again |
-| Reminders cannot be loaded | They are kept on the server | Try again |
+| Reminders cannot be loaded | They are kept on the server. Scheduled says it of scheduled messages, and that those waiting on this device are shown (P22.36) | Try again |
 | Offline | A neutral notice with the last sync and the number of waiting changes; reading and organizing go on. The composer says that Send queues the message | Retry now |
 | Sign-in needed | The address of the mailbox; an inbox without rows is then not called empty | Reconnect |
 | No active mailbox | Connect one. Without any account the app shows onboarding instead | none |
@@ -822,7 +831,8 @@ Locked by `apps/client/tests/{app-states,app-waiting}.test.tsx`, `apps/client/e2
 ### Compose
 
 - **Beside the message (P22.05, `features/mail/Composer.tsx`, `design/css/composer.ts`).** Reply and Reply all open under the message, in the
-  lower 52 % of the reader; the message scrolls above. A new message and a forward are a window over the lower end of the
+  lower 52 % of the reader; the message scrolls above. Beside any other message the same answer is a window, and it is under its own again
+  when that one is open (P22.36). A new message and a forward are a window over the lower end of the
   reader, which fills it below 1280 px. A reply gets the room of a window for its review, and while its rows and notices leave less than
   128 px for the text; then it has its size back. One pane shows the composer alone ([Phone](#phone)).
 - **Minimized** the draft is a bar with its subject and is saved; the same text, field and cursor come back. There is one composer
@@ -866,10 +876,14 @@ Locked by `apps/client/tests/{app-states,app-waiting}.test.tsx`, `apps/client/e2
   - A file that is added scrolls into view; the focus stays. A refused Send keeps the focus.
   - Bold, italic and the lists show what is on where the cursor is, the More menu says it of the others; pressed again they are off.
 - **Send times** stand in the menu beside Send with their real times. A choice sends nothing: the button becomes "Schedule", and a
-  notice says that it is not scheduled yet and which button does it, with "Send now instead".
+  notice says that it is not scheduled yet and which button does it, with "Send now instead". The review says the time too, and its button
+  is "Schedule"; offline the notice is about the scheduled message (P22.36).
+- **Send in a message nobody wrote** says what is missing and leaves no draft; an unfinished address that was typed is still kept (P22.36).
+- **`Ctrl`/`Cmd` with `B`, `I` and `U`** format a plain text too: it becomes rich, as with the buttons (P22.36).
 - The review, a send that did not go through (with its reason, or that it may have been sent) and the size warnings stand over the
-  action bar; the focus goes to the heading of the review.
-- Tests: `apps/client/tests/{composer-daily,app-composer-daily,app-compose-layout,recipient-chips,composer-schedule}.test.tsx`, `apps/client/e2e/composer.spec.ts`.
+  action bar; the focus goes to the heading of the review. An address there moves whole to the next line. On a phone the button of a
+  notice stands under its text (P22.36).
+- Tests: `apps/client/tests/{composer-truth,composer-daily,app-composer-daily,app-compose-layout,recipient-chips,composer-schedule}.test.tsx`, `apps/client/e2e/composer.spec.ts`.
 - Rich compose: sanitized paste, signature separation, inline images by CID, Unicode, provider-specific size limits, drafts auto-saved to the provider where possible, Reply-All preview, external-domain warning, BCC leak prevention. (Composer library: [ADR-0004](../adr/0004-composer-library.md), gate G-04.)
 
 ### Follow-up

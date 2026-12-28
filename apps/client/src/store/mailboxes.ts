@@ -10,6 +10,11 @@ export function identitySetting(accountId: string): string {
   return `identity.${accountId}`;
 }
 
+/** Device setting: the user was asked for the name recipients see with this mailbox (P22.36); it goes with the mailbox. */
+export function nameAskedSetting(accountId: string): string {
+  return `identity.asked.${accountId}`;
+}
+
 export interface MailboxFolder {
   accountId: string;
   folderId: string;

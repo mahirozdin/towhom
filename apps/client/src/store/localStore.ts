@@ -43,7 +43,7 @@ import {
   type MailboxAccount, type BoxCounts, type SmartCategory, HAS_REASON, IN_CATEGORY, IS_POSSIBLY_MISSED, IS_REVIEW, POSSIBLY_MISSED_DAYS,
   SMART_CATEGORIES, daysAgo,
 } from './importance';
-import { IN_FOLDER, type MailboxFolder, identitySetting, sortFolders } from './mailboxes';
+import { IN_FOLDER, type MailboxFolder, identitySetting, nameAskedSetting, sortFolders } from './mailboxes';
 import {
   SCREENER_DENIED, SCREENER_OFF, SCREENER_SETTING, SCREENER_WAITING, ScreenerError, isScreenerChoice, screenerSetting,
   screenerWaitingBind,
@@ -1654,7 +1654,7 @@ export class LocalStore {
         run(this.db, 'DELETE FROM fts_messages WHERE rowid IN (SELECT id FROM messages WHERE account_id = ?)', [accountId]);
         run(this.db, 'DELETE FROM messages WHERE account_id = ?', [accountId]);
         run(this.db, 'DELETE FROM accounts WHERE account_id = ?', [accountId]);
-        run(this.db, 'DELETE FROM settings WHERE k = ?', [identitySetting(accountId)]);
+        run(this.db, 'DELETE FROM settings WHERE k IN (?, ?)', [identitySetting(accountId), nameAskedSetting(accountId)]);
         pruneCorrespondents(this.db);
       });
     });

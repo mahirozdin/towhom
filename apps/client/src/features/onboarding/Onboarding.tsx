@@ -4,16 +4,19 @@
 //   3. connect a mailbox (ConnectMailbox.tsx);
 //   4. first sync: the inbox opens at once — the newest page never waits for history; the mailbox's state and the server's
 //      history coverage are shown while it grows; a refused password is replaced here too (P20.13); one more mailbox can be
-//      connected while this one syncs.
+//      connected while this one syncs. It asks for the name recipients see (P22.36), which nobody has to give: the field is
+//      empty, because the server knows no name of the member.
 // Where the server sorts mail or offers AI, step 4 links to a page on each. They are never required, and nothing is sent to a
 // model without the explicit choice there (I-08).
-import { type ReactNode, useEffect, useMemo, useState } from 'react';
+import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { Icon } from '../../design/Icon';
 import { onboardingCss } from '../../design/css/onboarding';
 import { circleAlert, circleCheck, loaderCircle } from '../../design/icons/entry';
 import { installStyles } from '../../design/install';
 import type { Backfill, ConnectionState } from '../../generated/api';
 import { useT } from '../../i18n/I18nProvider';
+import { SenderNameForm } from '../settings/SenderNameForm';
+import { type SenderProblem, nameProblem } from '../settings/senderAliases';
 import { ReconnectMailbox } from '../mailboxes/ReconnectMailbox';
 import { type ConnectMailboxProps, type ConnectedMailbox, ConnectMailbox } from './ConnectMailbox';
 import { type Back, HeadContext, type OnboardingHead, Screen } from './Screen';
@@ -37,7 +40,50 @@ function Stage({ state, title, children }: { state: 'done' | 'now' | 'problem'; 
   );
 }
 
+/** The name recipients see with one mailbox. */
+interface RecipientName {
+  /** What the member typed; absent = nothing yet. */
+  typed?: string;
+  /** What the server has. */
+  saved?: string;
+  busy?: boolean;
+  problem?: SenderProblem | 'bad_name' | null;
+}
+
+export interface NameQuestion extends RecipientName {
+  onType(name: string): void;
+  onSave(): void;
+  /** The server said which name the mailbox has. */
+  onKnown(name: string): void;
+}
+
+/** Asked once, never needed (P22.36). */
+function NameField({ api, mailbox, name }: { api: Api; mailbox: ConnectedMailbox; name: NameQuestion }) {
+  const t = useT();
+  const { typed, saved = '', busy = false, problem = null } = name;
+  const known = useRef(name.onKnown);
+  useEffect(() => {
+    known.current = name.onKnown;
+  });
+  useEffect(() => {
+    const ctrl = new AbortController();
+    api.listSenderAddresses({ accountId: mailbox.accountId, signal: ctrl.signal }).then((l) => {
+      const own = l.addresses.find((a) => a.source === 'account')?.name;
+      if (own && !ctrl.signal.aborted) known.current(own);
+    }, () => undefined);
+    return () => ctrl.abort();
+  }, [api, mailbox.accountId]);
+  return (
+    <div className="panel" data-part="recipient-name">
+      <SenderNameForm address={mailbox.address} saved={saved} value={typed ?? saved} onChange={name.onType} busy={busy} onSave={name.onSave} />
+      <p role="status">{saved !== '' && (typed ?? saved).trim() === saved ? t('settings.senders.notice.named', { address: mailbox.address }) : null}</p>
+      {problem ? <p role="alert" className="field-error" data-sender-problem={problem}>{t(`settings.senders.problem.${problem}`)}</p> : null}
+    </div>
+  );
+}
+
 export interface FirstInboxProps {
+  name: NameQuestion;
   api: Api;
   mailbox: ConnectedMailbox;
   pollMs?: number;
@@ -47,7 +93,7 @@ export interface FirstInboxProps {
   onAnother(): void;
 }
 
-export function FirstInbox({ api, mailbox, pollMs = 3000, more, onOpen, onAnother }: FirstInboxProps) {
+export function FirstInbox({ api, mailbox, name, pollMs = 3000, more, onOpen, onAnother }: FirstInboxProps) {
   const t = useT();
   const [state, setState] = useState<ConnectionState | 'arriving' | null>(null);
   const [renewals, setRenewals] = useState(0);
@@ -96,6 +142,7 @@ export function FirstInbox({ api, mailbox, pollMs = 3000, more, onOpen, onAnothe
             setRenewals((n) => n + 1);
           }} />
       </div>
+      {stopped ? null : <NameField api={api} mailbox={mailbox} name={name} />}
       {more}
     </Screen>
   );
@@ -175,16 +222,42 @@ export interface OnboardingProps extends Omit<ConnectMailboxProps, 'onConnected'
   onConnected?(mailbox: ConnectedMailbox): void;
   /** Where the way back from step 3 leads when the member already has mail; omitted = "Sign out" is the way out. */
   back?: Back | undefined;
+  /** How long the way to the inbox waits for a typed name to be saved (tests). */
+  nameWaitMs?: number;
   /** The member opens the inbox; the mailbox that was connected last. */
   onFinish(mailbox: ConnectedMailbox): void;
 }
 
 type Place = { at: 'mailbox'; before?: ConnectedMailbox } | { at: 'sync' | 'intro' | 'ai'; mailbox: ConnectedMailbox };
 
-export function Onboarding({ classification, ai, onConnected, back, onFinish, server, onSignOut, ...connect }: OnboardingProps) {
+/** [PROPOSED] */
+const NAME_WAIT_MS = 3000;
+
+export function Onboarding({ classification, ai, onConnected, back, nameWaitMs = NAME_WAIT_MS, onFinish, server, onSignOut, ...connect }: OnboardingProps) {
   const t = useT();
   const [place, setPlace] = useState<Place>({ at: 'mailbox' });
   const head = useMemo(() => ({ server, onSignOut }), [server, onSignOut]);
+  // by account: what is typed stays over the other pages and mailboxes, and is saved on the way to the inbox at the latest
+  const [names, setNames] = useState<ReadonlyMap<string, RecipientName>>(new Map());
+  const putName = (accountId: string, change: RecipientName) => setNames((all) => new Map(all).set(accountId, { ...all.get(accountId), ...change }));
+  const saveName = async (accountId: string) => {
+    const name = names.get(accountId)?.typed?.trim();
+    if (name === undefined || name === (names.get(accountId)?.saved ?? '')) return;
+    putName(accountId, { busy: true, problem: null });
+    await connect.api.setSenderName({ accountId, idempotencyKey: crypto.randomUUID(), body: { name } })
+      .then(() => putName(accountId, { busy: false, saved: name }), (e: unknown) => putName(accountId, { busy: false, problem: nameProblem(e) }));
+  };
+  const finishing = useRef(false);
+  const finish = async (mailbox: ConnectedMailbox) => {
+    if (finishing.current) return;
+    const open = [...names].filter(([, n]) => n.typed !== undefined && n.typed.trim() !== (n.saved ?? '')).map(([id]) => saveName(id));
+    if (open.length > 0) {
+      finishing.current = true;
+      await Promise.race([Promise.all(open), new Promise((r) => setTimeout(r, nameWaitMs))]);
+      finishing.current = false;
+    }
+    onFinish(mailbox);
+  };
   const screen = () => {
     if (place.at === 'mailbox') {
       const { before } = place;
@@ -196,14 +269,19 @@ export function Onboarding({ classification, ai, onConnected, back, onFinish, se
       );
     }
     const { mailbox } = place;
-    const page = { back: { go: () => setPlace({ at: 'sync', mailbox }) }, onOpen: () => onFinish(mailbox) };
+    const page = { back: { go: () => setPlace({ at: 'sync', mailbox }) }, onOpen: () => void finish(mailbox) };
     if (place.at === 'intro') return <InboxIntro {...page} />;
     if (place.at === 'ai') return <AiSetup {...page} api={connect.api} classification={classification} />;
     const link = (at: 'intro' | 'ai') => (
       <button type="button" className="btn btn-link" data-action={`onboarding-${at}`} onClick={() => setPlace({ at, mailbox })}>{t(`onboarding.${at}.title`)}</button>
     );
     return (
-      <FirstInbox api={connect.api} mailbox={mailbox} {...(connect.pollMs === undefined ? {} : { pollMs: connect.pollMs })}
+      <FirstInbox api={connect.api} mailbox={mailbox} name={{
+        ...names.get(mailbox.accountId),
+        onType: (typed) => putName(mailbox.accountId, { typed, problem: null }),
+        onSave: () => void saveName(mailbox.accountId),
+        onKnown: (saved) => putName(mailbox.accountId, { saved }),
+      }} {...(connect.pollMs === undefined ? {} : { pollMs: connect.pollMs })}
         onOpen={page.onOpen} onAnother={() => setPlace({ at: 'mailbox', before: mailbox })}
         more={classification || ai ? <div className="page-actions">{classification ? link('intro') : null}{ai ? link('ai') : null}</div> : null} />
     );

@@ -82,7 +82,10 @@ export function OutgoingBar({ store, refreshKey, kick, onOpen, onUnsent, onShown
     setSends((all) => [d, ...all.filter((x) => x.draftId !== d.draftId)]);
     setNow(Date.now());
   }), [openDrafts]);
-  useEffect(() => openDrafts.onSent((d) => setSent((all) => [...all.filter((x) => x.draftId !== d.draftId), d])), [openDrafts]);
+  useEffect(() => openDrafts.onSent((d) => {
+    setSends((all) => all.filter((x) => x.draftId !== d.draftId));
+    setSent((all) => [...all.filter((x) => x.draftId !== d.draftId), d]);
+  }), [openDrafts]);
   useEffect(() => {
     let live = true;
     store.call('listDrafts').then((all) => {
@@ -134,9 +137,12 @@ export function OutgoingBar({ store, refreshKey, kick, onOpen, onUnsent, onShown
     else setTooLate(true);
   };
 
+  // One row for each message: the store may still list one that was sent, until it is read again (P22.36).
+  const gone = new Set(sent.map((d) => d.draftId));
+  const open = sends.filter((d) => !gone.has(d.draftId));
   // what can still be undone comes first: a long list scrolls inside its card
-  const unsent = sends.filter(isNotSent).length;
-  const all = sends.filter((d) => !isNotSent(d) && !scheduledLater(d, now));
+  const unsent = open.filter(isNotSent).length;
+  const all = open.filter((d) => !isNotSent(d) && !scheduledLater(d, now));
   const shown = [...all.filter((d) => phaseOf(d, now, signIn) === 'held'), ...all.filter((d) => phaseOf(d, now, signIn) !== 'held')];
   const any = shown.length > 0 || unsent > 0 || sent.length > 0 || tooLate;
   useEffect(() => {

@@ -36,7 +36,12 @@ export interface SenderAliasSource {
 export interface SenderChoices extends Pick<SenderAliasSource, 'list'> {
   /** P21.12: the account's own address as this device knows it, without a request; null = not known. */
   known?(accountId: string): Promise<string | null>;
+  /** P22.36: sets the name recipients see; omitted = the composer does not ask for one. */
+  setName?: SenderAliasSource['setName'];
 }
+
+/** Longest name recipients see (characters, the contract's limit). */
+export const MAX_SENDER_NAME = 256;
 
 const withOrg = (o: SettingsApiOptions) => (o.organizationId === undefined ? {} : { organizationId: o.organizationId });
 
@@ -94,6 +99,12 @@ export function senderText(s: Pick<SenderAddress, 'address' | 'name'>): string {
 }
 
 export type SenderProblem = 'invalid' | 'duplicate' | 'not_allowed' | 'unavailable' | 'failed';
+
+/** Why a name was refused: "bad request" is then about the name. */
+export function nameProblem(e: unknown): SenderProblem | 'bad_name' {
+  const p = senderProblem(e);
+  return p === 'invalid' ? 'bad_name' : p;
+}
 
 /** Why an alias change failed, as the screen tells it. */
 export function senderProblem(e: unknown): SenderProblem {

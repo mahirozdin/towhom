@@ -54,6 +54,8 @@ function fakeApi(states: ConnectionState[] = ['pending'], over: Partial<{ [K in 
     getAiConsent: vi.fn<OnboardingApi['getAiConsent']>(async () => ({ granted: false, version: '1' })),
     setAiConsent: vi.fn<OnboardingApi['setAiConsent']>(async (o) => ({ granted: o.body.granted, version: '1' })),
     getEntitlements: vi.fn<OnboardingApi['getEntitlements']>(async () => ({ managed_ai_credits: true, ai_trial_days: 7 }) as Entitlements),
+    listSenderAddresses: vi.fn<OnboardingApi['listSenderAddresses']>(async () => ({ declarable: true, addresses: [{ address: 'ayse@gmail.com', source: 'account', status: 'verified', usable: true }] })),
+    setSenderName: vi.fn<OnboardingApi['setSenderName']>(async (o) => ({ address: 'ayse@gmail.com', source: 'account', status: 'verified', usable: true, ...(o.body.name ? { name: o.body.name } : {}) })),
   };
   for (const [k, impl] of Object.entries(over)) (api[k as keyof Api] as Mock).mockImplementation(impl as never);
   return api;
@@ -721,6 +723,85 @@ describe('what happened is said where the user looks (P22.19)', () => {
     await icloud('ali@icloud.com', 'abcd-efgh');
     await wait(5);
     expect(el().querySelector('h1')?.textContent).toBe('Your inbox is on its way');
+  });
+
+  describe('step 4 asks for the name recipients see (P22.36, live-8)', () => {
+    const NAME = 'input[name="sender-name"]';
+    const names = (api: Api) => api.setSenderName.mock.calls.map(([o]) => [o.accountId, o.body.name]);
+
+    it('it is saved with its button, and the page goes on without it', async () => {
+      const api = fakeApi(['connected']);
+      const props = baseProps(api);
+      await render(props);
+      await icloud('ali@icloud.com', 'abcd-efgh');
+      await wait(5);
+      expect(el().querySelector(`label[for="${el().querySelector(NAME)?.id ?? ''}"]`)?.textContent).toBe('Name shown to recipients');
+      expect(text()).toContain('Recipients see: ali@icloud.com');
+      await type(NAME, ' Ali Işık ');
+      await click('Save name');
+      expect(names(api)).toEqual([['acc-1', 'Ali Işık']]);
+      expect(text()).toContain('Recipients see: Ali Işık <ali@icloud.com>');
+      await click('Continue to your inbox');
+      expect(names(api)).toHaveLength(1);
+      expect(props.onFinish).toHaveBeenCalledTimes(1);
+    });
+
+    it('left empty nothing is asked of the server and nothing waits', async () => {
+      const api = fakeApi(['connected']);
+      const props = baseProps(api);
+      await render(props);
+      await icloud('ali@icloud.com', 'abcd-efgh');
+      await click('Continue to your inbox');
+      expect(props.onFinish).toHaveBeenCalledTimes(1);
+      expect(api.setSenderName).not.toHaveBeenCalled();
+    });
+
+    it('typed and not saved it is kept over the other pages and goes with "Continue"', async () => {
+      const api = fakeApi(['connected']);
+      const props = baseProps(api);
+      await render(props);
+      await icloud('ali@icloud.com', 'abcd-efgh');
+      await type(NAME, 'Ali Işık');
+      await click('How ToWhom sorts your mail');
+      await click('Back');
+      expect(value(NAME)).toBe('Ali Işık');
+      await click('AI features (optional)');
+      await click('Continue to your inbox');
+      expect(names(api)).toEqual([['acc-1', 'Ali Işık']]);
+      expect(props.onFinish).toHaveBeenCalledTimes(1);
+    });
+
+    it('a refusal says why, and the way to the inbox stays open', async () => {
+      const api = fakeApi(['connected'], { setSenderName: async () => { throw apiError(503); } });
+      const props = baseProps(api);
+      await render(props);
+      await icloud('ali@icloud.com', 'abcd-efgh');
+      await type(NAME, 'Ali');
+      await click('Save name');
+      expect(el().querySelector('[data-sender-problem]')?.textContent).toBe('The mail provider could not be reached. Try again later.');
+      expect(value(NAME)).toBe('Ali');
+      await click('Continue to your inbox');
+      expect(props.onFinish).toHaveBeenCalledTimes(1);
+    });
+
+    it('a server that does not answer holds nobody back', async () => {
+      const api = fakeApi(['connected'], { setSenderName: () => new Promise(() => undefined) });
+      const props = baseProps(api, { nameWaitMs: 20 });
+      await render(props);
+      await icloud('ali@icloud.com', 'abcd-efgh');
+      await type(NAME, 'Ali');
+      await click('Continue to your inbox');
+      await wait(60);
+      expect(props.onFinish).toHaveBeenCalledTimes(1);
+    });
+
+    it('a name the mailbox has already stands in the field', async () => {
+      const api = fakeApi(['connected'], { listSenderAddresses: async () => ({ declarable: true, addresses: [{ address: 'ali@icloud.com', source: 'account', status: 'verified', usable: true, name: 'Ali I.' }] }) });
+      await render(baseProps(api));
+      await icloud('ali@icloud.com', 'abcd-efgh');
+      await wait(5);
+      expect(value(NAME)).toBe('Ali I.');
+    });
   });
 
   it('an empty or wrong field takes the focus in every form', async () => {

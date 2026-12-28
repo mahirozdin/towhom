@@ -36,6 +36,8 @@ export type OnboardingApi = Pick<
   | 'getAiConsent'
   | 'setAiConsent'
   | 'getEntitlements'
+  | 'listSenderAddresses'
+  | 'setSenderName'
 >;
 
 /** Why a connect or a sign-in start failed, for a localized message. */

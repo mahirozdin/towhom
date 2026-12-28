@@ -122,6 +122,8 @@ function fakeApi(over: Partial<OnboardingApi> = {}): OnboardingApi {
     getAiConsent: vi.fn(),
     setAiConsent: vi.fn(),
     getEntitlements: vi.fn(),
+    listSenderAddresses: vi.fn(),
+    setSenderName: vi.fn(),
     ...over,
   } as OnboardingApi;
 }

@@ -1,6 +1,6 @@
 # Sync and message operations
 
-> Last updated: 2026-12-27 — P22.34, P22.33, P22.32, P20.31, P20 root cause
+> Last updated: 2026-12-27 — P22.36, P22.34, P22.33, P22.32, P20.31, P20 root cause
 > Source: blueprint §8.1–§8.6 · Owner of: the two sync planes, initial and delta sync, jobs/idempotency, offline commands and conflicts, sending/scheduled send/snooze, local cache/search/threading/attachments
 
 Related decisions: [ADR-0006 canonical IDs, threading, draft and sync protocol](../adr/0006-canonical-ids-threading-sync-protocol.md) ·
@@ -327,8 +327,8 @@ Acceptance: E04 (offline + reconnect) in [acceptance-matrix.md](../quality/accep
   Undo, so its provider copy goes to Trash as above. A save of the old draft that was on its way ends first; what it reached
   is never taken for the new draft's copy. The new one has no provider copy yet, and its files are uploaded again.
 - **Known sender addresses (P21.07):** [`sync/accountIdentity.ts`](../../apps/client/src/sync/accountIdentity.ts) reads `listSenderAddresses` once per
-  account and page, and keeps the account's own address and name sealed in the local settings (`identity.<account>`, removed with
-  the mailbox). Without an answer From shows that address; provider identities and aliases are not kept.
+  account and page (again after onboarding and after a change of a name or alias, P22.36), and keeps the account's own address and name sealed in the local settings (`identity.<account>`, removed with
+  the mailbox, like `identity.asked.<account>`: the user was asked for the name recipients see). Without an answer From shows that address; provider identities and aliases are not kept.
 
 ### Scheduled send
 

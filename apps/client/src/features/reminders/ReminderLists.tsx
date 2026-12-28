@@ -108,11 +108,17 @@ export function ReminderList(p: ReminderListProps) {
           {name === 'scheduled' ? t('reminders.scheduled.capability') : p.pushAvailable ? t('reminders.snoozed.push') : t('reminders.snoozed.noPush')}
         </p>
       )}
-      {p.load === 'failed' && count > 0 ? <p role="alert" className="reminder-error">{t('reminders.loadFailed')}</p> : null}
+      {p.load === 'failed' && count > 0 ? (
+        <p role="alert" className="reminder-error">
+          {t(LOAD_FAILED[name])}{name === 'scheduled' && p.waiting.length > 0 ? ` ${t('reminders.scheduled.waitingShown')}` : null}
+        </p>
+      ) : null}
       {name === 'scheduled' ? <ScheduledRows {...p} /> : <ReminderRows key={name} {...p} items={remindersOf(p.reminders, name === 'snoozed' ? 'snooze' : 'followup')} />}
     </section>
   );
 }
+
+const LOAD_FAILED = { snoozed: 'reminders.loadFailed', scheduled: 'reminders.scheduled.loadFailed', followups: 'reminders.loadFailed' } as const;
 
 const ICON = { snoozed: alarmClock, scheduled: calendarClock, followups: clock } as const;
 
@@ -120,7 +126,7 @@ const ICON = { snoozed: alarmClock, scheduled: calendarClock, followups: clock }
 function Rows({ name, load, count, empty, onRetry, children }: { name: ReminderListName; load: ReminderLoad; count: number; empty: string; onRetry(): void; children: ReactNode }) {
   const t = useT();
   if (count > 0) return <EntryList list={name}>{children}</EntryList>;
-  if (load === 'failed') return <ListError text={t('reminders.loadFailed')} onRetry={onRetry} />;
+  if (load === 'failed') return <ListError text={t(LOAD_FAILED[name])} onRetry={onRetry} />;
   return load === 'ready' ? <StateView icon={ICON[name]} title={empty} className="inbox-empty">{name === 'followups' ? t('reminders.followups.emptyBody') : null}</StateView> : <ListSkeleton />;
 }
 
