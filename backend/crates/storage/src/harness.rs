@@ -21,6 +21,7 @@ use std::path::Path;
 use std::process::Command;
 use std::str::FromStr;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use sqlx::migrate::Migrator;
@@ -36,6 +37,11 @@ pub const TEST_DATABASE_URL_ENV: &str = "TOWHOM_TEST_DATABASE_URL";
 
 /// Image of the throwaway server: the same pin as the development stack (`infra/dev/compose.yaml`).
 pub const TEST_IMAGE: &str = "postgres:18.6";
+
+/// Settings of the throwaway server: its data directory is deleted with the container and never outlives a host crash,
+/// so nothing waits for the disk. Every other setting, `synchronous_commit` too, stays at its default: what a client can
+/// observe is the same. With them a workspace run wrote about 33 GB and spent most of its time in `fsync`.
+const THROWAWAY_SETTINGS: &[&str] = &["-c", "fsync=off", "-c", "full_page_writes=off"];
 
 /// A harness setup error (no server, a query that could not run). Distinct from a failed proof, which is a line
 /// in the result of [`check_migrations`].
@@ -56,18 +62,91 @@ impl From<sqlx::Error> for HarnessError {
     }
 }
 
-/// A PostgreSQL server that hands out empty, uniquely named databases. Removes its container on drop.
+/// `initdb` of the throwaway server does not sync either.
+const THROWAWAY_INITDB: &[&str] = &["-e", "POSTGRES_INITDB_ARGS=--no-sync"];
+
+/// Connection slots of a server the tests of one process share: each test holds up to about 20, and libtest runs as many
+/// tests at once as the host has cores.
+const SHARED_CONNECTIONS: &[&str] = &["-c", "max_connections=1000"];
+
+/// A throwaway container, removed when its last handle goes.
+struct Container(String);
+
+impl Drop for Container {
+    fn drop(&mut self) {
+        // `-v`: the image's anonymous data volume goes with the container (otherwise every run leaks one).
+        let _ = Command::new("docker")
+            .args(["rm", "-f", "-v", &self.0])
+            .output();
+    }
+}
+
+/// A PostgreSQL server that hands out uniquely named databases. Its container is removed with the last handle on it.
 pub struct TestServer {
     admin: PgConnectOptions,
     /// `postgres://…` URL of the admin connection (for child processes such as the backup CLI, P16.02).
     admin_url: String,
-    container: Option<String>,
+    container: Option<Arc<Container>>,
+    /// The migrated database [`TestServer::migrated_db`] copies; only [`TestServer::shared`] makes one.
+    template: Option<String>,
+}
+
+/// What [`TestServer::shared`] remembers: the server without its container, which only the handles own.
+struct Shared {
+    server: TestServer,
+    /// None for the caller's own server ([`TEST_DATABASE_URL_ENV`]).
+    container: Option<Weak<Container>>,
 }
 
 impl TestServer {
     /// Uses [`TEST_DATABASE_URL_ENV`] when set, otherwise starts a loopback-only `postgres:18.6` container
-    /// (`docker run --rm`, label `t3.project=towhom`). No server reachable → error, never a silent pass.
+    /// (`docker run --rm`, label `t3.project=towhom`) that does not sync to disk. No server reachable → error, never a
+    /// silent pass.
     pub async fn start() -> Result<Self, HarnessError> {
+        Self::start_container(THROWAWAY_INITDB, THROWAWAY_SETTINGS).await
+    }
+
+    /// The one server of this test process, as [`TestServer::start`] makes it, with a migrated template: a test that needs
+    /// a migrated database of its own does not also need a server of its own. The first caller starts it, the last handle
+    /// removes it. For tests that look only at their own database: roles, settings and `pg_stat_activity` belong to the
+    /// whole server.
+    pub async fn shared() -> Result<Self, HarnessError> {
+        static SHARED: tokio::sync::Mutex<Option<Shared>> = tokio::sync::Mutex::const_new(None);
+        let mut shared = SHARED.lock().await;
+        if let Some(s) = shared.as_ref() {
+            match s.container.as_ref().map(Weak::upgrade) {
+                None => return Ok(s.server.attach()),
+                Some(Some(container)) => {
+                    let mut server = s.server.attach();
+                    server.container = Some(container);
+                    return Ok(server);
+                }
+                Some(None) => {} // its last handle is gone, and the container with it
+            }
+        }
+        let settings = [THROWAWAY_SETTINGS, SHARED_CONNECTIONS].concat();
+        let mut server = Self::start_container(THROWAWAY_INITDB, &settings).await?;
+        // Under the lock, so the roles, which belong to the whole server, are created once.
+        let db = server.migrated_db().await?;
+        server.template = db.connect_options().get_database().map(str::to_owned);
+        db.close().await; // a database with a session cannot be copied
+        *shared = Some(Shared {
+            server: server.attach(),
+            container: server.container.as_ref().map(Arc::downgrade),
+        });
+        Ok(server)
+    }
+
+    /// As [`TestServer::start`], with the image's own settings (`fsync` on): for the suites that measure times
+    /// (`tests/load`, `tests/chaos`), whose numbers must include what a commit costs in production.
+    pub async fn start_durable() -> Result<Self, HarnessError> {
+        Self::start_container(&[], &[]).await
+    }
+
+    async fn start_container(
+        docker_args: &[&str],
+        settings: &[&str],
+    ) -> Result<Self, HarnessError> {
         if let Ok(url) = std::env::var(TEST_DATABASE_URL_ENV) {
             let admin = PgConnectOptions::from_str(&url)
                 .map_err(|e| HarnessError(format!("{TEST_DATABASE_URL_ENV}: {e}")))?;
@@ -75,6 +154,7 @@ impl TestServer {
                 admin,
                 admin_url: url,
                 container: None,
+                template: None,
             };
             server.wait_ready(Duration::from_secs(10)).await?;
             return Ok(server);
@@ -92,7 +172,9 @@ impl TestServer {
             ])
             .args(["-e", "POSTGRES_USER=towhom_test", "-e"])
             .arg(format!("POSTGRES_PASSWORD={password}"))
+            .args(docker_args)
             .args(["-p", "127.0.0.1::5432", TEST_IMAGE])
+            .args(settings)
             .output()
             .map_err(|e| {
                 HarnessError(format!(
@@ -110,7 +192,8 @@ impl TestServer {
         let mut server = TestServer {
             admin: PgConnectOptions::new(),
             admin_url: String::new(),
-            container: Some(id.clone()),
+            container: Some(Arc::new(Container(id.clone()))),
+            template: None,
         };
         let port = Command::new("docker")
             .args(["port", &id, "5432/tcp"])
@@ -167,6 +250,7 @@ impl TestServer {
             admin: self.admin.clone(),
             admin_url: self.admin_url.clone(),
             container: None,
+            template: self.template.clone(),
         }
     }
 
@@ -220,18 +304,36 @@ impl TestServer {
 
     /// Creates a new empty database and returns a pool to it.
     pub async fn fresh_db(&self) -> Result<PgPool, HarnessError> {
+        self.create_db(None).await
+    }
+
+    /// Creates a new database at the latest migration and returns a pool to it: a copy of the migrated template on a
+    /// [`TestServer::shared`] server, else an empty database that is migrated here.
+    pub async fn migrated_db(&self) -> Result<PgPool, HarnessError> {
+        if let Some(template) = &self.template {
+            return self.create_db(Some(template)).await;
+        }
+        let db = self.fresh_db().await?;
+        crate::migrate(&db)
+            .await
+            .map_err(|e| HarnessError(format!("migrate: {e}")))?;
+        Ok(db)
+    }
+
+    async fn create_db(&self, template: Option<&str>) -> Result<PgPool, HarnessError> {
         // One counter for the whole process, not per handle: every fixture of a test binary may point at the same
         // shared server (`TOWHOM_TEST_DATABASE_URL`), and two handles each counting from zero would both create
         // `towhom_t<pid>_0`.
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let name = format!("towhom_t{}_{n}", std::process::id());
+        let copy = template.map_or(String::new(), |t| format!(" TEMPLATE \"{t}\""));
         let admin = PgPoolOptions::new()
             .max_connections(1)
             .connect_with(self.admin.clone())
             .await?;
         admin
-            .execute(AssertSqlSafe(format!("CREATE DATABASE \"{name}\"")))
+            .execute(AssertSqlSafe(format!("CREATE DATABASE \"{name}\"{copy}")))
             .await?;
         admin.close().await;
         Ok(PgPoolOptions::new()
@@ -259,17 +361,6 @@ pub async fn login_pool(db: &PgPool, member_of: &str) -> Result<PgPool, HarnessE
         .max_connections(2)
         .connect_with((*opts).clone().username(&role).password(&password))
         .await?)
-}
-
-impl Drop for TestServer {
-    fn drop(&mut self) {
-        if let Some(id) = self.container.take() {
-            // `-v`: the image's anonymous data volume goes with the container (otherwise every run leaks one).
-            let _ = Command::new("docker")
-                .args(["rm", "-f", "-v", &id])
-                .output();
-        }
-    }
 }
 
 fn random_hex(bytes: usize) -> Result<String, HarnessError> {

@@ -141,7 +141,7 @@ async fn a_large_mailbox_reaches_live_in_one_generation_over_a_slow_link() {
         connects: connects.clone(),
         answered: Arc::clone(&answered),
     };
-    let f = ApiFixture::start().await.expect("fixture");
+    let f = ApiFixture::start_durable().await.expect("fixture");
     let config = WorkerConfig::default();
     let worker = Arc::new(
         Worker::new(

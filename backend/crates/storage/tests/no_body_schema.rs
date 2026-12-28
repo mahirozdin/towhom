@@ -15,8 +15,7 @@ use sqlx::{AssertSqlSafe, Executor};
 use storage::harness::{self, TestServer};
 
 async fn violations_after(server: &TestServer, sql: &str) -> Vec<String> {
-    let db: PgPool = server.fresh_db().await.expect("db");
-    storage::migrate(&db).await.expect("migrate");
+    let db: PgPool = server.migrated_db().await.expect("db");
     db.execute(AssertSqlSafe(sql.to_owned()))
         .await
         .unwrap_or_else(|e| panic!("plant {sql}: {e}"));
@@ -27,10 +26,9 @@ async fn violations_after(server: &TestServer, sql: &str) -> Vec<String> {
 
 #[tokio::test]
 async fn migrated_schema_has_no_body_columns_and_no_backend_search() {
-    let server = TestServer::start().await.expect("test database");
+    let server = TestServer::shared().await.expect("test database");
 
-    let db = server.fresh_db().await.expect("db");
-    storage::migrate(&db).await.expect("migrate");
+    let db = server.migrated_db().await.expect("db");
     assert_eq!(
         harness::no_body_violations(&db).await.expect("scan"),
         Vec::<String>::new(),

@@ -527,7 +527,7 @@ async fn run(
     gap: impl Fn(u64) -> Duration,
     within: Duration,
 ) -> Run {
-    let f = ApiFixture::start().await.expect("fixture");
+    let f = ApiFixture::start_durable().await.expect("fixture");
     let config = WorkerConfig::default();
     let model = ModelPool::start(
         PoolConfig {
