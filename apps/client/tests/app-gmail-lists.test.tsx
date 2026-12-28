@@ -254,6 +254,26 @@ describe('two drafts of this device with one subject and recipient (P22 review)'
     expect(await drafts()).toBe(1);
   }, TIMEOUT);
 
+  // P22 review r2: the subject, the recipients and the preview are the same; only the text says whether it is still the copy
+  it.each([
+    ['as it is', 'ek yarın gelir', false],
+    ['changed after its preview by another mail program', 'ek bugün gelir', true],
+  ])('Sign out with a long saved draft whose copy is %s', async (_, end, asks) => {
+    const begins = `${'a'.repeat(99)} ${'ş'.repeat(98)}`;
+    const app = await two([`${begins} ek yarın gelir`, 'Tamamen başka'], begins);
+    app.box.deliver({ ...COPY, id: 'd-c', snippet: 'Tamamen başka' });
+    await act(async () => app.c.online());
+    await app.settle();
+    app.net.routes?.unshift(
+      { method: 'GET', path: /\/stream-grant\?/, answer: () => ({ grant: 'g', expires_at: '2099-01-01T00:00:00Z' }) },
+      { method: 'GET', path: /\/messages\/d-b\/body\?/, answer: () => ({ kind: 'text', content: `${begins} ${end}`, simplified: false, remote_images: 0, inline: [] }) },
+    );
+    await app.signOut();
+    await app.until(() => app.has('[data-question="sign-out"]') || app.seen.some((s) => s.method === 'DELETE' && s.path === '/v1/sessions/current'));
+    expect(app.has('[data-question="sign-out"]')).toBe(asks);
+    if (asks) expect(app.text('[data-question="sign-out"] [data-unsent="drafts"]')).toContain('1');
+  }, TIMEOUT);
+
   it('the short text has a signature, which the beginning leaves out: it is still the whole one', async () => {
     const signed = 'Merhaba Can\n\n-- \nMahir';
     const app = await two([signed, 'Merhaba Can, ek yarın gelir'], 'Merhaba Can');

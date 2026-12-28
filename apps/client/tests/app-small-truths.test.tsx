@@ -22,6 +22,7 @@ import type { DeviceSession } from '../src/generated/api';
 import { I18nProvider } from '../src/i18n/I18nProvider';
 import type { ServerIdentity } from '../src/session/handshake';
 import type { LocalDraft } from '../src/store/drafts';
+import type { MessageBody } from '../src/store/mailbox';
 import type { StoredMessage } from '../src/store/localStore';
 import { ACC, cleanUpApps, mailbox, openApp, type Mail, type Net } from './app-support';
 import { folder } from './store-support';
@@ -128,13 +129,45 @@ describe('what a sign-out would lose (edges-2)', () => {
     ['two alike and both copies', [copy('x'), copy('x', { id: 'c2' })], ['x', 'x'], 0],
     ['the copy is on a later page', Array.from({ length: 500 }, (_, i) => copy('y', { id: `y${i}` })).concat(copy('x')), ['x'], 0],
     ['the copy of an empty text', [copy('')], [''], 0],
-    ['the copy of a long text', [copy(LONG)], [`${LONG} ek yarın gelir`], 0],
-    ['a signature and a quote are not in what the server tells', [copy('Merhaba')], ['Merhaba\n\n-- \nMahir\nToWhom\n\nOn 20 Dec Ayşe wrote:\n> Selam'], 0],
-    ['an answer to a message without a text', [copy('Merhaba')], ['Merhaba\n\nOn 20 Dec Ayşe wrote:'], 0],
-    ['only a signature', [copy('')], ['-- \nMahir'], 0],
   ])('a saved draft: %s', async (_name, copies, bodies, lost) => {
     const drafts = bodies.map((body, i) => draft({ ...at(2), draftId: `d${i}`, body }));
     expect(await unsentWork(stored(copies, ...drafts))).toMatchObject({ drafts: lost, sends: 0 });
+  });
+
+  // P22 review r2: the snippet is only the beginning of the copy, without its signature and quote: the rest is read before it counts
+  const text = (content: string): MessageBody => ({ kind: 'text', content });
+  const REST = `${LONG} ek yarın gelir`;
+  const SIGNED = 'Merhaba\n\n-- \nMahir\nToWhom\n\nOn 20 Dec Ayşe wrote:\n> Selam';
+  const html = `<p>${LONG} <b>ek &amp; plan</b> yarın</p>`;
+  it.each<[string, StoredMessage[], Partial<LocalDraft>[], Record<string, MessageBody>, number]>([
+    ['a long text as it is', [copy(LONG)], [{ body: REST }], { c: text(`${REST}\r\n`) }, 0],
+    ['the end of a long text changed elsewhere', [copy(LONG)], [{ body: REST }], { c: text(`${LONG} ek bugün gelir`) }, 1],
+    ['the end of a long text deleted elsewhere', [copy(LONG)], [{ body: REST }], { c: text(LONG) }, 1],
+    ['a copy that cannot be read', [copy(LONG)], [{ body: REST }], {}, 1],
+    ['a signature and a quote as they are', [copy('Merhaba')], [{ body: SIGNED }], { c: text(SIGNED) }, 0],
+    ['the quote changed elsewhere', [copy('Merhaba')], [{ body: SIGNED }], { c: text(SIGNED.replace('Selam', 'Selam\nCevabım')) }, 1],
+    ['an answer to a message without a text', [copy('Merhaba')], [{ body: 'Merhaba\n\nOn 20 Dec Ayşe wrote:' }], { c: text('Merhaba\n\nOn 20 Dec Ayşe wrote:') }, 0],
+    ['only a signature', [copy('')], [{ body: '-- \nMahir' }], { c: text('-- \nMahir') }, 0],
+    ['a rich text as it is', [copy(LONG)], [{ body: `${LONG} ek & plan yarın`, html }], { c: { kind: 'html', content: `<div>${html}</div>` } }, 0],
+    ['the end of a rich text changed elsewhere', [copy(LONG)], [{ body: `${LONG} ek & plan yarın`, html }], { c: { kind: 'html', content: html.replace('yarın', 'bugün') } }, 1],
+    ['two long texts, the copy of one changed', [copy(LONG), copy(LONG, { id: 'c2' })], [{ body: REST }, { body: `${REST} mi` }], { c: text(`${REST} mi`), c2: text(`${LONG} başka`) }, 1],
+    ['two long texts and both copies, the other way round', [copy(LONG), copy(LONG, { id: 'c2' })], [{ body: REST }, { body: `${REST} mi` }], { c: text(`${REST} mi`), c2: text(REST) }, 0],
+    ['with and without a signature, only the signed copy left', [copy('Merhaba')], [{ body: 'Merhaba' }, { body: SIGNED }], { c: text(SIGNED) }, 1],
+  ])('a saved draft whose beginning is there: %s', async (_name, copies, own, bodies, lost) => {
+    const drafts = own.map((d, i) => draft({ ...at(2), draftId: `d${i}`, ...d }));
+    const read = (_account: string, id: string) => (bodies[id] ? Promise.resolve(bodies[id]) : Promise.reject(new Error('offline')));
+    expect(await unsentWork(stored(copies, ...drafts), read)).toMatchObject({ drafts: lost, sends: 0 });
+  });
+
+  it('a copy that does not answer counts as lost instead of holding the question up', async () => {
+    vi.useFakeTimers();
+    try {
+      const work = unsentWork(stored([copy(LONG)], draft({ ...at(2), body: REST })), () => new Promise<never>(() => undefined));
+      await vi.advanceTimersByTimeAsync(2500); // the app gives up counting after 3 s
+      expect(await work).toMatchObject({ drafts: 1 });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('a deletion that has not reached the provider still counts as an action', async () => {

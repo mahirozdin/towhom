@@ -54,6 +54,7 @@ import { type DraftCopyStore, withoutCopy } from '../features/mail/draftCopies';
 import type { DraftApi } from '../sync/drafts';
 import type { EnvelopeApi } from '../sync/envelopes';
 import type { SyncApi } from '../sync/engine';
+import type { BodySource } from '../store/mailbox';
 import { LiveChannel, type LiveOptions } from '../sync/live';
 import type { MailHint } from '../sync/hints';
 import type { OutboxApi } from '../sync/outbox';
@@ -152,13 +153,15 @@ export interface UnsentWork {
   waiting?: readonly string[];
 }
 
-/** Counts the unsent work of every account of the open store. */
-export async function unsentWork(store: MailRuntimeStore): Promise<UnsentWork> {
+export { createBodySource } from '../sync/streams';
+
+/** Counts the unsent work of every account of the open store; `read` reads the copies in the provider's Drafts. */
+export async function unsentWork(store: MailRuntimeStore, read?: BodySource): Promise<UnsentWork> {
   const [drafts, actions] = await Promise.all([store.call('listDrafts'), store.call('listActions')]);
   const now = Date.now();
   const written = drafts.filter((d) => d.status === 'draft');
   // the last save says only what was there then: what counts is that the copy is still there
-  const gone = await withoutCopy(store, written.filter((d) => !onlyOnThisDevice(d, now)));
+  const gone = await withoutCopy(store, written.filter((d) => !onlyOnThisDevice(d, now)), read);
   const sends = drafts.filter((d) => d.status !== 'draft' && onlyOnThisDevice(d, now));
   return {
     drafts: written.filter((d) => onlyOnThisDevice(d, now)).length + gone.length,

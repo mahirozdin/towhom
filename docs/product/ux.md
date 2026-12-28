@@ -258,8 +258,9 @@ the backend holds it that list shows it as waiting for sync, cancellable on this
 mail data on this device. When drafts, mails waiting to be sent or mail actions not done yet would be lost, a dialog names
 their numbers and the subjects of the first five waiting mails first (P22.02; "Stay signed in" has the focus, Escape cancels, nothing changes); it also asks, without numbers, when
 they cannot be counted. A draft whose copy is in the mailbox's Drafts and a scheduled mail the server took are not lost and not counted (P22.47). The copy has to be
-there as this device last read that folder, with the same subject, recipients and beginning of the text: one that another mail program deleted or changed
-is no copy, nor is one not read back yet, so signing out right after a save can still ask.
+there as this device last read that folder, with the same subject, recipients and text: one that another mail program deleted or changed
+is no copy, nor is one not read back yet, so signing out right after a save can still ask. Where the preview is not the whole text (a long one, a signature,
+a quote) the copy is read from the server first; one that cannot be read within 2 s is counted as lost, so offline such a draft asks.
 This covers Sign out, "Switch and sign in" and this device's own entry in the device list. After a
 session that expired the sign-in screen has its own title and says that the mail, drafts and unsent messages are locked on the device
 (P22.06; no numbers, because the store is closed) and that what was being written is in Drafts (P22.47), and still offers "public computer"; after the lock screen it says that the drafts are still here, and after a

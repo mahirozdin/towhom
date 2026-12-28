@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Which message in the provider's Drafts folder is a copy of which draft of this device (P22.32, P22.38, P22 review r1).
-// Nothing in the copy names the draft: the mailbox, the subject, the recipients and the beginning of the text say it.
+// Nothing in the copy names the draft: the mailbox, the subject, the recipients and the text (its beginning is known here) say it.
+import { simplifyText } from '../../reader/policy';
 import { isAttribution, isForwardBanner, textQuoteStart } from '../../reader/quotes';
 import { parseMailbox } from '../../reader/sender';
 import type { LocalDraft } from '../../store/drafts';
 import type { ListQuery, StoredFolder, StoredMessage } from '../../store/localStore';
+import type { BodySource, MessageBody } from '../../store/mailbox';
 
 const addressesOf = (list: readonly string[]) => list.map((a) => parseMailbox(a).address.toLowerCase()).sort().join('\n');
 
@@ -80,13 +82,44 @@ export interface DraftCopyStore {
   call(method: 'listMessages', q: ListQuery): Promise<StoredMessage[]>;
 }
 
+/** How long the texts of the copies may take: the question before a sign-out waits for them. */
+const READ_MS = 2000;
+
+/** Whether `body` holds the text of `d`; white space does not count. */
+function sameText(d: LocalDraft, body: MessageBody): boolean {
+  const rich = body.kind === 'html';
+  const text = rich ? simplifyText(body.content, Infinity) : body.content;
+  return packed(text) === packed(rich && d.html !== undefined ? simplifyText(d.html, Infinity) : d.body);
+}
+
+/** The whole texts of `copies`, asked for at once; null = not read, or not in time. */
+async function readCopies(copies: readonly StoredMessage[], read: BodySource | undefined): Promise<(MessageBody | null)[]> {
+  if (!read || copies.length === 0) return copies.map(() => null);
+  const stop = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<null>((res) => {
+    timer = setTimeout(() => {
+      res(null);
+      stop.abort();
+    }, READ_MS);
+  });
+  try {
+    return await Promise.all(copies.map((m) => Promise.race([read(m.accountId, m.messageId, stop.signal).catch(() => null), late])));
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
  * Those of `drafts` that no message in the provider's Drafts, as this device last read them, is a copy of (P22 review r1): it
  * was deleted or changed in another mail program, or the last save has not been read back yet. In doubt a draft has no copy, and
- * one message is the copy of one draft.
+ * one message is the copy of one draft. A snippet that is not all of a draft's text says nothing about the rest (its end, a
+ * signature, a quote): that copy counts only once `read` returned its text and it is the draft's (P22 review r2).
  */
-export async function withoutCopy(store: DraftCopyStore, drafts: readonly LocalDraft[]): Promise<LocalDraft[]> {
+export async function withoutCopy(store: DraftCopyStore, drafts: readonly LocalDraft[], read?: BodySource): Promise<LocalDraft[]> {
   let left = [...drafts];
+  const found = (d: LocalDraft) => { left = left.filter((x) => x !== d); };
+  const partly: { m: StoredMessage; maybe: readonly LocalDraft[] }[] = [];
   for (const accountId of new Set(drafts.map((d) => d.accountId))) {
     for (const folder of await store.call('listFolders', accountId)) {
       if (folder.role !== 'drafts') continue;
@@ -96,14 +129,25 @@ export async function withoutCopy(store: DraftCopyStore, drafts: readonly LocalD
         for (const m of page) {
           const snippet = m.envelope?.snippet ?? '';
           if (snippet.trim() === '' && m.envelope?.attachments === undefined) continue; // not known yet
-          const own = alikeTo(m, left).find((d) => ['whole', 'cut'].includes(fits(d, snippet) ?? ''));
-          if (own) left = left.filter((d) => d !== own);
+          const maybe = alikeTo(m, drafts).filter((d) => ['whole', 'cut'].includes(fits(d, snippet) ?? ''));
+          if (maybe.some((d) => packed(d.body) !== packed(snippet))) partly.push({ m, maybe });
+          else {
+            const own = maybe.find((d) => left.includes(d));
+            if (own) found(own);
+          }
         }
         const last = page.at(-1);
         if (!last || page.length < PAGE) break;
         before = { receivedAt: last.receivedAt, messageId: last.messageId };
       }
     }
+  }
+  const open = partly.filter((p) => p.maybe.some((d) => left.includes(d)));
+  const bodies = await readCopies(open.map((p) => p.m), read);
+  for (const [i, { maybe }] of open.entries()) {
+    const body = bodies[i];
+    const own = body && maybe.find((d) => left.includes(d) && sameText(d, body));
+    if (own) found(own);
   }
   return left;
 }
