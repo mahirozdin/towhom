@@ -909,3 +909,25 @@ P22 dresses behaviour that already works.
 - [x] **P22.29 — A smaller window can leave the end of a loading list empty.** `apps/client/src/features/mail/InboxList.tsx:95` does not measure the kept room again. Kaynak: P22 faz review.
 - [x] ⛓P23.05 **P23.06 — Close F1 and F2 before the live run.** The app names an unreachable provider within a 1-minute outage and does not say "Up to date" once the server can know it (seconds after a stop, under a minute after a silent cut); Archive is not offered, or works, without an Archive folder. Repeat steps 5 and 7. [Findings](docs/quality/live-acceptance.md#findings).
 - [x] **P23.07 — `down` must not report `removed` while the keep-alive container remains.** A failed `docker rm -f` is ignored and the leftover list omits it (`infra/compose/live/live.sh:143`). Kaynak: P23 faz review.
+- [x] **P16.02 — Backup and restore CLI.** Encrypted metadata/secrets/billing backup; restore re-applies tombstones and revocations; tested drill script.
+- [x] **P16.03 — Custom server address (E03, I-12).** CORS allowlist, compat window (current + previous minor), egress spy; a deliberate official call fails.
+- [x] **P16.05 — Push degraded mode.** Capability flag + documented degraded notifications per surface (option C); Web Push with the instance's own VAPID keys.
+- [x] **P16.07 — Web and desktop packaging.** §15.4 web and Electron targets (macOS arch decision, Flatpak evaluated); signed auto-update + rollback.
+- [x] **P16.08 — Release metadata.** Hashes, SBOM, source tag, changelog, migration notes, provenance signing; minimum OS/browser pins; own-build guide.
+- [x] ⛓P12.11 **P16.13 — In-app account deletion in the store builds.** P16.09 remainder (S-04). Full text: [docs/todo/open-detail.md](docs/todo/open-detail.md#p1613). Kritik yol.
+- [x] **P17.01 — Load, capacity, chaos.** `tests/load` + `tests/chaos`: connections, inference, §16.1 backend budgets, restarts, outages; measurements replace §16.2 examples.
+- [x] **P20.01 — A failed token refresh never ends the session.** [Spec](docs/development/live-mvp/p20-trust.md#p2001--a-failed-token-refresh-never-ends-the-session).
+- [x] ⛓P20.01 **P20.02 — A revoked session differs from an expired one.** [Spec](docs/development/live-mvp/p20-trust.md#p2002--a-revoked-session-differs-from-an-expired-one).
+- [x] ⛓P20.02 **P20.03 — The session persists sealed on the device.** [Spec](docs/development/live-mvp/p20-trust.md#p2003--the-session-persists-sealed-on-the-device).
+- [x] **P20.05 — Client: user work never waits for the envelope fill.** [Spec](docs/development/live-mvp/p20-trust.md#p2005--client-user-work-never-waits-for-the-envelope-fill).
+- [x] ⛓P20.05 **P20.08 — Envelopes in one batch per folder.** [Spec](docs/development/live-mvp/p20-trust.md#p2008--envelopes-in-one-batch-per-folder).
+- [x] ⛓P20.06,P20.09 **P20.10 — A moved message keeps its identity.** [Spec](docs/development/live-mvp/p20-trust.md#p2010--a-moved-message-keeps-its-identity).
+- [x] ⛓P20.11 **P20.12 — A temporary error never empties or drops a folder.** [Spec](docs/development/live-mvp/p20-trust.md#p2012--a-temporary-error-never-empties-or-drops-a-folder).
+- [x] ⛓P20.02,P20.03,P20.05,P20.06 **P20.13 — Connection state and password renewal.** [Spec](docs/development/live-mvp/p20-trust.md#p2013--connection-state-and-password-renewal).
+- [x] **P20.19 — Refused and failed credential renewals are audited.** [Spec](docs/development/live-mvp/p20-trust.md#p2019--refused-and-failed-credential-renewals-are-audited).
+- [x] **P20.36 — A request given up halfway leaves nothing for the next one.** The next command read the rest of the answer and ended in 503 `imap_protocol`. Kaynak: canlı koşu 2026-12-28. Kritik yol.
+- [x] ⛓P22.02 **P22.04 — Reader.** One toolbar, conversation, attachments and warnings. [Spec](docs/development/live-mvp/p22-design.md#p2204--reader). Kritik yol.
+- [x] ⛓P22.02 **P22.05 — Composer.** Aligned fields; draft and send states; can be minimized. [Spec](docs/development/live-mvp/p22-design.md#p2205--composer).
+- [x] **P22.24 — A long self-host lock wait can time out the performance tests.** `infra/smoke/run.sh:146`: they give up after 1,000 s without progress. Kaynak: P22 faz review.
+- [x] ⛓P23.06 **P23.09 — Steps 9–32 written and tried on the local server.** Web and desktop, with the guards for tagged mail; no real account. [Spec](docs/development/live-mvp/p23-live-acceptance.md#p2309--steps-932-written-and-tried-on-the-local-server).
+- [x] ⛓P23.05 **P23.04 — The owner's trial address.** Private-network address with a passphrase sign-in and closed registration. [Spec](docs/development/live-mvp/p23-live-acceptance.md#p2304--the-owners-trial-address). Kritik yol.
