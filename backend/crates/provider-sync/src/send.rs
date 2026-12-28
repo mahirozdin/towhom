@@ -47,8 +47,11 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::future::{Future, ready};
+use std::future::{Future, poll_fn, ready};
+use std::pin::pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard};
+use std::task::Poll;
 
 use domain::command::SendState;
 use domain::error::{ProviderErrorKind, RecoveryPolicy};
@@ -766,7 +769,30 @@ impl<'a, A: ProviderAdapter + Sync, S: SendStore + Sync> SendEngine<'a, A, S> {
                 .ok_or(SendError::NotFound);
         };
         let draft = ProviderRef::new(*account, claimed.draft_key.clone());
-        let result = self.adapter.submit(&draft, operation).await;
+        let told = AtomicBool::new(false);
+        let tell = || told.store(true, Ordering::SeqCst);
+        let mut submission = pin!(self.adapter.submit_telling(&draft, operation, &tell));
+        // The adapter tells while it is polled, so nothing has to wake this up.
+        let result = poll_fn(|cx| match submission.as_mut().poll(cx) {
+            Poll::Ready(r) => Poll::Ready(Some(r)),
+            Poll::Pending if told.load(Ordering::SeqCst) => Poll::Ready(None),
+            Poll::Pending => Poll::Pending,
+        })
+        .await;
+        let Some(result) = result else {
+            // P22.45: accepted, recorded at once; the adapter ends its work (the Sent copy, the draft) either way.
+            let accepted = SendChange::new(&[SendState::Submitting], SendState::Accepted);
+            let recorded = self.store.transition(account, operation, &accepted).await;
+            let _ = submission.await;
+            return match recorded? {
+                Some(r) => Ok(r),
+                None => self
+                    .store
+                    .send(account, operation)
+                    .await?
+                    .ok_or(SendError::NotFound),
+            };
+        };
         let outcome = match result {
             Ok(_) => SendChange::new(&[SendState::Submitting], SendState::Accepted),
             Err(e) if e.sign_in_refused() => {

@@ -291,6 +291,48 @@ fn sent_holds(script: Script, id: &str) -> Script {
     )
 }
 
+/// P22.45: the accept is told when the server gave it; the Sent copy, the draft and the goodbye come after it. A refused
+/// submission and one without a final reply tell nothing.
+#[tokio::test]
+async fn an_accept_is_told_before_the_sent_copy_and_the_draft_are_dealt_with() {
+    for mode in [SentCopy::ClientAppends, SentCopy::ProviderSaves] {
+        let mut script = imap_script(true);
+        if mode == SentCopy::ProviderSaves {
+            script = sent_holds(script, OUTGOING_ID);
+        }
+        let t = Setup::new(script, smtp_script(), mode).await;
+        let told: Mutex<Vec<(usize, bool)>> = Mutex::default();
+        let tell = || {
+            let goodbye = t.smtp.lines().iter().any(|l| l == "QUIT");
+            told.lock().unwrap().push((t.commands().len(), goodbye));
+        };
+        let sent = t.adapter.submit_telling(&t.key(1, 7), op(), &tell).await;
+        assert_eq!(sent, Ok(SubmissionOutcome::Accepted));
+        let told = told.lock().unwrap().clone();
+        let [(at, false)] = told[..] else {
+            panic!("once, before QUIT: {told:?}")
+        };
+        let cmds = t.commands();
+        let (before, after) = cmds.split_at(at);
+        assert!(!appended(before) && !draft_removed(before), "{before:?}");
+        assert_eq!(appended(after), mode == SentCopy::ClientAppends);
+        assert!(draft_removed(after), "{after:?}");
+        println!(
+            "{mode:?}: {} IMAP commands before the accept, {} after it",
+            before.len(),
+            after.len()
+        );
+    }
+    let mut silent = smtp_script();
+    silent.after_data = AfterData::Close;
+    for smtp in [smtp_script().reply("MAIL", "451 later"), silent] {
+        let t = Setup::new(imap_script(true), smtp, SentCopy::ClientAppends).await;
+        let tell = || panic!("nothing was accepted");
+        let sent = t.adapter.submit_telling(&t.key(1, 7), op(), &tell).await;
+        assert!(sent.is_err());
+    }
+}
+
 fn appended(cmds: &[String]) -> bool {
     cmds.iter().any(|l| l.contains(" APPEND "))
 }

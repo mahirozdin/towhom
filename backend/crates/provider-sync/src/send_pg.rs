@@ -9,7 +9,8 @@
 //! `UPDATE … WHERE send_state = ANY(from)` (the atomic claim — two workers or a cancel and a submission never
 //! both win); `operation_dedupe_one_live_send_idx` keeps at most one live or possibly delivered send per draft
 //! even if a caller skips the engine. A transition to `accepted`, `permanent` or `unknown_outcome` writes its
-//! webhook event (`message.sent` / `message.submission_failed`, P14.13) in the same transaction. A scheduled send (P8.10) carries `scheduled_for`, the time the user chose.
+//! webhook event (`message.sent` / `message.submission_failed`, P14.13) and its
+//! `operation.updated` for the clients (P22.45) in the same transaction. A scheduled send (P8.10) carries `scheduled_for`, the time the user chose.
 
 use std::fmt;
 use std::future::Future;
@@ -21,6 +22,7 @@ use domain::mail::Timestamp;
 use provider_core::{AccountRef, ProviderKey};
 use sqlx::postgres::{PgPool, PgRow};
 use sqlx::{Postgres, Row, Transaction};
+use storage::changes::{self, NewChange, SafePayload};
 use storage::webhook_outbox::{self, WebhookData};
 
 use crate::key::{key_text, parse_key};
@@ -135,6 +137,49 @@ async fn announce_outcome(
         None,
         event_type,
         &data,
+    )
+    .await
+    .map_err(|_| SendStoreError::Unavailable)?;
+    Ok(())
+}
+
+/// P22.45: a send that just ended — accepted, `permanent` or with an unknown outcome — is an `operation.updated` in the
+/// account's feed, in the transition's transaction, so the user's clients hear of it at once. The other changes are
+/// announced by the worker, if at all. Never content (I-06).
+async fn tell_clients(
+    tx: &mut Transaction<'static, Postgres>,
+    before: Option<SendState>,
+    record: &SendRecord,
+    code: Option<&'static str>,
+) -> Result<(), SendStoreError> {
+    let ended = matches!(
+        record.state,
+        SendState::Accepted | SendState::Permanent | SendState::UnknownOutcome
+    );
+    if !ended || before == Some(record.state) {
+        return Ok(());
+    }
+    let (revision, event): (i64, String) =
+        sqlx::query_as("SELECT revision, uuidv7()::text FROM operation_dedupe WHERE id = $1::uuid")
+            .bind(record.operation.to_string())
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(db)?;
+    let mut payload = SafePayload::new().with("send_state", send_state_code(record.state));
+    if let Some(code) = code {
+        payload = payload.with("result_code", code);
+    }
+    changes::append(
+        tx,
+        &NewChange {
+            organization: record.account.organization(),
+            account: record.account.account(),
+            event_id: parse(&event)?,
+            kind: "operation.updated",
+            entity_id: record.operation.uuid(),
+            entity_revision: revision.max(1),
+            payload,
+        },
     )
     .await
     .map_err(|_| SendStoreError::Unavailable)?;
@@ -433,6 +478,7 @@ impl PgSendStore {
             Some(r) => {
                 let record = row_to_send(account, &r)?;
                 announce_outcome(&mut tx, before, &record).await?;
+                tell_clients(&mut tx, before, &record, change.result_code).await?;
                 Some(record)
             }
             None => {

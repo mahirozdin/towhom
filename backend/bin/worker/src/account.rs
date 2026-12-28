@@ -14,7 +14,7 @@
 
 use std::collections::HashSet;
 use std::pin::pin;
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -64,6 +64,9 @@ pub const SENT_COPY_ATTEMPTS: i32 = 5;
 /// that is there; each further try waits twice as long. [TARGET]
 const SENT_COPY_AFTER_SECS: i32 = 180;
 
+/// How many short waits follow a send whose copy the sync has not found in Sent (P22.45). [TARGET]
+pub const SENT_ROUNDS: u32 = 4;
+
 /// Time source (Unix ms).
 pub type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
 
@@ -94,6 +97,8 @@ pub struct AccountConfig {
     pub user_work_every: Duration,
     /// How often the wait for a notice looks whether somebody has the app open (P21.17).
     pub watched_every: Duration,
+    /// Length of the next [`SENT_ROUNDS`] waits after a send whose Sent copy is not there yet (P22.45).
+    pub sent_round: Duration,
 }
 
 impl Default for AccountConfig {
@@ -113,6 +118,8 @@ impl Default for AccountConfig {
             user_work_every: Duration::from_secs(2),
             // [TARGET] with the 5 s rounds of the IMAP wait: mail is found within seconds of opening the app.
             watched_every: Duration::from_secs(5),
+            // [TARGET] a provider that files the copy itself does so within seconds of the accept.
+            sent_round: Duration::from_secs(3),
         }
     }
 }
@@ -249,6 +256,10 @@ pub struct AccountWorker<A, B> {
     /// No user work before this time (Unix ms) after such a failure.
     held_until: AtomicI64,
     moved_away: MovedAway,
+    /// Short waits left for the Sent copy of a send that ended ([`SENT_ROUNDS`]).
+    sent_rounds: AtomicU32,
+    /// A send ended and no delta was read since (P22.45).
+    send_ended: AtomicBool,
     /// The provider throttled an earlier task of the account: no short waits before this time (P21.17).
     calm_until: Option<Instant>,
 }
@@ -324,6 +335,8 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
             sync_down: AtomicBool::new(false),
             held_until: AtomicI64::new(i64::MIN),
             moved_away: MovedAway::default(),
+            sent_rounds: AtomicU32::new(0),
+            send_ended: AtomicBool::new(false),
             calm_until: None,
         })
     }
@@ -474,6 +487,12 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
             .actions
             .extend(self.run_actions_in(generation).await?);
         for send in self.run_sends().await? {
+            if matches!(send.state, SendState::Accepted | SendState::UnknownOutcome) {
+                // P22.45: its copy is in Sent now or soon. A delta runs next, also when the account was only waiting.
+                self.sent_rounds.store(SENT_ROUNDS, Ordering::SeqCst);
+                self.send_ended.store(true, Ordering::SeqCst);
+                self.adapter.end_wait();
+            }
             if send.state == SendState::ProviderDraft {
                 report.paused.push(send);
             } else {
@@ -625,7 +644,10 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
             self.reconnected = false;
         }
         let mut run = RunReport::default();
+        let mut send_ended = false;
         while run.pages < self.config.max_pages.max(1) && !run.caught_up {
+            // The last page is read after this, unless the run stops early.
+            send_ended |= self.send_ended.swap(false, Ordering::SeqCst);
             let generation = engine.checkpoint().generation;
             let step = self
                 .alongside(Some(generation), report, engine.step())
@@ -636,6 +658,9 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
                 .await?;
         }
         drop(engine);
+        if send_ended && !run.caught_up {
+            self.send_ended.store(true, Ordering::SeqCst);
+        }
         if run.restarted {
             // A refused cursor (UIDVALIDITY change, `cannotCalculateChanges`): enumerate the mailboxes again.
             self.sync_folders().await?;
@@ -659,6 +684,9 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
     pub async fn cycle(&mut self) -> Result<CycleReport, WorkerError> {
         let mut report = CycleReport::default();
         self.run_user_work(None, &mut report).await?;
+        if self.send_ended.load(Ordering::SeqCst) && !self.gate.running() {
+            self.gate.hint();
+        }
         if self.gate.running() {
             loop {
                 let r = self.delta(&mut report).await;
@@ -671,6 +699,11 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
                     return Err(e);
                 }
                 self.sync_down.store(false, Ordering::SeqCst);
+                // A run cut at its page budget goes on in the next cycle, after the work of this one.
+                let caught_up = report.delta.as_ref().is_some_and(|d| d.caught_up);
+                if caught_up && self.send_ended.load(Ordering::SeqCst) {
+                    self.gate.hint();
+                }
                 if !self.gate.finished() {
                     break;
                 }
@@ -682,6 +715,9 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
             .alongside(None, &mut report, self.run_classification())
             .await??;
         report.confirmed = self.reconcile_sent().await?;
+        if self.sent_rounds.load(Ordering::SeqCst) > 0 && !self.awaits_sent_copy().await? {
+            self.sent_rounds.store(0, Ordering::SeqCst);
+        }
         report.copies_settled = self.file_sent_copies().await?;
         report.drafts_settled = self.remove_sent_drafts().await?;
         report.backfilled = self
@@ -1184,6 +1220,34 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
         Ok(out)
     }
 
+    /// Whether a send of the last minutes has no copy in Sent yet, although its Sent check says how to know it (P22.45).
+    async fn awaits_sent_copy(&self) -> Result<bool, WorkerError> {
+        let mut tx = tenant_tx(&self.pool, self.lease.organization).await?;
+        let awaits = sqlx::query_scalar(
+            "SELECT EXISTS (
+                SELECT 1 FROM operation_dedupe
+                 WHERE mailbox_account_id = $1::uuid AND action = 'send'
+                   AND send_state IN ('accepted', 'unknown_outcome') AND message_id_hash IS NOT NULL
+                   AND sent_checked_at > clock_timestamp() - make_interval(mins => 5))",
+        )
+        .bind(self.lease.account.to_string())
+        .fetch_one(&mut *tx)
+        .await?;
+        tx.rollback().await?;
+        Ok(awaits)
+    }
+
+    /// Takes one of the short waits for a Sent copy; none while the provider throttles the account.
+    fn sent_round(&self) -> bool {
+        let calm = |t: Option<Instant>| t.is_none_or(|t| t <= Instant::now());
+        calm(self.calm_until)
+            && calm(self.adapter.throttled_until())
+            && self
+                .sent_rounds
+                .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+                .is_ok()
+    }
+
     /// P20.20: files the Sent copy of `accepted` sends that the submission could not file (a connection lost after the
     /// accept, a refused `APPEND`), through [`ProviderAdapter::file_sent_copy`]; the next delta finds it and
     /// [`Self::reconcile_sent`] confirms the send. Never for an `unknown_outcome` send (that mail may not have left), and
@@ -1396,8 +1460,9 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
     }
 
     /// Waits for a provider notice, the poll interval (`max`) or `stop`, then hints a run; `Ok(true)`: a notice came.
-    /// The user's due work runs meanwhile (P20.06) without ending the wait or asking for a delta, and is finished before
-    /// this returns. While somebody has the app open the adapter is told so ([`Self::follow_watchers`], P21.17). `Err` with
+    /// The user's due work runs meanwhile (P20.06) and is finished before this returns. It neither ends the wait nor asks
+    /// for a delta, except a send that ended (P22.45): its copy in Sent is new mail, so the wait is over
+    /// ([`MailboxAdapter::end_wait`]), and the next [`SENT_ROUNDS`] waits are short until that copy was found. While somebody has the app open the adapter is told so ([`Self::follow_watchers`], P21.17). `Err` with
     /// a refused sign-in also when the notice connection met it (P20.13).
     pub async fn wait(
         &self,
@@ -1405,6 +1470,15 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
         stop: impl Future<Output = ()>,
         report: &mut CycleReport,
     ) -> Result<bool, WorkerError> {
+        if self.send_ended.load(Ordering::SeqCst) {
+            // After the last delta: the next cycle runs one.
+            return Ok(false);
+        }
+        let max = if self.sent_round() {
+            max.min(self.config.sent_round)
+        } else {
+            max
+        };
         let notice = async {
             tokio::select! {
                 biased;

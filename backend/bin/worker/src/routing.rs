@@ -29,11 +29,19 @@
 //! same fails; repeating it is the caller's decision. A submission and a sender check are never repeated, nor are the
 //! calls with a sync cursor, which belongs to one session.
 //!
+//! **Given up (P22.45).** A read (message, headers, search) runs on a task of its own. When its caller goes away (the reader
+//! went on to another message) while a command of it is on the shared connection, the command is finished within
+//! [`FINISH_WITHIN`] and its answer dropped, so the connection stays and the next call needs no new sign-in. A longer one
+//! is cut, and one that is not on the connection ends at once.
+//!
 //! It holds no lease and writes nothing: syncing stays the worker's. Nothing is persisted here (I-06); errors are
 //! taxonomy kinds only (a revoked credential is `unauthorized`).
 
 use std::collections::HashMap;
+use std::future::poll_fn;
+use std::pin::pin;
 use std::sync::{Arc, Mutex};
+use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use domain::id::{FolderId, OperationId};
@@ -54,6 +62,8 @@ use crate::jobs::tenant_tx;
 pub const OPEN_TTL: Duration = Duration::from_secs(300);
 /// How long this process leaves an account alone after a refused sign-in, unless its row changed [TARGET].
 pub const REFUSAL_PAUSE: Duration = Duration::from_secs(300);
+/// How long a command whose caller went away may still take before it is cut together with its connection [TARGET].
+pub const FINISH_WITHIN: Duration = Duration::from_secs(3);
 /// Most accounts one process keeps open.
 pub const MAX_OPEN: usize = 256;
 
@@ -389,6 +399,41 @@ impl<C: Connector> ConnectedAccounts<C> {
     }
 }
 
+/// Runs `read` on its own task (module docs, "Given up").
+async fn finished<A, T, F>(
+    adapter: &Arc<A>,
+    read: impl FnOnce(Arc<A>) -> F,
+) -> provider_core::Result<T>
+where
+    A: MailboxAdapter + 'static,
+    T: Send + 'static,
+    F: Future<Output = provider_core::Result<T>> + Send + 'static,
+{
+    let (mut answer, asked) = tokio::sync::oneshot::channel();
+    let read = read(adapter.clone());
+    let adapter = adapter.clone();
+    tokio::spawn(async move {
+        let mut read = pin!(read);
+        let result = tokio::select! {
+            biased;
+            result = &mut read => result,
+            () = answer.closed() => {
+                // Only this task polls the read, so what it holds changes nowhere else.
+                let rest = poll_fn(|cx| match adapter.commanding() {
+                    true => read.as_mut().poll(cx).map(|_| ()),
+                    false => Poll::Ready(()),
+                });
+                let _ = tokio::time::timeout(FINISH_WITHIN, rest).await;
+                return;
+            }
+        };
+        let _ = answer.send(result);
+    });
+    asked
+        .await
+        .unwrap_or_else(|_| Err(ProviderError::new(ProviderErrorKind::Transient)))
+}
+
 /// Whether running `action` twice leaves what running it once does. A move may be a copy and a removal (IMAP without
 /// `MOVE`): lost between the two, a second run would leave a second copy (P20 review r1).
 fn may_run_twice(action: ProviderAction) -> bool {
@@ -448,7 +493,10 @@ impl<C: Connector> ProviderAdapter for ConnectedAccounts<C> {
         fields: FetchFields,
     ) -> provider_core::Result<MessagePayload> {
         let account = message.account();
-        repeatable!(self, account, a => a.fetch_message(message, fields))
+        repeatable!(self, account, a => {
+            let message = message.clone();
+            finished(&a.adapter, |a| async move { a.fetch_message(&message, fields).await })
+        })
     }
 
     /// `messages` belong to the account of the first one; the adapter refuses any other account.
@@ -460,7 +508,10 @@ impl<C: Connector> ProviderAdapter for ConnectedAccounts<C> {
             return Ok(Vec::new());
         };
         let account = first.account();
-        repeatable!(self, account, a => a.fetch_headers(messages))
+        repeatable!(self, account, a => {
+            let messages = messages.to_vec();
+            finished(&a.adapter, |a| async move { a.fetch_headers(&messages).await })
+        })
     }
 
     async fn search(
@@ -468,7 +519,10 @@ impl<C: Connector> ProviderAdapter for ConnectedAccounts<C> {
         account: &AccountRef,
         query: ProviderQuery,
     ) -> provider_core::Result<SearchPage> {
-        repeatable!(self, account, a => a.search(account, query.clone()))
+        repeatable!(self, account, a => {
+            let (account, query) = (*account, query.clone());
+            finished(&a.adapter, move |a| async move { a.search(&account, query).await })
+        })
     }
 
     async fn apply(&self, command: &ProviderCommand) -> provider_core::Result<CommandOutcome> {
