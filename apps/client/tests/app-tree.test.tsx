@@ -7,6 +7,7 @@
 //   * the list of provider folders folds, by keyboard too; the choice is kept over a reload, a damaged one means open;
 //   * a mailbox is one row with its address and its state in words, and opens the details of the sync; without folders;
 //   * a mailbox whose sign-in was refused says so, in the tree and over the list, with the way to renew it;
+//   * started offline the tree comes from the device; a mailbox without a folder has its row, and nothing keeps loading;
 //   * counts of mail are unread messages, a count of 0 is not shown, and each number has its text;
 //   * above 99 a count is "99+", in its text the exact number (P24.06);
 //   * the sections stand in the order of the specification, those of a decision model only with one;
@@ -68,13 +69,13 @@ async function start(net = world()) {
   return Object.assign(app, h);
 }
 /** Three mailboxes with "Faturalar" in each (P24.03). */
-async function three(more: Mail[] = [], change: (net: Net) => void = () => undefined, language?: string) {
+async function three(more: Mail[] = [], change: (net: Net) => void = () => undefined, language?: string, first = ['a1', 'g1', 'j1']) {
   const net: Net = { online: true };
   threeMailboxes(net, more);
   change(net);
   const app = await openApp(net, language === undefined ? {} : { language });
   const h = hands(app);
-  await h.lists('a1', 'g1', 'j1');
+  await h.lists(...first);
   await app.settle();
   return Object.assign(app, h, { sync: () => act(async () => app.c.online()) });
 }
@@ -295,6 +296,67 @@ describe('accounts of the tree (P24.07)', () => {
     expect(app.q(`.mail-list [data-account-id="${ACC2}"][data-problem="sign-in"] [data-action="mailbox-reconnect"]`)).not.toBeNull();
     await app.shown('[data-sync-foot][data-level="attention"]');
     expect(app.q('[data-sync-foot]')?.textContent).toBe('Sign-in needed');
+  }, TIMEOUT);
+});
+
+describe('offline and before the first folders (P24.07)', () => {
+  /** Nothing in the page says that it is still loading. */
+  const waiting = (el: HTMLElement) => [...el.querySelectorAll('.inbox-skeleton, .skeleton, [aria-busy="true"]')].map((x) => x.className);
+
+  it('started offline the folders, their numbers and mail, and the accounts come from the device', async () => {
+    const app = await three(BILLS);
+    // the sign-in of this harness asks for the organization; a restored session knows it. Nothing else is answered
+    const gone = () => { throw new TypeError('Failed to fetch'); };
+    app.net.routes?.unshift({ method: 'GET', path: /^(?!\/v1\/me$)/, answer: gone }, { method: 'POST', path: /./, answer: gone });
+    // what changed at the provider since then cannot be known
+    feedOf(app.net, ACC2).deleteFolder('g-fa');
+    await unmount();
+    const next = await signedIn(app.store, app.seen, app.net, connectivity());
+    const h = hands(next);
+    await h.shown(group('faturalar'));
+    await h.lists('a1', 'g1', 'j1');
+    await next.settle();
+    expect(h.texts('[data-section="provider-folders"] .tree-name')).toEqual(['All Mail', 'Faturalar', 'Işık', 'Vergi']);
+    expect(h.q(group('faturalar'))?.textContent).toBe('FaturalarProvider folder22 unread');
+    expect(h.texts('[data-section="accounts"] .tree-mailbox-name')).toEqual([A, G, J]);
+    expect([ACC, ACC2, ACC3].map((id) => h.q(box(id))?.dataset['state'])).toEqual(['connected', 'connected', 'connected']);
+    await next.press(group('faturalar'));
+    await h.lists('g-f', 'j-f', 'a-f');
+    expect(h.title()).toBe('Faturalar');
+    expect(waiting(next.el)).toEqual([]);
+  }, TIMEOUT);
+
+  it('a mailbox without any folder has its row; the folders of the others stand, and its first one joins them', async () => {
+    const app = await three([], (net) => {
+      const feed = feedOf(net, ACC3);
+      feed.folders.clear();
+      feed.messages.clear();
+    }, undefined, ['a1', 'g1']);
+    expect(app.texts('[data-section="accounts"] .tree-mailbox-name')).toEqual([A, G, J]);
+    expect(app.q(group('faturalar'))?.title).toBe(`Faturalar\nIn ${A}, ${G}`);
+    await app.filter(ACC3);
+    await app.shown('.mail-list .pane-empty');
+    expect(app.rows()).toEqual([]);
+    expect(waiting(app.el)).toEqual([]);
+    const feed = feedOf(app.net, ACC3);
+    feed.folders.set('j-fa', { ...folder('j-fa', 'faturalar'), path: ['faturalar'] });
+    feed.emit('folder.created', 'j-fa', 1, []);
+    await app.sync();
+    await app.until(() => app.q(group('faturalar'))?.title.includes(J) === true);
+    expect(app.q(group('faturalar'))?.title).toBe(`Faturalar\nIn ${A}, ${G}, ${J}`);
+  }, TIMEOUT);
+
+  it('the only mailbox has no folder yet: the boxes and its row, no empty section, no spinner', async () => {
+    const net: Net = { online: true };
+    mailbox(net, ACC, { folders: [], mails: [] });
+    const app = await openApp(net);
+    const h = hands(app);
+    await h.shown('.mail-list .pane-empty');
+    await app.settle();
+    expect([...app.el.querySelectorAll('.tree-section')].map((x) => x.getAttribute('data-section'))).toEqual(['views', 'accounts']);
+    expect(app.tree()).toEqual([ACC]);
+    expect(h.title()).toBe('All Inbox');
+    expect(waiting(app.el)).toEqual([]);
   }, TIMEOUT);
 });
 
