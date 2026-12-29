@@ -1,6 +1,6 @@
 # Live acceptance: record of results
 
-> Last updated: 2026-12-28 — P23.09, P23.06, P23.05
+> Last updated: 2026-12-29 — P23.02, P23.17, P23.18, P23.19, P23.09, P23.06, P23.05
 > Source: [checklist of P23.02](../development/live-mvp/p23-live-acceptance.md#checklist) · Owner of: the result of every checklist step per surface, and the findings F1… of the acceptance
 
 What a step does and what it expects stands in the checklist only. A cell is `PASS`, `FAIL` with its findings, or `NOT RUN`
@@ -15,7 +15,8 @@ with the reason; `—` means that the step is not for that surface. Step 32 has 
 | Steps 1–8 on W, 5 and 7 on D, again | 2026-12-28 | the commit of P23.06 | 0.0.0 | The same way, on a new stack. After the first walk step 7 on D was repeated once, see its note |
 | Step 7 on W (twice) and D, again | 2026-12-28 | the correction of P23.06 | 0.0.0 | The same way, on a new stack, with the stricter step (see its note) |
 | All steps on the local server, twice in a row on one stack | 2026-12-28 | `42bf814f` (P23.09, with the fix of F3) | 0.0.0 | `walk --local`: web, desktop, step 32; about 37 minutes each; steps 1–8 as above, 4 NOT RUN |
-| Steps 9–32 on the live account | — | — | — | Not run yet (P23.02) |
+| Steps 9–32 on the live account | 2026-12-29 | `a6a40ea9` | 0.0.0 | `live.sh up`, `walk web`, `walk desktop`; a Gmail mailbox of 1,655 messages in daily use, connected with an app password; Chromium and the Linux desktop shell. A second person's mailbox was the peer: what arrived there was looked at after a minute, too |
+| The steps with a finding, again: 9, 22, 23, 25, 28 on W, 22, 23, 25, 28, 31 on D, and 32 | 2026-12-29 | `1437253f` (P23.17, P23.18, P23.19) | 0.0.0 | The same way, on a new stack and an empty device |
 
 Times are single observations.
 
@@ -31,35 +32,34 @@ Times are single observations.
 | 6 | PASS | — | The word stands far down in the text of the message; its row in the list is on the device |
 | 7 | PASS | PASS | Before Send the step now waits 10 s in the outage with no message waiting, and fails when the foot still says "Up to date" after them. The first code of P23.06 failed that (10.3 s). Now the foot last said it after 5.5 s and 3.1 s on W and 0.8 s on D, then named the provider; the message arrived once, 12–16 s after the server was back; no list lost a row |
 | 8 | PASS | — | Reason shown: "The server or your provider refused the message." |
-| 9 | NOT RUN | — | P23.02: needs the live account (`.env.live`) |
-| 10 | — | NOT RUN | P23.02: needs the live account (`.env.live`) |
-| 11 | NOT RUN | NOT RUN | P23.02: needs the live account (`.env.live`) |
-| 12 | NOT RUN | NOT RUN | P23.02: needs the live account (`.env.live`) |
-| 13 | NOT RUN | — | P23.02: needs the live account (`.env.live`) |
-| 14 | NOT RUN | NOT RUN | P23.02: needs the live account (`.env.live`) |
-| 15 | NOT RUN | NOT RUN | P23.02: needs the live account (`.env.live`) |
-| 16 | NOT RUN | NOT RUN | P23.02: needs the live account (`.env.live`) |
-| 17 | NOT RUN | NOT RUN | P23.02: needs the live account (`.env.live`) |
-| 18 | NOT RUN | NOT RUN | P23.02: needs the live account (`.env.live`) |
-| 19 | NOT RUN | NOT RUN | P23.02: needs the live account (`.env.live`) |
-| 20 | NOT RUN | NOT RUN | P23.02: needs the live account (`.env.live`) |
-| 21 | NOT RUN | — | P23.02: needs the live account (`.env.live`) |
-| 22 | NOT RUN | NOT RUN | P23.02: needs the live account (`.env.live`) |
-| 23 | NOT RUN | NOT RUN | P23.02: needs the live account (`.env.live`) |
-| 24 | NOT RUN | NOT RUN | P23.02: needs the live account (`.env.live`) |
-| 25 | NOT RUN | NOT RUN | P23.02: needs the live account (`.env.live`) |
-| 26 | NOT RUN | NOT RUN | P23.02: needs the live account (`.env.live`) |
-| 27 | NOT RUN | — | P23.02: needs the live account (`.env.live`) |
-| 28 | NOT RUN | NOT RUN | P23.02: needs the live account (`.env.live`) |
-| 29 | NOT RUN | NOT RUN | P23.02: needs the live account (`.env.live`) |
-| 30 | NOT RUN | — | P23.02: needs the live account (`.env.live`) |
-| 31 | NOT RUN | NOT RUN | P23.02: needs the live account (`.env.live`) |
-| 32 | NOT RUN | — | P23.02: needs the live account (`.env.live`) |
+| 9 | PASS | — | First row 14.6 s after the password was sent, 22.1 s in the second run |
+| 10 | — | PASS | The system browser is played by the test |
+| 11 | PASS | PASS |  |
+| 12 | PASS | PASS |  |
+| 13 | PASS | — | 1,704 messages in both, 1,639 in the inbox. Last sender name after 53.9 s, last preview of the rows on screen after 119.8 s; 1 request to each of the three paths in two minutes |
+| 14 | PASS | PASS |  |
+| 15 | PASS | PASS | The desktop's save dialog is answered by the test |
+| 16 | PASS | PASS |  |
+| 17 | PASS | PASS |  |
+| 18 | PASS | PASS |  |
+| 19 | PASS | PASS |  |
+| 20 | PASS | PASS |  |
+| 21 | PASS | — | The keys are sent to the page as a Turkish Q keyboard sends them; no such keyboard was used |
+| 22 | PASS | PASS |  |
+| 23 | PASS | PASS | Exactly one copy at the peer, sender name, list and file right. D failed first (F6) |
+| 24 | PASS | PASS | Exactly one answer, in the same conversation at the peer |
+| 25 | PASS | PASS | D failed first (F7) |
+| 26 | PASS | PASS | Exactly one copy at the peer |
+| 27 | PASS | — | Up to date 3.3 s after the server was started |
+| 28 | PASS | PASS | W failed first: the second mail took 83.8 s (F5). Second run, six mails: 6.2, 11.7, 10.9, 11.3, 11.5 and 10.6 s after Gmail took them. D: 12.1 s, then 14.1 s. Notifications are recorded in the page, not shown by the system |
+| 29 | PASS | PASS |  |
+| 30 | PASS | — |  |
+| 31 | PASS | PASS | D failed first because of what step 25 had left: the step counted drafts that the provider has already, the app counts only those that would be lost. On D the mailbox was removed, the server kept no credential, and no untagged mail had changed |
+| 32 | PASS | — | Nothing changed: 1,654 messages in All Mail, 1,426 of them unread, as before; our own mails are in Trash only. The stack was removed by `live.sh down` afterwards |
 
 ## Local results of steps 9–32
 
-These prove the steps and the app on the local server only. **They are no result on Gmail:** the cells above stay `NOT RUN` until
-P23.02. "Local form" names what the step cannot show here.
+These prove the steps and the app on the local server only. **They are no result on Gmail:** that stands above. "Local form" names what the step cannot show here.
 
 | # | W | D | Note |
 |---|---|---|---|
@@ -96,3 +96,6 @@ P23.02. "Local form" names what the step cannot show here.
 | F2 | Major | 5, W | Archive is offered only where it can work | In a mailbox without an Archive folder the app says "Archived: 1 message" and the row leaves. The server refuses the action (`unsupported`), "Some changes need your attention" appears, and the message is back in the list after about 30 s. It never moved at the provider | `archive_target` in `backend/crates/provider-imap/src/mutate.rs`; `movedBy` in `apps/client/src/features/mail/mailActions.ts` | P23.06, closed: Archive is off, by button, key and swipe, in a mailbox without a folder to archive to (`mail-actions.test.ts`, `commands-ui.test.tsx`) |
 | F3 | Blocker | 23 local, D | The mail is sent | A mail with a file never leaves the desktop app. The outgoing card says "Waiting for the connection" without end, although the connection is there. The server did not allow the request headers with the name and type of a file for another origin; the web client has the server's own origin and was not affected, the iOS app has another one too (not tried) | `ALLOW_HEADERS` in `backend/crates/server-api/src/cors.rs` | P23.09, closed in `42bf814f`: every request header of the contract is allowed (`custom_server.rs` reads them from `openapi.yaml`); step 23 passes on D |
 | F4 | Minor | 2, W | 1 refused login after a changed password | 2, once: the api met the refusal first and the worker 9 s later. Each process stops after its own first refusal, which ADR-0033 allows; it is no series. Seen when the password changed right after the mailbox was connected. The step now waits until the first mail is there | `backend/bin/worker/src/routing.rs` | Open: P23.03 decides whether a refusal the api meets also stops the worker |
+| F5 | Major | 28, W | A new mail is on the screen at most 15 s after the provider took it | 17.2 s, and once 83.8 s: 30 s to the server, then 53 s until sender and subject showed. A request of the API had no answer from Gmail for about 50 s without an error, and everything behind it on the one connection waited. Which command it was is not known: the log did not say. In normal minutes new mail also waited 2 to 4 s behind the previews of others | `apps/client/src/sync/{envelopes,runtime}.ts`, `backend/bin/worker/src/routing.rs` | P23.17, closed: new mail asks for its headers beside a running preview request; a header read or sign-in without an answer for 8 s is tried once more on a new connection; slow commands are logged by name. Six mails 6.2–11.7 s |
+| F6 | Major | 23, D | The mail is sent once and its draft is gone | Sent once, but its first draft stayed in Gmail's Drafts. The app had been closed while the draft with its file was being saved; after the start it took its own copy for another device's and sent the text as a new draft | `apps/client/src/composer/autosave.ts`, `create_draft` in `backend/crates/service/src/drafts.rs` | P23.18 and P23.20, closed: the client notes a save before it goes out and settles it after the next start; the server finishes a first save whose caller is gone. Step 23 passes on D |
+| F7 | Major | 25, D | An open draft is in the provider's Drafts within three minutes | It was only on the device until the app was started again. Its first save was cut, most likely by a network change (the second run shows how often the browser cancels requests then: Docker on the test machine), and an open composer tried again only after the next edit | `apps/client/src/features/mail/Composer.tsx` | P23.19, closed: it tries again by itself after 10 s, then less often, and at once when the device is online. Step 25 passes on D |

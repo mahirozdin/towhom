@@ -36,7 +36,7 @@
 | P20 | IN_PROGRESS | Live MVP: trust | P20.28 |
 | P21 | DONE | Live MVP: wiring | — |
 | P22 | IN_PROGRESS | Live MVP: design, direction B | P22.27 |
-| P23 | IN_PROGRESS | Live MVP: live acceptance | P23.02 |
+| P23 | IN_PROGRESS | Live MVP: live acceptance | P23.03 |
 
 ## Sıradaki iş
 
@@ -798,7 +798,7 @@ Full specification per task: [p23-live-acceptance.md](docs/development/live-mvp/
 - [x] ⛓P23.01 **P23.05 — The local-server part of the acceptance.** [Detail](docs/todo/archive.md).
 - [x] ⛓P23.05 **P23.06 — Close F1 and F2 before the live run.** [Detail](docs/todo/archive.md).
 - [x] ⛓P23.06 **P23.09 — Steps 9–32 written and tried on the local server.** [Detail](docs/todo/archive.md).
-- [ ] ⛓P23.09 **P23.02 — The acceptance checklist and its run on web and desktop.** Steps 9–32 on the live account, each with a recorded result; needs the ignored `.env.live`. Also closes the open live acceptance of P23.01b. [Spec](docs/development/live-mvp/p23-live-acceptance.md#p2302--the-acceptance-checklist-and-its-run-on-web-and-desktop).
+- [x] ⛓P23.09 **P23.02 — The acceptance checklist and its run on web and desktop.** [Detail](docs/todo/archive.md).
 - [ ] ⛓P23.02 **P23.03 — Fix findings, update docs and the record.** No open blocker or major finding; the docs match the product. [Spec](docs/development/live-mvp/p23-live-acceptance.md#p2303--fix-findings-update-docs-and-the-record).
 - [x] ⛓P23.05 **P23.04 — The owner's trial address.** [Detail](docs/todo/archive.md).
 - [x] **P23.07 — `down` must not report `removed` while the keep-alive container remains.** [Detail](docs/todo/archive.md).
@@ -810,12 +810,12 @@ Full specification per task: [p23-live-acceptance.md](docs/development/live-mvp/
 - [ ] **P23.16 — Step 32 fails when an old message just moved to Trash is lost.** `compare` counts it as possibly expired by its received date and exits 0 (major). Kaynak: P23 faz review.
 - [ ] **P23.15 — Web and desktop walks running at once never get the same peer code.** Two processes can read the question file before either appends, so one `CODE yes` confirms both (minor). Kaynak: P23 faz review.
 - [x] **P23.14 — The trial address passed a security review.** [Detail](docs/todo/archive.md).
-- [ ] **P23.20 — A first draft save whose caller is gone leaves one copy.** Seen red: two copies in Drafts, one that no record names. Kritik yol.
+- [x] **P23.20 — A first draft save whose caller is gone leaves one copy.** Seen red: two copies in Drafts, one that no record names. Kritik yol.
 - [ ] **P23.22 — Find why the outgoing card missed a sent mail once.** `app-send-outcome.test.tsx` "offline it waits": one failure in a full run on 2026-12-29, none in 80 repeats, also under load. The test now says what the card and the store held (minor, suspected: a runtime replaced during the send gives no hint).
 - [ ] **P23.21 — Two quiet spots of the draft autosave.** A local save the store refuses says nothing until the next edit (`Composer.tsx`); with `navigator.onLine` false an open draft is not saved at a server on the same device (minor). Kaynak: P23 review.
-- [ ] **P23.19 — An open draft whose save failed reaches the mailbox without another edit.** Desktop step 25: not in Gmail's Drafts after 3 min (F7). Why the first try failed is not known yet; the walk now notes refused, lost and slow requests.
-- [ ] **P23.18 — A draft whose save was cut by closing the app stays one draft.** Desktop step 23 sent the mail once but left its draft in Gmail's Drafts (F6). Kritik yol.
-- [ ] **P23.17 — New mail never waits for the previews of other mail, and a slow provider names itself.** Step 28 took 83.8 s once (F5). Its headers are asked beside a running preview request; an IMAP command over 5 s is logged by name. Kritik yol.
+- [x] **P23.19 — An open draft whose save failed reaches the mailbox without another edit.** [Detail](docs/todo/archive.md).
+- [x] **P23.18 — A draft whose save was cut by closing the app stays one draft.** [Detail](docs/todo/archive.md).
+- [x] **P23.17 — New mail never waits for the previews of other mail, and a slow provider names itself.** [Detail](docs/todo/archive.md).
 
 ### Kabul kriterleri
 - All 32 steps recorded for one commit; every untagged message is as it was before.
