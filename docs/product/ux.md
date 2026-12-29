@@ -612,7 +612,7 @@ button. No text claims that the provider learns from it.
 Each message goes to the folder of its own mailbox, with one notice and one Undo. A row that one of the mailboxes does not have stays in
 the menu, off, with "Not in {accounts}": typing finds it, the arrows and `Enter` pass over it. A move is never made for a part of the selection because
 a folder is missing. A message that is in the chosen folder already stays as it is and is not counted, so on JMAP it keeps its other folders;
-only one that is in an inbox, Spam or Trash as well leaves those. For messages of one mailbox the menu is that mailbox's own folders, as before.
+only one that is in Spam or Trash as well leaves those, and on Gmail the inbox, because its other labels stay. For messages of one mailbox the menu is that mailbox's own folders, as before.
 **In the shipped app (P21.02):** `mailArea.tsx` hands the workspace its `actions`; a queued action or undo starts the
 outbox of its mailbox at once. Locked by `apps/client/tests/app-mail-actions.test.tsx` and
 `apps/client/tests/app-triage-flow.test.tsx`.

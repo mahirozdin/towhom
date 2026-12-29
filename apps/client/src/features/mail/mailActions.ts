@@ -253,7 +253,8 @@ const intentOf = (r: ActionRequest, accountId: string) => ({ kind: r.kind, value
  * the server refuses it there (P23.06). Before the folders are known every message counts.
  *
  * When the messages are of several mailboxes, a move also leaves one alone that is in its folder already (P24.04, case 5): on
- * JMAP it would lose its other folders because of a choice made for the rest. In an inbox, Spam or Trash as well, it still moves.
+ * JMAP it would lose its other folders because of a choice made for the rest. Two still move: one that is in Spam or Trash as
+ * well, and one in the inbox of a mailbox with labels, where only the inbox goes and every other label stays.
  */
 export function movedBy(r: ActionRequest, targets: readonly StoredMessage[], folders: readonly MailboxFolder[]): StoredMessage[] {
   const moves = mover(folders, new Set(targets.map((m) => m.accountId)).size > 1);
@@ -272,10 +273,10 @@ function mover(folders: readonly MailboxFolder[], several: boolean): (r: ActionR
     }
     if (own === null) return true;
     if (r.kind === 'archive' && own.archive === null && own.all === null) return false;
-    const { inbox, alone } = own;
+    const { inbox, alone, all } = own;
     const target = r.kind === 'move' ? r.targets?.[m.accountId] : undefined;
     if (several && target !== undefined && m.folderIds.includes(target)
-      && !m.folderIds.some((f) => f !== target && (inbox.has(f) || alone.has(f)))) return false;
+      && !m.folderIds.some((f) => f !== target && (alone.has(f) || (all !== null && inbox.has(f))))) return false;
     return placesAfter(r, m, own).join('\n') !== [...m.folderIds].sort().join('\n');
   };
 }

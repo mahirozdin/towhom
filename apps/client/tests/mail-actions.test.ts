@@ -578,7 +578,8 @@ describe('a selection over several mailboxes (P24.04)', () => {
   it('5: a JMAP message that is in the folder already keeps its other folders when messages of other mailboxes move there', async () => {
     const { store, caller, read } = await three();
     await store.upsertFolders('j', [at('j-ve', ['Vergi'])]);
-    await store.upsertMessages('j', [message('j2', iso(6), ['j-fa', 'j-ve']), message('j3', iso(7), ['j-fa', 'j-in']), message('j4', iso(8), ['j-in', 'j-ju'])]);
+    await store.upsertMessages('j', [message('j2', iso(6), ['j-fa', 'j-ve']), message('j3', iso(7), ['j-fa', 'j-in']), message('j4', iso(8), ['j-in', 'j-ju']),
+      message('j5', iso(9), ['j-in', 'j-fa', 'j-ve'])]);
     const folders = await store.listMailboxFolders();
     const request = { kind: 'move', targets: { a: 'a-fa', j: 'j-fa' } } as const;
     const messages = await read('a1', 'j2');
@@ -586,8 +587,14 @@ describe('a selection over several mailboxes (P24.04)', () => {
     expect(moved.map((m) => m.messageId)).toEqual(['a1']);
     expect(doneCount(await runBatch(caller, request, moved, ids))).toBe(1);
     expect((await read('a1', 'j2')).map((m) => m.folderIds)).toEqual([['a-fa'], ['j-fa', 'j-ve']]);
-    // in the inbox or in Spam as well: the move takes it out of there
-    expect(movedBy(request, await read('a2', 'j3'), folders).map((m) => m.messageId)).toEqual(['j3']);
+    // in the inbox as well, with a third folder or without: it is in the folder already, so it stays as it is
+    await store.upsertMessages('a', [message('a3', iso(1), ['a-in'])]);
+    const starred = await read('a3', 'j3', 'j5');
+    expect(moveTargets(starred, folders, NAMES).map((x) => x.name)).toContain('Faturalar');
+    const others = movedBy(request, starred, folders);
+    expect(doneCount(await runBatch(caller, request, others, ids))).toBe(1);
+    expect((await read('j3', 'j5')).map((m) => m.folderIds)).toEqual([['j-fa', 'j-in'], ['j-fa', 'j-in', 'j-ve']]);
+    // in Spam as well: the move takes it out of there
     expect(movedBy({ kind: 'move', targets: { a: 'a-in', j: 'j-in' } }, await read('a2', 'j4'), folders).map((m) => m.messageId)).toEqual(['a2', 'j4']);
     // all are there: the menu has no entry that would change nothing
     expect(moveTargets(await read('a2', 'j2'), folders, NAMES).map((x) => x.name)).not.toContain('Faturalar');
