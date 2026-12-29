@@ -12,7 +12,8 @@
 //   * An update refused as stale means the draft changed elsewhere (another device): autosave stops and reports
 //     `conflict`, it never overwrites that copy (sync-send rule: draft conflicts keep both and ask). A draft held by a
 //     send reports `held`.
-//   * Network failures and retryable errors report `failed`; the next edit tries again. Nothing here sends (I-08).
+//   * Network failures and retryable errors report `failed`; the open composer tries again by itself (`retrySoon`, P23.19)
+//     or with the next edit. Nothing here sends (I-08).
 //     A save the provider accepted whose attachment upload then fails still reports the revision the provider draft
 //     reached (and where it holds the files placed so far), so the next save is not refused as stale (P12.25). An
 //     upload's Idempotency-Key names the request (draft, file, base revision); one whose answer is lost is sent again
@@ -46,6 +47,24 @@ export type AutosaveApi = Pick<ApiClient, 'createDraft' | 'getDraft' | 'updateDr
 
 /** Idle time after the last edit before the composer autosaves. */
 export const AUTOSAVE_DELAY_MS = 2000;
+/** P23.19: how long an open composer waits before it tries a save again that did not get through; it doubles. */
+export const AUTOSAVE_RETRY_MS = 10_000;
+const MAX_AUTOSAVE_RETRY_MS = 5 * 60_000;
+
+/** Calls `go` after the pause before try number `times` (from 0), or as soon as the device is online again. Returns the cancel. */
+export function retrySoon(go: () => void, times: number, first = AUTOSAVE_RETRY_MS): () => void {
+  const cancel = () => {
+    clearTimeout(timer);
+    window.removeEventListener('online', now);
+  };
+  const now = () => {
+    cancel();
+    go();
+  };
+  const timer = setTimeout(now, Math.min(first * 2 ** times, MAX_AUTOSAVE_RETRY_MS));
+  window.addEventListener('online', now);
+  return cancel;
+}
 
 export type AutosaveOutcome = 'saved' | 'offline' | 'conflict' | 'held' | 'failed';
 

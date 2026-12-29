@@ -304,7 +304,9 @@ Acceptance: E04 (offline + reconnect) in [acceptance-matrix.md](../quality/accep
 - **Who saves it (P21.05):** an open composer owns its draft (`OpenDrafts.own`) and saves it itself. Every run that reached
   the server saves the drafts that are due and that nobody has open ([`sync/draftSaves.ts`](../../apps/client/src/sync/draftSaves.ts)), beside the
   runs, so a large file never holds up the next action. Saves of one draft run one after the other. One that failed waits
-  1 min, doubled up to 1 h, or until the draft changes.
+  1 min, doubled up to 1 h, or until the draft changes. An open composer tries a save that did not get through again after
+  10 s, doubled up to 5 min, or as soon as the device is online (P23.19): before, it waited for the next edit, so an open
+  draft could stay on this device only (F7). One too large for the mailbox is not tried again and says so.
 - **An update whose answer is lost (P21.15)** is not another device's edit. The backend commits, with every revision an edit
   or an upload makes, the SHA-256 of the request that made it (`draft_upload_marks`: member, key, draft and base revision; an
   edit's text is not in it), and finishes a save its caller hung up on, so no second copy stays in the provider's Drafts.
