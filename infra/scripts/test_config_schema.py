@@ -14,7 +14,9 @@ and `infra/compose/check-config.py` checks them before start:
   sign-in or MCP configuration, a malformed env line, a missing or empty secret file, a CORS origin the api would
   refuse (it lowercases ASCII only, so a Kelvin sign is not `k`);
 * the process environment overrides the env file (Compose precedence); an empty value is unset;
-* a schema keyword the checker does not implement is refused rather than silently ignored (exit 1).
+* a schema keyword the checker does not implement is refused rather than silently ignored (exit 1);
+* (P23.12) the guide's section on closing the server applies a changed `TOWHOM_SIGNIN_NEW_USERS` with `up -d api` and the
+  env file, which recreates the container: `restart` keeps the environment the container was created with.
 """
 
 import json
@@ -77,6 +79,13 @@ def main():
     listed = set(schema['x-towhom-secret-files'])
     expect(listed == mounted == written, f'secret files: schema {sorted(listed)}, compose {sorted(mounted)}, '
                                          f'init-secrets {sorted(written)}')
+    guide = open(os.path.join(ROOT, 'docs', 'self-hosting', 'deployment.md')).read()
+    closing = re.search(r'^### Closing the server to new users\n(.*?)(?=^#{1,3} )', guide, re.M | re.S)
+    closing = closing.group(1) if closing else ''
+    expect(re.search(r'^docker compose -f infra/compose/compose\.yaml --env-file infra/compose/\.env up -d api\b', closing, re.M),
+           'deployment.md: closing the server to new users recreates api with the env file (`up -d api`)')
+    expect(not re.search(r'^docker compose\b.* restart\b|restart the `?api', closing, re.M),
+           'deployment.md: closing the server to new users must not tell to restart api (it keeps the old environment)')
 
     work = tempfile.mkdtemp(prefix='towhom-cfg-secrets-', dir=os.environ.get('TMPDIR'))
     try:
