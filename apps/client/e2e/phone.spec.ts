@@ -287,7 +287,8 @@ test('Escape closes the details of the sync first, then the boxes', async ({ pag
   await page.setViewportSize({ width: 390, height: 844 });
   await openDesign(page, new DesignBackend());
   await page.locator('.list-bar [data-action="boxes"]').click();
-  await page.locator('.account-row').first().click();
+  // plain text until the state of the sync was read: only then it opens something
+  await page.locator('button.account-row').first().click();
   await expect(page.locator('[role="dialog"]')).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(page.locator('[role="dialog"]')).toHaveCount(0);

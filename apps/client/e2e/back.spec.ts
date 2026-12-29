@@ -190,6 +190,8 @@ for (const width of [390, 1440]) {
       }
       await page.locator('[data-action="account-manage"]').first().click();
       await opened(page, ++entries);
+      // the sender addresses come from the server and push the button down: a press while they arrive is lost
+      await expect(page.locator('.settings-senders-list')).toBeVisible();
       await page.locator('[data-action="mailbox-disconnect"]').click();
       await expect(page.getByRole('alertdialog')).toBeVisible();
       await opened(page, ++entries);
