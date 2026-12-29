@@ -88,7 +88,7 @@ pub trait MailboxAdapter: ProviderAdapter + Send + Sync {
 
 /// The provider's mailboxes for an account whose stored folders are `known` (P20.12). When one of them is missing, the
 /// list is asked for a second time at once and both are taken together, the second one first, so only a folder missing
-/// from both is missing in the result. Two empty lists for an account that has folders are a temporary error.
+/// from both is missing in the result, and a folder whose parent the second list lacks keeps its path. Two empty lists for an account that has folders are a temporary error.
 pub async fn list_confirmed<A: MailboxAdapter>(
     adapter: &A,
     account: &AccountRef,
@@ -104,6 +104,10 @@ pub async fn list_confirmed<A: MailboxAdapter>(
         .iter()
         .map(|f| f.provider_id.as_str().to_owned())
         .collect();
+    for f in both.iter_mut().filter(|f| f.path.is_none()) {
+        let same = first.iter().find(|x| x.provider_id == f.provider_id);
+        f.path = same.and_then(|x| x.path.clone());
+    }
     both.extend(
         first
             .into_iter()

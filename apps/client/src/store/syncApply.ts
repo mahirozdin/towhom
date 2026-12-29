@@ -100,12 +100,15 @@ export function writeAccount(db: SqlDb, a: AccountSummary): void {
   [a.account_id, a.kind, a.protocol, a.provider_preset, a.connection_state, a.revision, a.message_limit_bytes ?? null]);
 }
 
-/** One folder with its already sealed name. `gen` (a snapshot generation) marks it as seen by that snapshot. */
-export function writeFolder(db: SqlDb, accountId: string, f: FolderMeta, sealedName: Uint8Array, gen: number | null): void {
-  run(db, `INSERT INTO folders (folder_id, account_id, role, name, revision, snapshot_gen) VALUES (?, ?, ?, ?, ?, ?)
-    ON CONFLICT (folder_id) DO UPDATE SET role = excluded.role, name = excluded.name, revision = excluded.revision
+/** A folder with its sealed name and its sealed path (null = not known). */
+export type SealedFolder = readonly [FolderMeta, Uint8Array, Uint8Array | null];
+
+/** One folder with its already sealed content. `gen` (a snapshot generation) marks it as seen by that snapshot. */
+export function writeFolder(db: SqlDb, accountId: string, [f, name, path]: SealedFolder, gen: number | null): void {
+  run(db, `INSERT INTO folders (folder_id, account_id, role, name, path, revision, snapshot_gen) VALUES (?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT (folder_id) DO UPDATE SET role = excluded.role, name = excluded.name, path = excluded.path, revision = excluded.revision
     WHERE excluded.revision >= folders.revision AND folders.account_id = excluded.account_id`,
-  [f.folder_id, accountId, f.role ?? null, sealedName, f.revision, gen ?? 0]);
+  [f.folder_id, accountId, f.role ?? null, name, path, f.revision, gen ?? 0]);
   if (gen !== null) run(db, 'UPDATE folders SET snapshot_gen = ? WHERE folder_id = ? AND account_id = ?', [gen, f.folder_id, accountId]);
 }
 
@@ -308,7 +311,7 @@ export function applyClassificationTx(db: SqlDb, accountId: string, messageId: s
  * resumes from its stored token; re-applying a page is harmless).
  */
 export function applySnapshotPageTx(
-  db: SqlDb, accountId: string, page: Snapshot, first: boolean, folders: readonly (readonly [FolderMeta, Uint8Array])[], updatedAt: string,
+  db: SqlDb, accountId: string, page: Snapshot, first: boolean, folders: readonly SealedFolder[], updatedAt: string,
 ): SnapshotPageResult {
   if (page.account.account_id !== accountId) throw new SyncStateError('snapshot page of another account');
   const st = readSyncState(db, accountId);
@@ -323,10 +326,10 @@ export function applySnapshotPageTx(
         last_seq = NULL, snapshot_gen = excluded.snapshot_gen, snapshot_token = excluded.snapshot_token`,
     [accountId, page.cursor, updatedAt, gen, token]);
     run(db, 'DELETE FROM sync_events WHERE account_id = ?', [accountId]);
-    for (const [f, name] of folders) writeFolder(db, accountId, f, name, gen);
+    for (const f of folders) writeFolder(db, accountId, f, gen);
     run(db, 'DELETE FROM folders WHERE account_id = ? AND snapshot_gen < ?', [accountId, gen]);
   } else {
-    for (const [f, name] of folders) writeFolder(db, accountId, f, name, gen);
+    for (const f of folders) writeFolder(db, accountId, f, gen);
     run(db, 'UPDATE sync_cursors SET snapshot_token = ?, updated_at = ? WHERE account_id = ?', [token, updatedAt, accountId]);
   }
   for (const m of page.messages) {

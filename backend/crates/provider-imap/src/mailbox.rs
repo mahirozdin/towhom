@@ -117,8 +117,23 @@ impl Mailbox {
         if self.name.is_inbox() {
             return "INBOX".to_owned();
         }
-        decode_mutf7(&self.name.0)
-            .unwrap_or_else(|| String::from_utf8_lossy(&self.name.0).into_owned())
+        readable(&self.name.0)
+    }
+
+    /// The names from the root to this mailbox, for people (P24.02): the raw name split at the delimiter, then each
+    /// part decoded. `None` when a part is empty.
+    pub fn path(&self) -> Option<Vec<String>> {
+        if self.name.is_inbox() {
+            return Some(vec!["INBOX".to_owned()]);
+        }
+        let parts: Vec<String> = match self.delimiter {
+            Some(d) => (self.name.0)
+                .split(|b| char::from(*b) == d)
+                .map(readable)
+                .collect(),
+            None => vec![readable(&self.name.0)],
+        };
+        (!parts.iter().any(String::is_empty)).then_some(parts)
     }
 
     /// Hierarchy delimiter (`None` for a flat namespace).
@@ -144,6 +159,11 @@ impl Mailbox {
     }
 }
 
+/// A name or a part of one for people: mUTF-7 decoded, raw when it does not decode.
+fn readable(raw: &[u8]) -> String {
+    decode_mutf7(raw).unwrap_or_else(|| String::from_utf8_lossy(raw).into_owned())
+}
+
 /// What `EXAMINE` reports about a mailbox: the identity epoch and counters.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MailboxState {
@@ -155,4 +175,50 @@ pub struct MailboxState {
     pub exists: u32,
     /// CONDSTORE `HIGHESTMODSEQ`, when reported (`None` also for `NOMODSEQ`).
     pub highest_modseq: Option<u64>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn path(delimiter: Option<u8>, name: &str) -> Option<Vec<String>> {
+        Mailbox::from_list(Vec::new(), delimiter, name.as_bytes().to_vec()).path()
+    }
+
+    fn parts(p: &[&str]) -> Option<Vec<String>> {
+        Some(p.iter().map(|s| (*s).to_owned()).collect())
+    }
+
+    #[test]
+    fn a_name_is_split_at_the_delimiter_of_the_server_and_then_decoded() {
+        // mUTF-7 of "\u{130}\u{15f}" is "&ATABXw-", of "\u{15e}irket" "&AV4-irket".
+        for (delimiter, name) in [(b'/', "&ATABXw-/Fatura"), (b'.', "&ATABXw-.Fatura")] {
+            assert_eq!(
+                path(Some(delimiter), name),
+                parts(&["\u{130}\u{15f}", "Fatura"])
+            );
+        }
+        assert_eq!(
+            path(Some(b'/'), "&ATABXw-/&AV4-irket"),
+            parts(&["\u{130}\u{15f}", "\u{15e}irket"])
+        );
+        // The names as they are once UTF8=ACCEPT is on, and a character that is not this server's delimiter.
+        assert_eq!(
+            path(Some(b'/'), "\u{130}\u{15f}/a.b"),
+            parts(&["\u{130}\u{15f}", "a.b"])
+        );
+        assert_eq!(path(None, "a/b"), parts(&["a/b"]));
+        assert_eq!(path(Some(b'/'), "inbox"), parts(&["INBOX"]));
+        assert_eq!(
+            path(Some(b'.'), "INBOX.Faturalar"),
+            parts(&["INBOX", "Faturalar"])
+        );
+    }
+
+    #[test]
+    fn a_name_with_an_empty_part_has_no_path() {
+        for name in ["", "a//b", "/a", "a/"] {
+            assert_eq!(path(Some(b'/'), name), None, "{name:?}");
+        }
+    }
 }

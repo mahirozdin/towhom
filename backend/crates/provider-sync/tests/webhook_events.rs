@@ -262,6 +262,7 @@ async fn sync_changes_write_message_and_thread_webhook_events_in_their_transacti
             &[RemoteFolder {
                 provider_id: OpaqueId::new("INBOX").expect("id"),
                 name: "Inbox".to_owned(),
+                path: None,
                 role: Some(FolderRole::Inbox),
                 uidvalidity: None,
             }],

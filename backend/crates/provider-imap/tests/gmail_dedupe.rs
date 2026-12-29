@@ -114,7 +114,7 @@ impl Env {
         self.adapter.use_folder_map(
             listed
                 .iter()
-                .map(|(id, ..)| (id.as_str(), folder_id(id.as_str()))),
+                .map(|m| (m.id.as_str(), folder_id(m.id.as_str()))),
         );
     }
 
@@ -473,7 +473,7 @@ async fn a_folder_missing_from_one_of_two_lists_keeps_its_special_use() {
         .await
         .unwrap()
         .iter()
-        .map(|(id, ..)| (id.as_str().to_owned(), folder_id(id.as_str())))
+        .map(|m| (m.id.as_str().to_owned(), folder_id(m.id.as_str())))
         .collect();
     e.once.lock().unwrap().push(list);
     assert_eq!(e.adapter.list_folders(&e.account).await.unwrap().len(), 1);

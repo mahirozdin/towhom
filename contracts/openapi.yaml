@@ -6106,6 +6106,14 @@ components:
         name:
           type: string
           description: Provider folder name.
+        path:
+          type: array
+          description: >-
+            The 1 to 64 names from the root to this folder's own name, as the provider lists them (P24.02). Absent =
+            not known.
+          items:
+            type: string
+            minLength: 1
         role:
           $ref: '#/components/schemas/FolderRole'
         revision:

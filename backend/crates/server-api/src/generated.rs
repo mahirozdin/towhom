@@ -624,6 +624,9 @@ pub struct FolderMeta {
     pub folder_id: String,
     /// Provider folder name.
     pub name: String,
+    /// The 1 to 64 names from the root to this folder's own name, as the provider lists them (P24.02). Absent = not known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<Vec<String>>,
     /// `role`
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<FolderRole>,

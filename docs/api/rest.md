@@ -1,6 +1,6 @@
 # REST API
 
-> Last updated: 2026-12-28 — P23.09, P23.04, P22.33, P20.26, P21.15, P21.14, P21.13, P20.19, P20.17, P21.12, P21.11, P21.03, P21.07, P21.06
+> Last updated: 2026-12-29 — P24.02, P23.09, P23.04, P22.33, P20.26, P21.15, P21.14, P21.13, P20.19, P20.17, P21.12, P21.11, P21.03, P21.07, P21.06
 > Source: blueprint §13.1–13.2 · Owner of: agent-access decisions, REST API conventions (headers, status mapping, errors) and the `/v1` endpoint map
 
 Related: [MCP server](mcp.md) · [webhooks](webhooks.md) · [automation and send safety](../architecture/automation.md) · [AI Gateway](../architecture/ai-gateway.md) · [ADR-0011 API contracts, scopes, approvals](../adr/0011-api-contracts-scopes-approvals.md)
@@ -331,7 +331,8 @@ caller's own classification — never a body, snippet, subject or address; conte
 the representation's scope. Organizations, teams, mailbox grants and policies are TODO P14.25.
 
 - **Folders** (`GET /v1/accounts/{id}/folders`): live provider folders ordered by ID with `role` (the system-box
-  mapping); virtual boxes are `GET /v1/smart-boxes`, never folders (**I-07**).
+  mapping) and `path` (P24.02: the 1–64 names from the root to the folder's own, also in the snapshot; absent = not
+  known; never in a change event, like the name); virtual boxes are `GET /v1/smart-boxes`, never folders (**I-07**).
 - **Messages** (`GET /v1/messages?account_id=&folder_id=&page_token=&limit=`): one account's live messages, newest
   first, optionally one of its folders; limit 1–1000 (default 100); opaque keyset `page_token`. A foreign, unknown or
   ungranted account and another account's folder are `404`; a malformed `account_id`, `folder_id` or token is `400`.

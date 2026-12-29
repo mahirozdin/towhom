@@ -63,11 +63,12 @@ impl<R: Resolve + 'static, L: LoginSource + 'static> MailboxAdapter for ImapAdap
         Ok(ImapAdapter::list_folders(self, account)
             .await?
             .into_iter()
-            .map(|(id, name, special, uidvalidity)| RemoteFolder {
-                role: imap_role(id.as_str(), special),
-                provider_id: id,
-                name,
-                uidvalidity,
+            .map(|m| RemoteFolder {
+                role: imap_role(m.id.as_str(), m.special_use),
+                provider_id: m.id,
+                name: m.name,
+                path: m.path,
+                uidvalidity: None,
             })
             .collect())
     }
@@ -123,6 +124,7 @@ impl<R: Resolve + 'static> MailboxAdapter for JmapAdapter<R> {
                 role: m.role.as_deref().and_then(FolderRole::parse),
                 provider_id: m.id,
                 name: m.name,
+                path: m.path,
                 uidvalidity: None,
             })
             .collect())

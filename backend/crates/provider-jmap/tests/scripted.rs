@@ -1776,3 +1776,55 @@ async fn a_move_leaves_out_a_further_folder_deleted_at_the_provider() {
     assert_eq!(archived.kind(), ProviderErrorKind::PermissionDenied);
     assert_eq!(mail.lock().unwrap().sets, before + 1);
 }
+
+/// P24.02: two mailboxes with one name under different parents have different paths. A chain that does not end at the root
+/// (a parent that is not listed, a cycle, too many levels) or has an empty name gives no path, and the mailbox stays.
+#[tokio::test(flavor = "current_thread")]
+async fn a_listed_mailbox_carries_the_names_of_its_parents() {
+    use provider_core::AccountRef;
+    use provider_jmap::JmapAdapter;
+
+    let mut list = vec![
+        json!({"id": "f1", "name": "Fatura", "parentId": "is"}),
+        json!({"id": "is", "name": "\u{130}\u{15f}", "parentId": null}),
+        json!({"id": "ki", "name": "Ki\u{15f}isel"}),
+        json!({"id": "f2", "name": "Fatura", "parentId": "ki"}),
+        json!({"id": "orphan", "name": "Yetim", "parentId": "gone"}),
+        json!({"id": "under", "name": "Alt", "parentId": "orphan"}),
+        json!({"id": "a", "name": "A", "parentId": "b"}),
+        json!({"id": "b", "name": "B", "parentId": "a"}),
+        json!({"id": "self", "name": "S", "parentId": "self"}),
+        json!({"id": "blank", "name": "", "parentId": "is"}),
+        json!({"id": "child", "name": "C", "parentId": "blank"}),
+        json!({"id": "l1", "name": "1"}),
+    ];
+    for n in 2..=65 {
+        list.push(json!({"id": format!("l{n}"), "name": n.to_string(), "parentId": format!("l{}", n - 1)}));
+    }
+    let count = list.len();
+    let server = jmap_server(cert(), json!({}), move |req| {
+        responses(vec![
+            json!(["Mailbox/get", {"accountId": "a1", "state": "m1", "notFound": [], "list": list},
+            calls(req)[0][2]]),
+        ])
+    })
+    .await;
+    let acct = AccountRef::new(
+        "01900000-0000-7000-8000-0000000000b1".parse().unwrap(),
+        "01900000-0000-7000-8000-0000000000a1".parse().unwrap(),
+    );
+    let adapter = JmapAdapter::new(acct, connect(&server, Limits::default()).await);
+    let listed = adapter.list_folders(&acct).await.expect("list");
+    assert_eq!(listed.len(), count);
+    let path = |id: &str| {
+        let m = listed.iter().find(|m| m.id.as_str() == id).expect("listed");
+        m.path.as_ref().map(|p| p.join("|"))
+    };
+    assert_eq!(path("f1").as_deref(), Some("\u{130}\u{15f}|Fatura"));
+    assert_eq!(path("f2").as_deref(), Some("Ki\u{15f}isel|Fatura"));
+    assert_eq!(path("is").as_deref(), Some("\u{130}\u{15f}"));
+    for id in ["orphan", "under", "a", "b", "self", "blank", "child", "l65"] {
+        assert_eq!(path(id), None, "{id}");
+    }
+    assert_eq!(path("l64").map(|p| p.split('|').count()), Some(64));
+}

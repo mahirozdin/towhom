@@ -1,6 +1,6 @@
 # Provider integrations (IMAP/SMTP and JMAP)
 
-> Last updated: 2026-12-28 — P23.06, P22.33, P20.26, P21.17, P20.20, P21.06, P20 root cause
+> Last updated: 2026-12-29 — P24.02, P23.06, P22.33, P20.26, P21.17, P20.20, P21.06, P20 root cause
 > Source: blueprint §7.1–§7.6 · Owner of: the canonical `ProviderAdapter` contract, provider presets, provider authentication reality, the Google Workspace path, and the IMAP + SMTP and JMAP adapters, and MIME parse/canonicalization, the server HTML pass and text extraction.
 
 Related: [system overview](overview.md) · [sync](sync.md) · [data model](data-model.md) · [threat model](../security/threat-model.md)
@@ -426,7 +426,8 @@ Crate: `provider-imap` · ADR: [ADR-0006](../adr/0006-canonical-ids-threading-sy
   (opening it counts as a change notice, because nothing announces what changed before; the same for the JMAP EventSource;
   for the short rounds while the app is open see [below](#short-rounds-while-the-app-is-open-p2117));
   the credential is asked of a `LoginSource` for every new connection. While the enumeration fails, the stored special
-  uses find Drafts, Sent and Trash (`use_stored_folders`, P20.06). Snapshot = every mapped folder listed
+  uses find Drafts, Sent and Trash (`use_stored_folders`, P20.06). A listed folder carries its path (P24.02): the raw
+  name split at the `LIST` delimiter, then each part decoded; without a delimiter one part, with an empty part none. Snapshot = every mapped folder listed
   (flags, size, internal date; threading header fields with `BODY.PEEK`), ordered newest first, served in pages.
   Delta = `ImapSession::delta` per folder against known UIDs kept in the adapter's memory; the opaque account
   cursor names the adapter instance and its generation, so another process's cursor, an uncommitted page's
@@ -509,6 +510,8 @@ request resolves and checks afresh), `Basic` or `Bearer` auth (redacted).
   e.g. Fastmail), at most 3 hops, `https` → `http` refused. The session must have `core` + `mail` and a primary
   mail account, and every URL in it must be `https`; each URL (after template expansion, RFC 6570 level 1 with
   percent-encoding) passes the guard at every use.
+- **Folder path (P24.02):** `list_folders` follows `parentId` to the root. A parent that is not listed, an empty name or more
+  than 64 levels (a cycle) gives no path; the folder stays.
 - **Methods:** `Mailbox/get`, `Email/query` (`receivedAt` descending), metadata-only `Email/get` (no body
   values or preview; the raw message is a streamed blob), `Thread/get`, `*/changes` for Email, Mailbox, Thread
   and EmailSubmission, `Email/queryChanges`. `cannotCalculateChanges`, and `invalidArguments`/`tooManyChanges`

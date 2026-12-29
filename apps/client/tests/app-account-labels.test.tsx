@@ -215,4 +215,30 @@ describe('folder names that would say the same twice', () => {
   ])('%s', (_name, folders, expected) => {
     expect(shown(...folders)).toEqual([...expected].sort());
   });
+
+  const at = (path: string[], name = path.at(-1) ?? '', role: MailboxFolder['role'] = null, accountId = 'a'): MailboxFolder => ({ ...row(name, role, accountId), folderId: path.join('>'), path });
+  it.each([
+    ['one name under two parents', [at(['İş', 'Fatura']), at(['Kişisel', 'Fatura'])], ['İş/Fatura', 'Kişisel/Fatura']],
+    ['another delimiter', [at(['İş', 'Fatura'], 'İş.Fatura')], ['İş/Fatura']],
+    ['the Gmail prefix', [at(['[Gmail]', 'Notes'], '[Gmail]/Notes'), at(['[Gmail]'])], ['Notes', '[Gmail]']],
+    ['the Gmail prefix beside the same name', [at(['[Gmail]', 'Notes'], '[Gmail]/Notes'), at(['Notes'])], ['[Gmail]/Notes', 'Notes']],
+    ['INBOX as the root of everything', [at(['INBOX'], 'INBOX', 'inbox'), at(['INBOX', 'Sent'], 'INBOX.Sent', 'sent'), at(['INBOX', 'Faturalar'], 'INBOX.Faturalar')], ['Inbox', 'Sent', 'Faturalar']],
+    ['INBOX as the parent of one folder', [at(['INBOX'], 'INBOX', 'inbox'), at(['Sent'], 'Sent', 'sent'), at(['INBOX', 'Projeler'], 'INBOX/Projeler')], ['Inbox', 'Sent', 'INBOX/Projeler']],
+    ['INBOX beside a folder whose path is not known', [at(['INBOX', 'A'], 'INBOX.A'), row('B')], ['INBOX/A', 'B']],
+    ['INBOX in another mailbox', [at(['INBOX', 'A'], 'INBOX.A'), at(['B'], 'B', null, 'b')], ['A', 'B']],
+    ['paths that differ only in an accent', [at(['İş', 'Ödeme']), at(['İş', 'Odeme'])], ['İş/Ödeme', 'İş/Odeme']],
+    ['a slash in a name', [at(['a', 'b']), at(['a/b'])], ['a/b', 'b']],
+  ])('path: %s', (_name, folders, expected) => {
+    expect(shown(...folders)).toEqual([...expected].sort());
+  });
 });
+
+it('two folders called "Fatura" show their parents in the tree (P24.02)', async () => {
+  const { net, boxes } = world();
+  for (const [id, path] of [['w', ['İş']], ['w-f', ['İş', 'Fatura']], ['p-f', ['Kişisel', 'Fatura']]] as const) {
+    boxes[0]?.feed.folders.set(id, { ...folder(id, path[path.length - 1] ?? ''), path: [...path] });
+  }
+  const app = await openApp(net, { language: 'tr' });
+  await app.until(() => folderNames(app, ACC).length === 9);
+  expect(folderNames(app, ACC).slice(4)).toEqual(['Faturalar', 'İş', 'İş/Fatura', 'Kişisel/Fatura', 'Notlar']);
+}, TIMEOUT);

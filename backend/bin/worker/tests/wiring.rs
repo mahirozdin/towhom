@@ -121,6 +121,7 @@ fn remote(id: &str, name: &str, role: FolderRole) -> RemoteFolder {
     RemoteFolder {
         provider_id: OpaqueId::new(id).unwrap(),
         name: name.to_owned(),
+        path: None,
         role: Some(role),
         uidvalidity: None,
     }
@@ -5917,6 +5918,49 @@ async fn only_a_folder_missing_from_two_lists_in_a_row_is_deleted() {
     w.cycle().await.unwrap();
     assert_eq!(folder_count(&db).await, 3);
     assert_eq!(events(&db, "folder.deleted").await, 1);
+}
+
+/// P24.02: a JMAP list that lacks the parent knows no path of the child. When the other list of the run has it, nothing
+/// changed.
+#[tokio::test]
+async fn a_parent_missing_from_one_of_two_lists_leaves_the_path_of_its_child() {
+    let server = TestServer::shared().await.expect("test database");
+    let db = server.migrated_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let mut env = Env::new();
+    env.extra = vec![user_folder("projects", "Projekte \u{130}\u{15f}")];
+    let mut w = with_projects(&db, &pool, &env).await;
+    let list = |missing: &[&str], path: Option<&[&str]>| {
+        let mut l = list_without(missing);
+        for f in l
+            .iter_mut()
+            .filter(|f| f.provider_id.as_str() == "projects")
+        {
+            f.path = path.map(|p| p.iter().map(|x| (*x).to_owned()).collect());
+        }
+        l
+    };
+    let path = async || -> Option<Vec<String>> {
+        sqlx::query_scalar("SELECT path FROM folders WHERE provider_id = 'projects'")
+            .fetch_one(&db)
+            .await
+            .expect("path")
+    };
+    let known = ["Trash", "Projekte"];
+    env.lists.lock().unwrap().push_back(list(&[], Some(&known)));
+    w.hint();
+    w.cycle().await.unwrap();
+    assert_eq!(path().await.as_deref(), Some(&known.map(str::to_owned)[..]));
+    let updated = events(&db, "folder.updated").await;
+    env.lists
+        .lock()
+        .unwrap()
+        .extend([list(&["drafts"], Some(&known)), list(&["trash"], None)]);
+    w.hint();
+    w.cycle().await.unwrap();
+    assert!(env.lists.lock().unwrap().is_empty());
+    assert_eq!(events(&db, "folder.updated").await, updated);
 }
 
 #[tokio::test]

@@ -25,7 +25,7 @@ import {
 import { asBytes, run, transaction, type SqlDb, type SqlValue } from './sql';
 import {
   applyChangePageTx, applySnapshotPageTx, applySyncedScreenerTx, markResync, readSyncState, rekeyStaleTx, senderKeysOf,
-  setScreenerTx, storeClassificationTx, writeAccount, writeFolder, writeMessage, type ChangePageResult, type SnapshotPageResult, type SyncState,
+  setScreenerTx, storeClassificationTx, writeAccount, writeFolder, writeMessage, type ChangePageResult, type SealedFolder, type SnapshotPageResult, type SyncState,
 } from './syncApply';
 import {
   CANCELLABLE_STATES, ROLLED_BACK_STATES, allMailFolders, cancelActionTx, claimNextTx, compensationFor, dismissActionTx, enqueueActionTx, foldersAreLabels, maybeApplied,
@@ -374,7 +374,7 @@ export class LocalStore {
     return this.serial(async () => {
       const sealed = await this.sealFolders(folders);
       transaction(this.db, () => {
-        for (const [f, name] of sealed) writeFolder(this.db, accountId, f, name, null);
+        for (const f of sealed) writeFolder(this.db, accountId, f, null);
       });
     });
   }
@@ -869,7 +869,7 @@ export class LocalStore {
    */
   listMailboxFolders(): Promise<MailboxFolder[]> {
     return this.serial(async () => {
-      const rows = this.db.selectArrays(`SELECT f.account_id, f.folder_id, f.role, f.name,
+      const rows = this.db.selectArrays(`SELECT f.account_id, f.folder_id, f.role, f.name, f.path,
           (SELECT count(*) FROM messages m LEFT JOIN message_overlay o ON o.message = m.id
             WHERE m.account_id = f.account_id AND coalesce(o.seen, m.seen) = 0 AND ${IN_FOLDER}),
           (SELECT count(*) FROM messages m LEFT JOIN message_overlay o ON o.message = m.id
@@ -877,10 +877,12 @@ export class LocalStore {
         FROM folders f JOIN accounts a ON a.account_id = f.account_id
         WHERE a.connection_state <> 'disabled' ORDER BY f.account_id`);
       const labelled = new Set([...new Set(rows.map((r) => String(r[0])))].filter((id) => foldersAreLabels(this.db, id)));
-      const folders = await Promise.all(rows.map(async ([account, id, role, name, unread, total]): Promise<MailboxFolder> => ({
+      const folders = await Promise.all(rows.map(async ([account, id, role, name, path, unread, total]): Promise<MailboxFolder> => ({
         accountId: String(account),
         folderId: String(id),
         name: await unseal(this.keys, `folders:${String(id)}`, asBytes(name) ?? new Uint8Array()),
+        ...(path === null || path === undefined ? {}
+          : { path: JSON.parse(await unseal(this.keys, `folders.path:${String(id)}`, asBytes(path) ?? new Uint8Array())) as string[] }),
         role: role === null || role === undefined ? null : String(role) as MailboxFolder['role'],
         unread: Number(unread),
         total: Number(total),
@@ -1794,8 +1796,11 @@ export class LocalStore {
     for (const [id, cols] of fts) this.writeFts(id, cols);
   }
 
-  private sealFolders(folders: readonly FolderMeta[]): Promise<(readonly [FolderMeta, Uint8Array])[]> {
-    return Promise.all(folders.map(async (f) => [f, await seal(this.keys, `folders:${f.folder_id}`, f.name)] as const));
+  private sealFolders(folders: readonly FolderMeta[]): Promise<SealedFolder[]> {
+    return Promise.all(folders.map(async (f) => [
+      f, await seal(this.keys, `folders:${f.folder_id}`, f.name),
+      f.path === undefined || f.path.length === 0 ? null : await seal(this.keys, `folders.path:${f.folder_id}`, JSON.stringify(f.path)),
+    ] as const));
   }
 
   private rowId(messageId: string): number | null {

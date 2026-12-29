@@ -200,6 +200,44 @@ describe('sync engine (P6.04)', () => {
     expect(localProjection(real)).toEqual(serverProjection(b));
   });
 
+  it('takes the path of a folder with one snapshot, keeps what is stored of its messages, and seals it (P24.02)', async () => {
+    const { b, work } = seeded();
+    const m = b.createMessage(T0, [work.folder_id]);
+    const { real, store } = await crashable();
+    const engine = new SyncEngine({ api: b, store });
+    await engine.sync(ACC); // a server that does not know the path yet
+    const paths = async () => new Map((await store.listMailboxFolders()).map((f) => [f.folderId, f.path]));
+    expect([...(await paths()).values()]).toEqual([undefined, undefined, undefined]);
+    await store.putBody(m.message_id, { kind: 'text', text: 'Gizli metin' }, '2026-12-01T11:00:00Z');
+    const kept = () => real.selectArrays('SELECT id, message_id, envelope_state FROM messages');
+    const before = kept();
+
+    const listed = (path: string[]) => {
+      const f = b.folders.get(work.folder_id);
+      if (!f) throw new Error('no folder');
+      f.path = path;
+      f.revision++;
+      b.emit('folder.updated', f.folder_id, f.revision, []);
+    };
+    listed(['İş', 'Proje']);
+    expect((await engine.sync(ACC)).snapshots).toBe(1);
+    expect((await paths()).get(work.folder_id)).toEqual(['İş', 'Proje']);
+    expect(kept()).toEqual(before);
+    expect(await store.getBody(m.message_id)).toEqual({ kind: 'text', text: 'Gizli metin' });
+    expect((await engine.sync(ACC)).snapshots).toBe(0);
+
+    listed(['Work', 'Proje']); // the parent was renamed
+    await engine.sync(ACC);
+    expect((await paths()).get(work.folder_id)).toEqual(['Work', 'Proje']);
+    const raw = real.selectValue('SELECT path FROM folders WHERE folder_id = ?', [work.folder_id]);
+    expect(raw).toBeInstanceOf(Uint8Array);
+    expect(new TextDecoder().decode(raw as Uint8Array)).not.toContain('Proje');
+
+    delete b.folders.get(work.folder_id)?.path; // back on a server without the field
+    await engine.reset(ACC);
+    expect((await paths()).get(work.folder_id)).toBeUndefined();
+  });
+
   it('resumes an interrupted snapshot from its stored token without re-reading the first page', async () => {
     const { b, inbox } = seeded();
     for (let i = 0; i < 9; i++) b.createMessage(T0 + i, [inbox.folder_id]);

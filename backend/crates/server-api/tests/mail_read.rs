@@ -259,6 +259,48 @@ async fn folders_are_the_granted_accounts_live_folders() {
     }
 }
 
+/// P24.02: the folder list and the snapshot say the names from the root to a folder; not known = absent. Who may not read
+/// the account gets the same 404 as before.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_carries_its_path_only_where_it_is_known() {
+    let f = ApiFixture::start().await.expect("fixture");
+    let app = router(f.service.clone(), InstanceConfig::default());
+    f.exec(&format!(
+        "UPDATE folders SET path = ARRAY['\u{130}\u{15f}', 'Archive'] WHERE id = '{FOLDER_A_ARCHIVE}'"
+    ))
+    .await;
+    let list = || wire::list_folders_request(ACCT_A, None, Some(ORG_A));
+    let snapshot = || wire::get_account_snapshot_request(ACCT_A, None, None, None, Some(ORG_A));
+    let owner = token(U_OWNER_A);
+    let listed = call(&app, list(), &owner)
+        .await
+        .ok(wire::list_folders_decode)
+        .folders;
+    let synced = call(&app, snapshot(), &owner)
+        .await
+        .ok(wire::get_account_snapshot_decode)
+        .folders;
+    for folders in [listed, synced] {
+        let path = |id: &str| {
+            let f = folders.iter().find(|f| f.folder_id == id).expect("folder");
+            f.path.clone()
+        };
+        assert_eq!(
+            path(FOLDER_A_ARCHIVE),
+            Some(vec!["\u{130}\u{15f}".to_owned(), "Archive".to_owned()])
+        );
+        assert_eq!(path(FOLDER_A_INBOX), None);
+    }
+    for (user, org) in [(U_OWNER_B, ORG_B), (U_NOGRANT_A, ORG_A)] {
+        for request in [
+            wire::list_folders_request(ACCT_A, None, Some(org)),
+            wire::get_account_snapshot_request(ACCT_A, None, None, None, Some(org)),
+        ] {
+            is(&call(&app, request, &token(user)).await, NOT_FOUND, user);
+        }
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn messages_are_listed_newest_first_paged_and_scoped() {
     let f = ApiFixture::start().await.expect("fixture");

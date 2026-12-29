@@ -20,6 +20,8 @@ export interface MailboxFolder {
   folderId: string;
   /** The provider's folder name, unchanged. */
   name: string;
+  /** The names from the root to this folder's own (P24.02). Absent = not known: an older server, or not listed since. */
+  path?: string[];
   role: FolderRole | null;
   unread: number;
   total: number;

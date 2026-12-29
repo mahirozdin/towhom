@@ -94,11 +94,12 @@ impl GmailAccount {
         let listed = adapter.list_folders(&self.account).await.expect("list");
         let folders = listed
             .into_iter()
-            .map(|(provider_id, name, _, uidvalidity)| RemoteFolder {
-                provider_id,
-                name,
+            .map(|m| RemoteFolder {
+                provider_id: m.id,
+                name: m.name,
+                path: m.path,
                 role: None,
-                uidvalidity,
+                uidvalidity: None,
             })
             .collect();
         (adapter, folders)

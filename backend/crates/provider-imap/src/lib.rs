@@ -85,7 +85,7 @@ pub mod unfinished;
 pub mod watch;
 mod wire;
 
-pub use adapter::{AdapterConfig, ImapAdapter, Login, LoginSource};
+pub use adapter::{AdapterConfig, ImapAdapter, ListedMailbox, Login, LoginSource};
 pub use capability::ImapCapabilities;
 pub use delta::{
     DeltaMode, DeltaOutcome, DeltaStrategy, Fingerprint, FolderCursor, FolderDelta, FolderTarget,

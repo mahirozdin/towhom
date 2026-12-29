@@ -7,7 +7,7 @@ import { MemoryKeyStore } from '../src/store/keyStore';
 import { LocalStore } from '../src/store/localStore';
 import { wakeActionsTx } from '../src/store/outboxApply';
 import { type MailStoreCaller, cachedBody, fetchBody } from '../src/store/mailbox';
-import { account, memDb, message } from './store-support';
+import { account, folder, memDb, message } from './store-support';
 
 // docs/architecture/data-model.md#client-sqlite-schema (blueprint §9.5)
 const SCHEMA_TABLES = ['accounts', 'folders', 'messages', 'message_locations', 'threads', 'participants', 'body_cache',
@@ -110,6 +110,7 @@ describe('local store migrations (P6.01)', () => {
     for (const t of ['send_holds', 'draft_saves']) db.exec(`DROP TABLE ${t}`);
     db.exec('ALTER TABLE pending_actions DROP COLUMN also_folder_ids');
     db.exec('ALTER TABLE pending_actions DROP COLUMN from_folder_id');
+    db.exec('ALTER TABLE folders DROP COLUMN path');
     for (const c of ['confirmed_at', 'pause_until']) db.exec(`ALTER TABLE pending_actions DROP COLUMN ${c}`);
     db.exec('PRAGMA user_version = 14');
     const store = await LocalStore.open({ db, profile, keyStore });
@@ -149,6 +150,7 @@ describe('local store migrations (P6.01)', () => {
     for (const t of ['send_holds', 'draft_saves']) db.exec(`DROP TABLE ${t}`);
     db.exec('ALTER TABLE pending_actions DROP COLUMN also_folder_ids');
     db.exec('ALTER TABLE pending_actions DROP COLUMN from_folder_id');
+    db.exec('ALTER TABLE folders DROP COLUMN path');
     for (const c of ['confirmed_at', 'pause_until']) db.exec(`ALTER TABLE pending_actions DROP COLUMN ${c}`);
     db.exec('PRAGMA user_version = 16');
     const store = await LocalStore.open({ db, profile, keyStore });
@@ -169,6 +171,7 @@ describe('local store migrations (P6.01)', () => {
     for (const t of ['send_holds', 'draft_saves']) db.exec(`DROP TABLE ${t}`);
     db.exec('ALTER TABLE pending_actions DROP COLUMN also_folder_ids');
     db.exec('ALTER TABLE pending_actions DROP COLUMN from_folder_id');
+    db.exec('ALTER TABLE folders DROP COLUMN path');
     for (const c of ['confirmed_at', 'pause_until']) db.exec(`ALTER TABLE pending_actions DROP COLUMN ${c}`);
     db.exec('PRAGMA user_version = 17');
     const store = await LocalStore.open({ db, profile, keyStore });
@@ -189,6 +192,30 @@ describe('local store migrations (P6.01)', () => {
     expect([wakeActionsTx(db, 'asked', now), wakeActionsTx(db, 'backoff', now)]).toEqual([0, 1]);
     expect(db.selectArrays('SELECT action_id, not_before FROM pending_actions ORDER BY action_id'))
       .toEqual([['p1', '2026-12-28T10:05:00.000Z'], ['p2', null]]);
+  });
+
+  it('v24: folders stay readable without a path, and every mailbox is read once more, because an older app ignored it (P24.02)', async () => {
+    const db = await memDb();
+    const keyStore = new MemoryKeyStore();
+    const profile = { instanceId: 'https://mail.example.org', organizationId: 'org-1' };
+    const before = await LocalStore.open({ db, profile, keyStore });
+    for (const id of ['live', 'first']) await before.upsertAccount(account(id));
+    await before.upsertFolders('live', [folder('f', 'Fatura')]);
+    await before.upsertMessages('live', [message('m1', '2026-12-01T10:00:00Z', ['f'])]);
+    await before.putBody('m1', { kind: 'text', text: 'Fatura ₺120' }, '2026-12-01T11:00:00Z');
+    db.exec(`INSERT INTO sync_cursors (account_id, cursor, updated_at, phase, last_seq, snapshot_gen, snapshot_token) VALUES
+      ('live', 'c1', '2026-12-01T10:00:00Z', 'live', 7, 1, NULL), ('first', 'c2', '2026-12-01T10:00:00Z', 'snapshot', NULL, 1, 'page-2')`);
+    db.exec('ALTER TABLE folders DROP COLUMN path');
+    db.exec('PRAGMA user_version = 23');
+    const store = await LocalStore.open({ db, profile, keyStore });
+    expect(schemaVersion(db)).toBe(MIGRATIONS.length);
+    const [f] = await store.listMailboxFolders();
+    expect(f).toMatchObject({ folderId: 'f', name: 'Fatura', total: 1 });
+    expect(f).not.toHaveProperty('path');
+    expect(await store.getBody('m1')).toEqual({ kind: 'text', text: 'Fatura ₺120' });
+    // the folders come with the first page only, so an interrupted first snapshot begins again and stays a first one
+    expect(await store.getSyncState('live')).toMatchObject({ phase: 'resync', snapshotToken: null });
+    expect(await store.getSyncState('first')).toMatchObject({ phase: 'snapshot', snapshotToken: null });
   });
 
   it('rejects a migration list with a gap or a duplicate version', async () => {

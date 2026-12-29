@@ -179,6 +179,8 @@ export interface FolderMeta {
   folder_id: string;
   /** Provider folder name. */
   name: string;
+  /** The 1 to 64 names from the root to this folder's own name, as the provider lists them (P24.02). Absent = not known. */
+  path?: string[];
   role?: FolderRole;
   revision: number;
 }

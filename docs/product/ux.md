@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-29 — P24.00, P22.47, P22.46, P22.44, P22.43, P22.41, P22.40, P22.38, P23.06, P22.37, P22.36, P22.35, P22.34, P22.33, P22.32, P22.31, P22.30, P22.22, P20.26, P22.21, P22.20, P22.19, P22.18, P22.17, P22.16, P22.15, P22.13, P22.12, P22.10, P20.25, P22.08, P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
+> Last updated: 2026-12-29 — P24.02, P24.00, P22.47, P22.46, P22.44, P22.43, P22.41, P22.40, P22.38, P23.06, P22.37, P22.36, P22.35, P22.34, P22.33, P22.32, P22.31, P22.30, P22.22, P20.26, P22.21, P22.20, P22.19, P22.18, P22.17, P22.16, P22.15, P22.13, P22.12, P22.10, P20.25, P22.08, P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -527,9 +527,10 @@ Pane resizing by drag is not built yet.
 search, Settings and the agent consent page. The address is read once per mailbox and kept on the device, so it is there
 offline; while it is not known the provider preset stands in, numbered when two are the same
 (`features/mailboxes/mailboxAddresses.ts`). A folder with a role has a localized name: Inbox, Sent, Drafts, Trash, Spam,
-Archive, All Mail, Starred, Important. Any other folder has the provider's name without a leading `[Gmail]/` or
-`[Google Mail]/`. When two folders of one mailbox would read the same (two with the role "sent", or a label called "Sent"), they keep
-the provider's names. This is display only, in every place that names a folder (`features/mail/folderNames.ts`); the stored
+Archive, All Mail, Starred, Important. Any other folder has its path joined by `/` (P24.02: `İş/Fatura`, whatever the
+provider's delimiter is; the provider's name while the path is not known) without a leading `[Gmail]/` or `[Google Mail]/`, and
+without `INBOX/` when every other folder of the mailbox stands under INBOX. When two folders of one mailbox would read the same (two with the role "sent", or a label called "Sent"), they keep
+the provider's names or the whole path. This is display only, in every place that names a folder (`features/mail/folderNames.ts`); the stored
 name and the provider do not change (I-07). The consent page asks the server for the addresses of the chosen organization's
 mailboxes and does not wait for them; two that would read the same show the end of the account ID. Locked by
 `apps/client/tests/app-account-labels.test.tsx`.

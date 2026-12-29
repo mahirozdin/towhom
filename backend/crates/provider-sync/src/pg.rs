@@ -1260,15 +1260,21 @@ impl PgSyncStore {
     ) -> Result<(FolderMap, FolderChanges), StoreError> {
         let mut tx = self.fenced(account).await?;
         let rows = sqlx::query(
-            "SELECT id::text, provider_id, name, role, uidvalidity FROM folders
+            "SELECT id::text, provider_id, name, role, uidvalidity, path FROM folders
               WHERE mailbox_account_id = $1::uuid AND deleted_at IS NULL FOR UPDATE",
         )
         .bind(self.lease.account.to_string())
         .fetch_all(&mut *tx)
         .await
         .map_err(unavailable)?;
-        let mut stored: HashMap<String, (Uuid, String, Option<String>, Option<i64>)> =
-            HashMap::new();
+        type Stored = (
+            Uuid,
+            String,
+            Option<String>,
+            Option<i64>,
+            Option<Vec<String>>,
+        );
+        let mut stored: HashMap<String, Stored> = HashMap::new();
         for r in rows {
             stored.insert(
                 r.get(1),
@@ -1277,6 +1283,7 @@ impl PgSyncStore {
                     r.get(2),
                     r.get(3),
                     r.get(4),
+                    r.get(5),
                 ),
             );
         }
@@ -1288,23 +1295,29 @@ impl PgSyncStore {
                 continue; // listed twice: the first entry wins
             }
             let name = f.stored_name();
+            let path = f.stored_path();
             let role = f.role.map(FolderRole::code);
             let uidvalidity = f.uidvalidity.map(|v| i64::from(v.get()));
             match stored.remove(&provider_id) {
-                Some((id, old_name, old_role, old_uv)) => {
+                Some((id, old_name, old_role, old_uv, old_path)) => {
                     map.insert(provider_id, FolderId::from_uuid(id));
-                    if old_name == name && old_role.as_deref() == role && old_uv == uidvalidity {
+                    if old_name == name
+                        && old_role.as_deref() == role
+                        && old_uv == uidvalidity
+                        && old_path.as_deref() == path
+                    {
                         changes.unchanged += 1;
                         continue;
                     }
                     let r = sqlx::query(
-                        "UPDATE folders SET name = $2, role = $3, uidvalidity = $4 WHERE id = $1::uuid
+                        "UPDATE folders SET name = $2, role = $3, uidvalidity = $4, path = $5 WHERE id = $1::uuid
                          RETURNING revision, uuidv7()::text",
                     )
                     .bind(id.to_string())
                     .bind(&name)
                     .bind(role)
                     .bind(uidvalidity)
+                    .bind(path)
                     .fetch_one(&mut *tx)
                     .await
                     .map_err(unavailable)?;
@@ -1320,8 +1333,8 @@ impl PgSyncStore {
                 None => {
                     let r = sqlx::query(
                         "INSERT INTO folders (id, organization_id, mailbox_account_id, provider_id, name, role,
-                                              uidvalidity)
-                         VALUES (uuidv7(), $1::uuid, $2::uuid, $3, $4, $5, $6)
+                                              uidvalidity, path)
+                         VALUES (uuidv7(), $1::uuid, $2::uuid, $3, $4, $5, $6, $7)
                          RETURNING id::text, revision, uuidv7()::text",
                     )
                     .bind(self.lease.organization.to_string())
@@ -1330,6 +1343,7 @@ impl PgSyncStore {
                     .bind(&name)
                     .bind(role)
                     .bind(uidvalidity)
+                    .bind(path)
                     .fetch_one(&mut *tx)
                     .await
                     .map_err(unavailable)?;

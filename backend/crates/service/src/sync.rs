@@ -67,6 +67,8 @@ pub struct FolderMeta {
     pub folder: FolderId,
     /// Provider folder name.
     pub name: String,
+    /// The names from the root to the folder's own (P24.02); `None` = not known.
+    pub path: Option<Vec<String>>,
     /// Special-use role, if any.
     pub role: Option<String>,
     /// Row revision.
@@ -550,7 +552,7 @@ impl Service {
         let mut folders = Vec::new();
         if token.is_none() {
             let rows = sqlx::query(
-                "SELECT id::text, name, role, revision FROM folders
+                "SELECT id::text, name, role, revision, path FROM folders
                   WHERE mailbox_account_id = $1::uuid AND deleted_at IS NULL ORDER BY id",
             )
             .bind(account.to_string())
@@ -562,6 +564,7 @@ impl Service {
                     name: r.get(1),
                     role: r.get(2),
                     revision: r.get(3),
+                    path: r.get(4),
                 });
             }
         }

@@ -136,10 +136,7 @@ impl Setup {
         let acct = account();
         let adapter = ImapAdapter::new(acct, Arc::new(loopback_guard()), config, TestLogin);
         let listed = adapter.list_folders(&acct).await.expect("list folders");
-        let names: Vec<String> = listed
-            .iter()
-            .map(|(id, ..)| id.as_str().to_owned())
-            .collect();
+        let names: Vec<String> = listed.iter().map(|m| m.id.as_str().to_owned()).collect();
         assert_eq!(names, ["INBOX", "Drafts", "Sent Items"]);
         let folders: Vec<FolderId> = (0..names.len())
             .map(|i| {

@@ -430,6 +430,16 @@ CREATE TABLE draft_saves (
   note BLOB NOT NULL
 ) WITHOUT ROWID;`,
   },
+  {
+    version: 24,
+    name: 'the path of a folder (P24.02)',
+    // The names from the root to the folder's own, a sealed JSON array; NULL = not known. An older app ignored the field
+    // and no event says it again, so every mailbox takes one new snapshot. Folders come with its first page only: a
+    // snapshot in progress begins again.
+    sql: `
+ALTER TABLE folders ADD COLUMN path BLOB;
+UPDATE sync_cursors SET snapshot_token = NULL, phase = CASE phase WHEN 'snapshot' THEN 'snapshot' ELSE 'resync' END;`,
+  },
 ];
 
 /** Every table of the client schema, in an order that deletes children before parents. */

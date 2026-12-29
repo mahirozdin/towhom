@@ -1764,6 +1764,7 @@ fn folder_meta(f: service::sync::FolderMeta) -> Result<wire::FolderMeta, Service
     Ok(wire::FolderMeta {
         folder_id: f.folder.to_string(),
         name: f.name,
+        path: f.path,
         role: f.role.as_deref().map(wire_enum).transpose()?,
         revision: f.revision,
     })
