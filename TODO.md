@@ -1,7 +1,7 @@
 # ToWhom Master TODO — P0 → P27
 
 - **Plan sürümü:** 1.0 · **Baseline:** 2026-12-03 · **Kaynak blueprint:** v2.0 ([docs/blueprint/email-client-blueprint-v2.0.md](docs/blueprint/email-client-blueprint-v2.0.md))
-- **Genel durum:** P0–P9 under way, P11 started; manual items block P0, P2, P3; P20–P23 (live MVP round) have small open tasks; P24 is written, P25–P27 (folders, filters, Primary) come next (status summary below).
+- **Genel durum:** P0–P9 under way, P11 started; manual items block P0, P2, P3; P20–P23 (live MVP round) and P24 have small open tasks; P25–P27 (folders, filters, Primary) come next (status summary below).
 
 > Structural keywords stay Turkish because the task tooling parses them; all else is English. Phases are an order, not a schedule.
 
@@ -37,7 +37,7 @@
 | P21 | DONE | Live MVP: wiring | — |
 | P22 | IN_PROGRESS | Live MVP: design, direction B | P22.27 |
 | P23 | IN_PROGRESS | Live MVP: live acceptance | P23.08 |
-| P24 | IN_PROGRESS | Folders: shared boxes, sidebar | — |
+| P24 | IN_PROGRESS | Folders: shared boxes, sidebar | P24.09 |
 | P25 | NOT_STARTED | Folders: folders and filters | P25.01 |
 | P26 | NOT_STARTED | Folders: Primary, strip, moving | P26.01 |
 | P27 | NOT_STARTED | Folders: extras, Gmail tabs | P27.01 (⏸M25) |
@@ -697,6 +697,9 @@ Full specification per task: [p24-shared-boxes.md](docs/development/folders/p24-
 - [x] ⛓P24.01,P24.05 **P24.06 — The three shared rows in the app.** Archive, Spam and Trash open the mail of every account, with empty texts. [Spec](docs/development/folders/p24-shared-boxes.md#p2406--the-three-shared-rows-in-the-app).
 - [x] ⛓P24.03,P24.06 **P24.07 — The new sidebar.** Boxes, folders in your accounts, then accounts with their connection state only. [Spec](docs/development/folders/p24-shared-boxes.md#p2407--the-new-sidebar).
 - [x] ⛓P24.07 **P24.08 — Boxes on the phone, baselines, live kit.** Visible way out of Boxes, 44 px targets, pictures and live steps follow the new sidebar. [Spec](docs/development/folders/p24-shared-boxes.md#p2408--boxes-on-the-phone-baselines-live-kit).
+- [ ] **P24.09 — Gmail-only move keeps the Archive target.** With only Gmail accounts selected in All Mail, "Move to" still offers Archive. Kaynak: P24 faz review.
+- [ ] **P24.10 — A second JMAP listing never mixes a new name with an old path.** A folder renamed between the two listings keeps name and path from one answer. Kaynak: P24 faz review.
+- [ ] **P24.11 — A browser test sees the errors of an automatically reloaded page.** After a network-change reload, the error check waits until the reload has ended. Kaynak: P24 faz review.
 
 ### Kabul kriterleri
 - A selection over three accounts can be archived, deleted, moved, reported and undone, each message in its own account.
