@@ -419,13 +419,24 @@ ALTER TABLE pending_actions ADD COLUMN pause_until TEXT;
 UPDATE pending_actions SET pause_until = not_before WHERE throttled = 1;
 ALTER TABLE pending_actions DROP COLUMN throttled;`,
   },
+  {
+    version: 23,
+    name: 'a draft save on its way to the provider (P23.18)',
+    // What the next save must know if the app ends before the answer: sealed, without file bytes. A row of its own, like
+    // send_holds, because the sealed draft holds its files. It counts until the draft is written again, which then holds it.
+    sql: `
+CREATE TABLE draft_saves (
+  draft_id TEXT PRIMARY KEY REFERENCES local_drafts (draft_id) ON DELETE CASCADE,
+  note BLOB NOT NULL
+) WITHOUT ROWID;`,
+  },
 ];
 
 /** Every table of the client schema, in an order that deletes children before parents. */
 export const DATA_TABLES = [
   'fts_messages', 'body_cache', 'attachment_cache', 'attachments', 'message_correspondents', 'correspondents',
   'classifications', 'user_overrides', 'participants',
-  'overlay_locations', 'message_overlay', 'message_locations', 'messages', 'threads', 'pending_action_messages', 'pending_actions', 'send_holds', 'local_drafts', 'sync_events', 'sync_cursors', 'smart_boxes', 'offline_scopes', 'sync_health', 'screener_senders',
+  'overlay_locations', 'message_overlay', 'message_locations', 'messages', 'threads', 'pending_action_messages', 'pending_actions', 'send_holds', 'draft_saves', 'local_drafts', 'sync_events', 'sync_cursors', 'smart_boxes', 'offline_scopes', 'sync_health', 'screener_senders',
   'folders', 'accounts', 'settings',
 ] as const;
 

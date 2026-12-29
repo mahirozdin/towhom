@@ -1,6 +1,6 @@
 # Sync and message operations
 
-> Last updated: 2026-12-29 — P23.17, P22.45, P22.39, P23.06, P22.36, P22.34, P22.33, P22.32, P20.31, P20 root cause
+> Last updated: 2026-12-29 — P23.18, P23.17, P22.45, P22.39, P23.06, P22.36, P22.34, P22.33, P22.32, P20.31, P20 root cause
 > Source: blueprint §8.1–§8.6 · Owner of: the two sync planes, initial and delta sync, jobs/idempotency, offline commands and conflicts, sending/scheduled send/snooze, local cache/search/threading/attachments
 
 Related decisions: [ADR-0006 canonical IDs, threading, draft and sync protocol](../adr/0006-canonical-ids-threading-sync-protocol.md) ·
@@ -311,7 +311,13 @@ Acceptance: E04 (offline + reconnect) in [acceptance-matrix.md](../quality/accep
   `GET /v1/drafts/{id}?save_key=<its Idempotency-Key>` names the parts of the current copy only when that update made it. The
   client asks at once, else before the next save (`provider.lostSaves` keeps the keys until a save gets its answer, because a
   late one may still arrive), and goes on from that revision under the same draft ID, also for a queued send. Without that
-  proof a copy that moved stays a conflict. An app closed while its update is on the way has not kept the key: a conflict then.
+  proof a copy that moved stays a conflict.
+- **An app that ends during a save (P23.18)** goes on with its own copy too. Before each update and upload the client notes
+  what an answer would settle (`noteDraftSave`: the known revision, the key of the update, the file of the upload and where
+  the copy holds the others) in the small table `draft_saves`, sealed and without file bytes. The next write of the draft takes
+  the note into the draft; if there was none, the next start finds it and settles the save as above. Before, a save cut
+  between two files was taken for another device's: the send went on under a new ID and the first draft stayed in the
+  provider's Drafts (F6). Tests: `draft-saves.test.ts`, "the app is closed during a save".
 - **Writers of one draft take turns (P21.16).** An update, upload, approval edit, delete or send of a draft waits in the API
   process (`DraftTurns`) until a running save of it is recorded, also one whose caller hung up. So a retry sent meanwhile is
   a conflict before anything is written, and a delete takes the copy the save made. Two processes can still save at once:

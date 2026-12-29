@@ -1629,6 +1629,7 @@ export function Composer({
               unresolved: providerUnresolved.current,
               lost: providerLost.current,
               lostSaves: providerLostSaves.current,
+              note: (n) => store.call('noteDraftSave', draftId, providerState(n, local?.edit ?? 0, before), n.attachments ?? []),
             });
             const reached = providerState(done, local?.edit ?? 0, before);
             if (writing.current === draftId) providerSaved.current = reached;

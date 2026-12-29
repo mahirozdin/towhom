@@ -810,6 +810,7 @@ Full specification per task: [p23-live-acceptance.md](docs/development/live-mvp/
 - [ ] **P23.16 — Step 32 fails when an old message just moved to Trash is lost.** `compare` counts it as possibly expired by its received date and exits 0 (major). Kaynak: P23 faz review.
 - [ ] **P23.15 — Web and desktop walks running at once never get the same peer code.** Two processes can read the question file before either appends, so one `CODE yes` confirms both (minor). Kaynak: P23 faz review.
 - [x] **P23.14 — The trial address passed a security review.** [Detail](docs/todo/archive.md).
+- [ ] **P23.18 — A draft whose save was cut by closing the app stays one draft.** Desktop step 23 sent the mail once but left its draft in Gmail's Drafts (F6). Kritik yol.
 - [ ] **P23.17 — New mail never waits for the previews of other mail, and a slow provider names itself.** Step 28 took 83.8 s once (F5). Its headers are asked beside a running preview request; an IMAP command over 5 s is logged by name. Kritik yol.
 
 ### Kabul kriterleri

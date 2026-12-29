@@ -32,6 +32,9 @@
 //     its Idempotency-Key: `getDraft` with it says whether that update made the current revision. If so autosave goes on
 //     from there; another editor's save is still a `conflict`. While it is not settled the result carries it in
 //     `lostSaves` (also when the draft had not moved: the update may still arrive), and the next save settles it first.
+//   * A page can end before the answer (P23.18: the app is closed). Before each update and upload the caller is told what
+//     such an answer would settle (`note`), which it keeps with the local draft; the next save, after a new start, then
+//     settles it the same way instead of taking its own revision for another editor's.
 //   * Attachments (P12.19, composer/attachments.ts): a save names the parts the provider draft keeps, then the files
 //     it does not hold yet are streamed in; the result says where the provider draft holds each one.
 import { ApiError, type ApiClient, type Draft, type DraftContent } from '../generated/api';
@@ -81,6 +84,11 @@ export interface AutosaveOptions {
   lost?: LostUpload | undefined;
   /** P21.15: the updates the attempts before left without an answer (`AutosaveResult.lostSaves`). */
   lostSaves?: readonly LostSave[] | undefined;
+  /**
+   * P23.18: told before each request that changes the provider's copy what a later save must know if this page ends before
+   * the answer; the request waits for it.
+   */
+  note?: (r: AutosaveResult) => Promise<void>;
   /** Told the error of an attempt that ends as `failed` (the queued send decides by it whether to try again). */
   onError?: (e: unknown) => void;
 }
@@ -135,6 +143,13 @@ export async function autosaveProviderDraft(
   const uploadKey = (a: DraftAttachment, base: number) => `autosave-${draft.draftId}-upload-${a.key}-${base}`;
   // What the provider draft has reached during this attempt, kept when a later step fails (P12.25).
   let reached: AutosaveResult = { outcome: 'failed', revision, ...unanswered() };
+  const note = async (r: AutosaveResult): Promise<void> => {
+    try {
+      await o.note?.(r);
+    } catch {
+      // Without the note the save still goes out; only an app that ends now would not know it.
+    }
+  };
   // The files the new copy does not hold yet are streamed in after the save (P12.19).
   const saved = async (base: number | null, d: Draft, src: DraftInput = draft): Promise<AutosaveResult> => {
     reached = { outcome: 'failed', revision: d.revision };
@@ -150,6 +165,8 @@ export async function autosaveProviderDraft(
           addDraftAttachment: async (x) => {
             if (!api.addDraftAttachment) throw new Error('no upload');
             unanswered = false;
+            const file = uploading as DraftAttachment | null;
+            if (file) await note({ ...reached, unresolved: true, lost: { ...file, beside } });
             try {
               return await api.addDraftAttachment(x);
             } catch (e) {
@@ -219,6 +236,7 @@ export async function autosaveProviderDraft(
   const update = async (base: number, src: DraftInput = draft): Promise<AutosaveResult> => {
     const kept = keptParts(src, base)?.keys;
     const save: LostSave = { key: key(), ...(kept ? { kept } : {}) };
+    await note({ ...reached, revision: base, lostSaves: [...lostSaves, save].slice(-MAX_LOST_SAVES) });
     let updated: Draft;
     try {
       updated = await api.updateDraft({

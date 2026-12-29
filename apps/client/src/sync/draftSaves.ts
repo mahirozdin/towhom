@@ -11,7 +11,7 @@ import { type DraftAttachment, type DraftProvider, type LocalDraft, providerSave
 export interface DraftSaveCaller {
   call(method: 'listDrafts', accountId?: string): Promise<LocalDraft[]>;
   call(method: 'getDraft', draftId: string): Promise<LocalDraft | null>;
-  call(method: 'recordDraftProvider', draftId: string, provider: DraftProvider, placed?: readonly DraftAttachment[]): Promise<void>;
+  call(method: 'recordDraftProvider' | 'noteDraftSave', draftId: string, provider: DraftProvider, placed?: readonly DraftAttachment[]): Promise<void>;
 }
 
 /** First pause after a save that failed; it doubles up to an hour, or until the draft changes. */
@@ -80,6 +80,7 @@ export class DraftSaver {
       ...(this.o.organizationId === undefined ? {} : { organizationId: this.o.organizationId }),
       online: true, // the run just reached the server
       ...openSaves(d.provider),
+      note: (n) => this.o.store.call('noteDraftSave', d.draftId, providerState(n, edit, d.provider), n.attachments ?? []),
     });
     if (r.outcome === 'failed' || r.outcome === 'held') {
       const before = this.failed.get(d.draftId);
