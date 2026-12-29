@@ -8,10 +8,12 @@
 
 use std::time::Duration;
 
+use domain::log::Slow;
+
 use crate::error::{ImapError, Result};
 use crate::parse::{Response, Status, Untagged, parse_response};
 use crate::session::{ImapSession, refusal};
-use crate::wire::{Arg, Timed};
+use crate::wire::Arg;
 
 /// Why an IDLE ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -80,6 +82,7 @@ impl ImapSession {
         let command_timeout = self.limits.command_timeout;
         let mut changed = false;
 
+        let starting = Slow::after(self.limits.slow, "imap_idle");
         self.wire
             .write_all(format!("{tag} IDLE\r\n").as_bytes())
             .await?;
@@ -102,6 +105,8 @@ impl ImapSession {
                 Response::Untagged(u) => changed |= self.notice(&u),
             }
         }
+
+        drop(starting);
 
         let deadline = tokio::time::Instant::now() + max;
         let mut stop = std::pin::pin!(stop);
@@ -132,7 +137,7 @@ impl ImapSession {
             }
         }
 
-        let _timed = Timed::new("imap_idle_done", self.limits.slow);
+        let _timed = Slow::after(self.limits.slow, "imap_idle_done");
         self.wire.write_all(b"DONE\r\n").await?;
         loop {
             let raw = timed(command_timeout, self.wire.read_response()).await?;

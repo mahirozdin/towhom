@@ -11,9 +11,9 @@
 //! (message keys carry ToWhom folder ids). Every call on an open account reads the stored folder map again and, when
 //! the worker added or removed a folder since, enumerates the mailboxes and hands the adapter the new map, so a
 //! newly synced folder is searched at once (P8.32). A list that misses a stored folder is asked for a second time
-//! (P20.12); this process never deletes a folder. An open account is reused for [`OPEN_TTL`] and dropped after any
-//! failed call, so a changed credential or a broken connection is opened again; at most [`MAX_OPEN`] accounts
-//! stay open per process.
+//! (P20.12); this process never deletes a folder. An open account stays open for [`OPEN_TTL`] after its last answered call
+//! and is dropped after any failed one or when its row changed, so a changed credential or a broken connection is opened
+//! again; at most [`MAX_OPEN`] accounts stay open per process.
 //!
 //! **Refused sign-in (P20.13, ADR-0033).** The account's `connection_state` is read with the folder map: an account in
 //! `auth_required` is answered `unauthorized` before any network call. When this process meets the refusal first, it
@@ -34,6 +34,11 @@
 //! [`FINISH_WITHIN`] and its answer dropped, so the connection stays and the next call needs no new sign-in. A longer one
 //! is cut, and one that is not on the connection ends at once.
 //!
+//! **Not answered (P23.17).** A provider can leave a command without an answer and without an error for up to the command
+//! timeout. The sender and subject of new mail wait behind it, so a header read, and opening an account, that is not done
+//! after [`PATIENCE`] is tried once more on a new connection: at most once per [`SECOND_TRY_EVERY`] and account, because
+//! that is another sign-in. The first header read goes on beside it, and the first good answer counts.
+//!
 //! It holds no lease and writes nothing: syncing stays the worker's. Nothing is persisted here (I-06); errors are
 //! taxonomy kinds only (a revoked credential is `unauthorized`).
 
@@ -45,6 +50,7 @@ use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use domain::id::{FolderId, OperationId};
+use domain::log::{self, Slow};
 use provider_core::{
     AccountRef, Capabilities, ChangePage, CommandOutcome, DraftMessage, FetchFields,
     MessagePayload, OpaqueCursor, ProviderAction, ProviderAdapter, ProviderCommand,
@@ -58,12 +64,16 @@ use sqlx::postgres::PgPool;
 use crate::connector::{Connector, MailboxAdapter, list_confirmed};
 use crate::jobs::tenant_tx;
 
-/// How long an opened account is reused.
+/// How long an open account stays open after its last answered call.
 pub const OPEN_TTL: Duration = Duration::from_secs(300);
 /// How long this process leaves an account alone after a refused sign-in, unless its row changed [TARGET].
 pub const REFUSAL_PAUSE: Duration = Duration::from_secs(300);
 /// How long a command whose caller went away may still take before it is cut together with its connection [TARGET].
 pub const FINISH_WITHIN: Duration = Duration::from_secs(3);
+/// How long a header read or opening an account may take before it is tried once more on a new connection [TARGET].
+pub const PATIENCE: Duration = Duration::from_secs(8);
+/// How often one account may get such a second try at most [TARGET].
+pub const SECOND_TRY_EVERY: Duration = Duration::from_secs(60);
 /// Most accounts one process keeps open.
 pub const MAX_OPEN: usize = 256;
 
@@ -72,6 +82,7 @@ type Revision = i64;
 
 /// One open account.
 struct Opened<A> {
+    /// When a call on it was last answered.
     at: Instant,
     adapter: Arc<A>,
     /// The folder map it was last given.
@@ -80,6 +91,7 @@ struct Opened<A> {
 }
 
 /// What the database says about an account.
+#[derive(Clone)]
 struct Stored {
     auth_required: bool,
     revision: Revision,
@@ -108,10 +120,14 @@ type Open<A> = HashMap<AccountRef, Opened<A>>;
 pub struct ConnectedAccounts<C: Connector> {
     connector: C,
     pool: PgPool,
+    open_ttl: Duration,
     refusal_pause: Duration,
+    patience: Duration,
     open: Mutex<Open<C::Adapter>>,
     /// Accounts whose sign-in was refused: when, and at which revision.
     refused: Mutex<HashMap<AccountRef, (Instant, Revision)>>,
+    /// When an account last got a second try.
+    tried_again: Mutex<HashMap<AccountRef, Instant>>,
     /// Held while an account is opened.
     opening: Mutex<HashMap<AccountRef, Arc<tokio::sync::Mutex<()>>>>,
 }
@@ -126,17 +142,49 @@ fn unauthorized() -> ProviderError {
     ProviderError::new(ProviderErrorKind::Unauthorized)
 }
 
+/// Runs `$call` on the account's session, and once more on a new one when it lost a reused one (P20.31). Only for calls
+/// that may run twice.
+macro_rules! repeatable {
+    ($self:ident, $account:ident, $a:ident => $call:expr) => {{
+        let $a = $self.adapter($account).await?;
+        let first = $call.await;
+        let first = $self.settle($account, &$a, first);
+        match $self.again($account, &$a, &first).await? {
+            None => first,
+            Some($a) => {
+                let second = $call.await;
+                $self.settle($account, &$a, second)
+            }
+        }
+    }};
+}
+
 impl<C: Connector> ConnectedAccounts<C> {
     /// Accounts opened through `connector`; folder maps read from the application pool `pool`.
     pub fn new(connector: C, pool: PgPool) -> Self {
         Self {
             connector,
             pool,
+            open_ttl: OPEN_TTL,
             refusal_pause: REFUSAL_PAUSE,
+            patience: PATIENCE,
             open: Mutex::new(HashMap::new()),
             refused: Mutex::default(),
+            tried_again: Mutex::default(),
             opening: Mutex::default(),
         }
+    }
+
+    /// The same port with another time that an unused account stays open than [`OPEN_TTL`] (tests).
+    pub fn with_open_ttl(mut self, ttl: Duration) -> Self {
+        self.open_ttl = ttl;
+        self
+    }
+
+    /// The same port with another patience than [`PATIENCE`] (tests).
+    pub fn with_patience(mut self, patience: Duration) -> Self {
+        self.patience = patience;
+        self
     }
 
     /// The same port with another pause after a refused sign-in than [`REFUSAL_PAUSE`] (tests).
@@ -218,6 +266,17 @@ impl<C: Connector> ConnectedAccounts<C> {
         }
     }
 
+    /// Whether the account may get a second try now (module docs, "Not answered"); if so, it had it.
+    fn may_try_again(&self, account: &AccountRef) -> bool {
+        let mut tried = self.tried_again.lock().unwrap_or_else(|p| p.into_inner());
+        tried.retain(|_, at| at.elapsed() < SECOND_TRY_EVERY);
+        if tried.contains_key(account) {
+            return false;
+        }
+        tried.insert(*account, Instant::now());
+        true
+    }
+
     fn note_refusal(&self, account: &AccountRef, revision: Revision, e: &ProviderError) {
         if e.sign_in_refused() {
             let mut refused = self.refused.lock().unwrap_or_else(|p| p.into_inner());
@@ -235,7 +294,7 @@ impl<C: Connector> ConnectedAccounts<C> {
         let mut open = self.lock();
         let usable = open
             .get(account)
-            .is_some_and(|o| o.at.elapsed() < OPEN_TTL && o.revision == revision);
+            .is_some_and(|o| o.at.elapsed() < self.open_ttl && o.revision == revision);
         if !usable {
             open.remove(account);
             return None;
@@ -277,7 +336,7 @@ impl<C: Connector> ConnectedAccounts<C> {
             if warm.is_none() {
                 let revision = stored.revision;
                 let adapter = self
-                    .open_account(account, stored)
+                    .open(account, stored)
                     .await
                     .inspect_err(|e| self.note_refusal(account, revision, e))?;
                 return Ok(Ok(Handle {
@@ -316,6 +375,24 @@ impl<C: Connector> ConnectedAccounts<C> {
         }))
     }
 
+    /// Opens `account`, and once more when that is not answered in time (module docs, "Not answered").
+    async fn open(
+        &self,
+        account: &AccountRef,
+        stored: Stored,
+    ) -> Result<Arc<C::Adapter>, ProviderError> {
+        let _slow = Slow::after(log::SLOW, "account_open");
+        let mut first = Box::pin(self.open_account(account, stored.clone()));
+        if let Ok(opened) = tokio::time::timeout(self.patience, &mut first).await {
+            return opened;
+        }
+        if !self.may_try_again(account) {
+            return first.await;
+        }
+        drop(first);
+        self.open_account(account, stored).await
+    }
+
     /// Connects `account` and keeps it open.
     async fn open_account(
         &self,
@@ -327,7 +404,7 @@ impl<C: Connector> ConnectedAccounts<C> {
         adapter.use_folder_map(&stored.map);
         let adapter = Arc::new(adapter);
         let mut open = self.lock();
-        open.retain(|_, o| o.at.elapsed() < OPEN_TTL);
+        open.retain(|_, o| o.at.elapsed() < self.open_ttl);
         if open.len() >= MAX_OPEN
             && let Some(oldest) = open.iter().min_by_key(|(_, o)| o.at).map(|(k, _)| *k)
         {
@@ -345,16 +422,26 @@ impl<C: Connector> ConnectedAccounts<C> {
         Ok(adapter)
     }
 
-    /// Forgets the adapter of a failed call (the next call opens the account again) and remembers a refused sign-in.
+    /// Forgets the adapter of a failed call (the next call opens the account again) and remembers a refused sign-in. An
+    /// answered call keeps the account open for another [`OPEN_TTL`] (P23.17).
     fn settle<T>(
         &self,
         account: &AccountRef,
         used: &Handle<C::Adapter>,
         r: provider_core::Result<T>,
     ) -> provider_core::Result<T> {
-        if let Err(e) = &r {
-            self.note_refusal(account, used.revision, e);
-            self.forget(account, &used.adapter);
+        match &r {
+            Ok(_) => {
+                if let Some(o) = self.lock().get_mut(account)
+                    && Arc::ptr_eq(&o.adapter, &used.adapter)
+                {
+                    o.at = Instant::now();
+                }
+            }
+            Err(e) => {
+                self.note_refusal(account, used.revision, e);
+                self.forget(account, &used.adapter);
+            }
         }
         r
     }
@@ -381,6 +468,17 @@ impl<C: Connector> ConnectedAccounts<C> {
             Err(e) if used.reused && e.connection_lost() => self.adapter(account).await.map(Some),
             _ => Ok(None),
         }
+    }
+
+    async fn read_headers(
+        &self,
+        account: &AccountRef,
+        messages: &[ProviderRef],
+    ) -> provider_core::Result<Vec<Option<MessagePayload>>> {
+        repeatable!(self, account, a => {
+            let messages = messages.to_vec();
+            finished(&a.adapter, |a| async move { a.fetch_headers(&messages).await })
+        })
     }
 
     /// The account's session for a call that must not run twice: a reused one is asked first whether its connection
@@ -445,23 +543,6 @@ fn may_run_twice(action: ProviderAction) -> bool {
     }
 }
 
-/// Runs `$call` on the account's session, and once more on a new one when it lost a reused one (P20.31). Only for calls
-/// that may run twice.
-macro_rules! repeatable {
-    ($self:ident, $account:ident, $a:ident => $call:expr) => {{
-        let $a = $self.adapter($account).await?;
-        let first = $call.await;
-        let first = $self.settle($account, &$a, first);
-        match $self.again($account, &$a, &first).await? {
-            None => first,
-            Some($a) => {
-                let second = $call.await;
-                $self.settle($account, &$a, second)
-            }
-        }
-    }};
-}
-
 impl<C: Connector> ProviderAdapter for ConnectedAccounts<C> {
     async fn capabilities(&self, account: &AccountRef) -> provider_core::Result<Capabilities> {
         repeatable!(self, account, a => a.capabilities(account))
@@ -508,10 +589,27 @@ impl<C: Connector> ProviderAdapter for ConnectedAccounts<C> {
             return Ok(Vec::new());
         };
         let account = first.account();
-        repeatable!(self, account, a => {
-            let messages = messages.to_vec();
-            finished(&a.adapter, |a| async move { a.fetch_headers(&messages).await })
-        })
+        // With the wait for the connection: new mail shows once this answered.
+        let _slow = Slow::after(log::SLOW, "headers_read");
+        let mut first = Box::pin(self.read_headers(account, messages));
+        if let Ok(answer) = tokio::time::timeout(self.patience, &mut first).await {
+            return answer;
+        }
+        // While the account is being opened, that has its own second try.
+        let open = self.lock().contains_key(account);
+        if !open || !self.may_try_again(account) {
+            return first.await;
+        }
+        self.lock().remove(account);
+        let mut second = Box::pin(self.read_headers(account, messages));
+        let (answer, other) = tokio::select! {
+            r = &mut first => (r, second),
+            r = &mut second => (r, first),
+        };
+        match answer {
+            Err(_) => other.await,
+            ok => ok,
+        }
     }
 
     async fn search(

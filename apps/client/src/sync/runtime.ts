@@ -164,10 +164,11 @@ export class MailRuntime {
   private filling: Promise<void> | null = null;
   private fillAgain = false;
   /** The headers of new mail, asked beside a running preview request (P23.17). */
-  private fillingNew: Promise<void> | undefined;
+  private fillingNew: Promise<void> | null = null;
   private fillAbort: AbortController | null = null;
   /** The backend throttled the fill, or could not reach the provider: not before then (ms). */
   private fillNotBefore = 0;
+  private fillTimer: ReturnType<typeof setTimeout> | undefined;
   /** The mailbox waits for a new password: the backend cannot read it, so no envelope is asked for (P20.13). */
   private signInNeeded = false;
   private visible: readonly string[] = [];
@@ -240,6 +241,7 @@ export class MailRuntime {
     clearTimeout(this.sendTimer);
     clearTimeout(this.showTimer);
     this.showTimer = undefined;
+    clearTimeout(this.fillTimer);
     this.fillAbort?.abort();
     this.drafts?.stop();
   }
@@ -252,7 +254,7 @@ export class MailRuntime {
 
   /** Settles once no envelope fill runs: after `stop()`, once the lane writes nothing more to the store. */
   async fillEnded(): Promise<void> {
-    await Promise.all([this.filling, this.fillingNew]);
+    while (this.filling || this.fillingNew) await Promise.all([this.filling, this.fillingNew]);
   }
 
   /** The user's archive (a desired state, I-08: a human action). Commits locally at once, then tries to send it. */
@@ -421,7 +423,14 @@ export class MailRuntime {
 
   private fillNew(filler: EnvelopeFiller, signal: AbortSignal): void {
     if (!this.fillReady()) return;
-    this.fillingNew = filler.fillNew(this.fillOptions(signal)).then(() => undefined, (e: unknown) => this.fillFailed(e));
+    const beside: Promise<void> = filler.fillNew(this.fillOptions(signal)).then((stored) => {
+      if (this.fillingNew === beside) this.fillingNew = null;
+      if (stored > 0) this.startFill(); // their previews: the fill they ran beside may be over
+    }, (e: unknown) => {
+      if (this.fillingNew === beside) this.fillingNew = null;
+      this.fillFailed(e);
+    });
+    this.fillingNew = beside;
   }
 
   private fillOptions(signal: AbortSignal): FillOptions {
@@ -432,11 +441,13 @@ export class MailRuntime {
     return this.now().getTime() >= this.fillNotBefore;
   }
 
-  /** The mail state is committed; the next successful run tries again, after the pause the backend asked for. */
+  /** The mail state is committed; the lane goes on after the pause the backend asked for, else with the next successful run. */
   private fillFailed(e: unknown): void {
-    if (e instanceof ApiError && (e.status === 429 || e.status === 503)) {
-      this.fillNotBefore = this.now().getTime() + (e.retryAfterSeconds ?? FILL_PAUSE_S) * 1000;
-    }
+    if (!(e instanceof ApiError) || (e.status !== 429 && e.status !== 503)) return;
+    const pause = Math.max((e.retryAfterSeconds ?? FILL_PAUSE_S) * 1000, this.fillNotBefore - this.now().getTime());
+    this.fillNotBefore = this.now().getTime() + pause;
+    clearTimeout(this.fillTimer);
+    if (!this.stopped) this.fillTimer = setTimeout(() => { if (this.state !== 'offline') this.startFill(); }, Math.min(pause, MAX_TIMEOUT_MS));
   }
 
   /** Reads whether the mailbox waits for a new password; once it does not any more, an earlier pause ends too. */

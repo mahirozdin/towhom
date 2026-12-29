@@ -41,6 +41,8 @@ Backend logs and telemetry are allowlisted, not redacted after the fact (I-10, I
 - `provider.slow` (P23.17): one IMAP command, or connecting, took longer than 5 s [TARGET] in the API or the worker, also
   when its caller gave it up. `operation` is the command (`imap_connect`, `imap_login`, `imap_fetch`, …), `duration_ms` how
   long it took; no argument, account or message. A large attachment can cause one; many short commands point to a slow provider.
+  The API also names two steps of several commands, waits included: `account_open` (sign-in and folder list) and
+  `headers_read` (sender and subject of new mail).
 
 ## Metrics
 

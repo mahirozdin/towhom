@@ -4,9 +4,9 @@
 //! The reader frames one response at a time — the line plus every literal it announces — and bounds the
 //! response size, so a hostile or broken server cannot make the worker buffer without limit.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use domain::log;
+use domain::log::{self, Slow};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 use crate::error::{ImapError, Result};
@@ -33,52 +33,18 @@ impl Default for Limits {
             max_untagged: 100_000,
             connect_timeout: Duration::from_secs(30),
             command_timeout: Duration::from_secs(60),
-            slow: SLOW_COMMAND,
+            slow: log::SLOW,
         }
     }
 }
 
-/// How long a command may take before it is worth a log line. [TARGET]
-pub const SLOW_COMMAND: Duration = Duration::from_secs(5);
-
-/// Logs an operation that took longer than `limit` when it ends, however it ends: done, failed or given up.
-pub(crate) struct Timed {
-    operation: &'static str,
-    began: Instant,
-    limit: Duration,
-}
-
-impl Timed {
-    pub(crate) fn new(operation: &'static str, limit: Duration) -> Self {
-        Self {
-            operation,
-            began: Instant::now(),
-            limit,
-        }
-    }
-
-    /// For the command that `args` encode.
-    pub(crate) fn command(args: &[Arg<'_>], limit: Duration) -> Self {
-        let verb = match args.first() {
-            Some(Arg::Raw(text)) => *text,
-            _ => "",
-        };
-        Self::new(operation(verb), limit)
-    }
-}
-
-impl Drop for Timed {
-    fn drop(&mut self) {
-        let took = self.began.elapsed();
-        if took > self.limit {
-            let ms = u64::try_from(took.as_millis()).unwrap_or(u64::MAX);
-            log::emit(
-                &log::Event::new(log::Level::Warn, "provider.slow")
-                    .with(log::Field::Operation, self.operation)
-                    .with(log::Field::DurationMs, ms),
-            );
-        }
-    }
+/// Logs the command that `args` encode if it takes longer than `limit`.
+pub(crate) fn timed(args: &[Arg<'_>], limit: Duration) -> Slow {
+    let verb = match args.first() {
+        Some(Arg::Raw(text)) => *text,
+        _ => "",
+    };
+    Slow::after(limit, operation(verb))
 }
 
 /// The log code of the command that begins with `verb`: a fixed word, never an argument.

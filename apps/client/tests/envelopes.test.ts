@@ -512,6 +512,69 @@ describe('MailRuntime', () => {
     rt.stop();
   });
 
+  it('headers that answer after the fill they ran beside are followed by their preview (P23.17)', async () => {
+    const { s, b, api, arrives } = await setup();
+    const real = api.getMessageEnvelopes;
+    const answers: (() => void)[] = [];
+    api.getMessageEnvelopes = async (o) => {
+      const res = await real(o);
+      const held = b.calls.length === 2 || b.calls.length === 3;
+      if (held) await new Promise<void>((r) => { answers.push(r); });
+      return res;
+    };
+    const rt = new MailRuntime({ api: api as never, store: caller(s), accountId: ACC, timers: NEVER });
+    await rt.kick();
+    await vi.waitFor(() => expect(answers).toHaveLength(1), 3000);
+    const id = arrives();
+    await rt.kick();
+    await vi.waitFor(() => expect(answers).toHaveLength(2), 3000);
+    answers[0]?.();
+    await new Promise((r) => { setTimeout(r, 50); }); // the fill is over, the headers are not there yet
+    expect(steps(b.calls)).toEqual(['headers:2', 'preview:2', 'headers:1']);
+    answers[1]?.();
+    await vi.waitFor(async () => expect((await s.getMessage(id))?.envelope?.snippet).toContain('IŞIK'), 3000);
+    await rt.fillEnded();
+    expect(steps(b.calls)).toEqual(['headers:2', 'preview:2', 'headers:1', 'preview:1']);
+    rt.stop();
+  });
+
+  it('a later failure never shortens the pause, and the lane goes on by itself when it ends (P23.17)', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const { s, b, ms, api, arrives } = await setup();
+    const real = api.getMessageEnvelopes;
+    const refused = (status: number, retryAfterSeconds?: number) =>
+      new ApiError({ status, code: status === 429 ? 'rate_limited' : 'provider_unavailable', message: 'x', retryable: true, requestId: undefined, retryAfterSeconds });
+    let fail: () => void = () => undefined;
+    let down = true;
+    api.getMessageEnvelopes = async (o) => {
+      if (!down || b.calls.length === 0) return real(o);
+      b.calls.push(o);
+      if (o.body.parts === 'headers') throw refused(429, 60);
+      return new Promise((_, reject) => { fail = () => reject(refused(503)); });
+    };
+    const at = { t: Date.now() };
+    const pass = (seconds: number) => { at.t += seconds * 1000; vi.advanceTimersByTime(seconds * 1000); };
+    const settled = async () => { for (let i = 0; i < 50; i++) await new Promise((r) => { setImmediate(r); }); };
+    const rt = new MailRuntime({ api: api as never, store: caller(s), accountId: ACC, timers: NEVER, now: () => new Date(at.t) });
+    await rt.kick();
+    await settled();
+    arrives();
+    await rt.kick();
+    await settled();
+    expect(steps(b.calls)).toEqual(['headers:2', 'preview:2', 'headers:1']);
+    fail();
+    await rt.fillEnded();
+    down = false;
+    pass(59);
+    await settled();
+    expect(b.calls).toHaveLength(3);
+    pass(1);
+    await settled();
+    await rt.fillEnded();
+    expect((await s.getMessage(ms[0]?.message_id ?? ''))?.envelope?.snippet).toContain('IŞIK');
+    rt.stop();
+  });
+
   it('stop() ends the headers of new mail also when the fill they ran beside is over (P23.17)', async () => {
     const { s, b, api, arrives } = await setup();
     const real = api.getMessageEnvelopes;

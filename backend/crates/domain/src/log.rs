@@ -14,6 +14,7 @@
 use crate::id::Uuid;
 use std::cell::RefCell;
 use std::fmt::{self, Write as _};
+use std::time::{Duration, Instant};
 
 /// Severity of an event.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -327,6 +328,43 @@ pub fn write_raw(line: &str) {
     if !captured {
         // `eprintln!` (not a raw stderr handle) so the test harness captures it per test.
         eprintln!("{line}");
+    }
+}
+
+/// How long one provider operation may take before it is worth a log line (P23.17). [TARGET]
+pub const SLOW: Duration = Duration::from_secs(5);
+
+/// Writes `provider.slow` with the name and the duration of an operation that took longer than its limit when it ends,
+/// however it ends: done, failed or given up.
+#[derive(Debug)]
+pub struct Slow {
+    operation: &'static str,
+    began: Instant,
+    limit: Duration,
+}
+
+impl Slow {
+    /// Begins `operation` (a code, never an argument), which is slow after `limit`.
+    pub fn after(limit: Duration, operation: &'static str) -> Self {
+        Self {
+            operation,
+            began: Instant::now(),
+            limit,
+        }
+    }
+}
+
+impl Drop for Slow {
+    fn drop(&mut self) {
+        let took = self.began.elapsed();
+        if took > self.limit {
+            let ms = u64::try_from(took.as_millis()).unwrap_or(u64::MAX);
+            emit(
+                &Event::new(Level::Warn, "provider.slow")
+                    .with(Field::Operation, self.operation)
+                    .with(Field::DurationMs, ms),
+            );
+        }
     }
 }
 

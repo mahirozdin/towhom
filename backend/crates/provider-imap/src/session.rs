@@ -8,6 +8,7 @@ use std::num::NonZeroU32;
 
 use domain::capability::Capabilities;
 use domain::id::{FolderId, MailboxAccountId};
+use domain::log::Slow;
 use domain::provider::ImapKey;
 use egress::{EgressGuard, Resolve};
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -21,7 +22,7 @@ use crate::parse::{Code, Response, Status, Untagged, Value, parse_response};
 use crate::sent::MessageIdScans;
 use crate::tls::{TlsTrust, handshake};
 use crate::unfinished::UnfinishedMoves;
-use crate::wire::{Arg, Encoded, Limits, Timed, Wire, encode};
+use crate::wire::{Arg, Encoded, Limits, Wire, encode, timed};
 
 /// How the connection is secured. There is deliberately no plaintext variant (I-04 rule file: TLS only).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -486,11 +487,11 @@ impl ImapSession {
                 }
             }
         };
-        let timed = Timed::new("imap_connect", limits.slow);
+        let connecting = Slow::after(limits.slow, "imap_connect");
         let (wire, status, caps) = tokio::time::timeout(limits.connect_timeout, attempt)
             .await
             .map_err(|_| ImapError::Timeout)??;
-        drop(timed);
+        drop(connecting);
         let mut session = Self {
             wire,
             limits,
@@ -521,7 +522,7 @@ impl ImapSession {
     }
 
     pub(crate) async fn command(&mut self, args: &[Arg<'_>]) -> Result<Done> {
-        let _timed = Timed::command(args, self.limits.slow);
+        let _timed = timed(args, self.limits.slow);
         let tag = self.tag();
         let encoded = encode(&tag, args, self.caps.literal_plus());
         self.send(&tag, encoded).await
@@ -607,7 +608,7 @@ impl ImapSession {
                     format!("{payload}\r\n").into_bytes(),
                 ]
             };
-            let _timed = Timed::new("imap_login", self.limits.slow);
+            let _timed = Slow::after(self.limits.slow, "imap_login");
             self.send(&tag, Encoded { segments }).await?
         } else {
             return Err(ImapError::NoLoginMechanism);
@@ -655,13 +656,15 @@ impl ImapSession {
         };
         drop(payload);
         let max = self.limits.max_untagged;
-        let _timed = Timed::new("imap_login", self.limits.slow);
-        let outcome = tokio::time::timeout(
-            self.limits.command_timeout,
-            run_xoauth2(&mut self.wire, &tag, &first, rest, max),
-        )
-        .await
-        .map_err(|_| ImapError::Timeout)??;
+        let outcome = {
+            let _timed = Slow::after(self.limits.slow, "imap_login");
+            tokio::time::timeout(
+                self.limits.command_timeout,
+                run_xoauth2(&mut self.wire, &tag, &first, rest, max),
+            )
+            .await
+            .map_err(|_| ImapError::Timeout)??
+        };
         let SaslDone {
             done,
             tagged_line,
@@ -938,7 +941,7 @@ impl ImapSession {
             first.segments.push(tail);
             first.segments
         };
-        let _timed = Timed::new("imap_append", self.limits.slow);
+        let _timed = Slow::after(self.limits.slow, "imap_append");
         let done = self.send(&tag, Encoded { segments }).await?;
         if done.status != Status::Ok {
             return Err(refusal(done.status, &done.code, ImapError::CommandRefused));
