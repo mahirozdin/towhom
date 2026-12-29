@@ -715,6 +715,53 @@ async fn many_list_lines_are_deduplicated_in_linear_time() {
     );
 }
 
+/// P23.17: a command that takes longer than `Limits::slow` leaves one log line with its name and duration, also when
+/// its caller gave it up; a quick one leaves none, and no argument is ever in a line.
+#[tokio::test]
+async fn a_slow_command_is_logged_by_name() {
+    let listing = "* LIST () \"/\" \"Gizli\"\r\n".repeat(2);
+    let script = || Script {
+        pace: Some((1, std::time::Duration::from_millis(60))),
+        ..Script::new(ServerTls::Implicit, "IMAP4rev1")
+            .reply("LIST", &listing, "OK done")
+            .reply("NOOP", "", "OK done")
+    };
+    let limits = |slow| Limits {
+        slow: std::time::Duration::from_millis(slow),
+        ..Limits::default()
+    };
+    let lines = |captured: Vec<String>| -> Vec<serde_json::Value> {
+        assert_eq!(
+            domain::log::scan_all(&captured, &["Gizli", "correct horse"]),
+            []
+        );
+        captured
+            .iter()
+            .map(|l| serde_json::from_str(l).expect("a JSON line"))
+            .collect()
+    };
+
+    let mut s = logged_in(script(), limits(100)).await;
+    domain::log::start_capture();
+    s.list_mailboxes().await.expect("list");
+    s.ping().await.expect("noop");
+    let found = lines(domain::log::finish_capture());
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0]["level"], "warn");
+    assert_eq!(found[0]["event"], "provider.slow");
+    assert_eq!(found[0]["operation"], "imap_list");
+    assert!(found[0]["duration_ms"].as_u64().expect("a number") >= 100);
+
+    // Given up by its caller after it became slow.
+    let mut s = logged_in(script(), limits(20)).await;
+    domain::log::start_capture();
+    let cut = tokio::time::timeout(std::time::Duration::from_millis(50), s.list_mailboxes()).await;
+    assert!(cut.is_err());
+    let found = lines(domain::log::finish_capture());
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0]["operation"], "imap_list");
+}
+
 #[tokio::test]
 async fn a_silent_server_times_out() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

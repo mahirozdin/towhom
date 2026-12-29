@@ -1,6 +1,6 @@
 # Client architecture — one codebase, six surfaces
 
-> Last updated: 2026-12-28 — P22.43, P22.41, P22.37, P22.35, P22.32, P22.31, P22.30, P22.29, P22.25, P22.19, P22.17, P22.13, P22.12, P22.08, P22.07, P22.06, P22.04, P22.03, P22.02, P22.01, P21.18, P21.14, P20.18, P21.12, P21.10, P21.09, P21.03, P21.08, P21.05
+> Last updated: 2026-12-29 — P23.17, P22.43, P22.41, P22.37, P22.35, P22.32, P22.31, P22.30, P22.29, P22.25, P22.19, P22.17, P22.13, P22.12, P22.08, P22.07, P22.06, P22.04, P22.03, P22.02, P22.01, P21.18, P21.14, P20.18, P21.12, P21.10, P21.09, P21.03, P21.08, P21.05
 > Source: blueprint §6.1–§6.6 · Owner of: ToWhom's single TypeScript/React client, its shells, surface matrix, client rules, local storage/offline, HTML mail rendering and notifications.
 
 Related: [system overview](overview.md) · [sync](sync.md) · [data model (client SQLite schema)](data-model.md) · [threat model](../security/threat-model.md) · [performance budget](../benchmarks/performance-budget.md)
@@ -128,7 +128,7 @@ The mobile shell choice (Capacitor) and the local store on mobile web views rema
   (`virtualList.ts`: viewport + 5 rows overscan, 64 px rows) of a cursor-paged list from the query/state layer
   (`src/store/mailbox.ts` `MessagePager`: keyset pages of `StoredMessage` DTOs from the store Worker, newest first,
   de-duplicated, single-flight; the next page loads within 10 rows of the end). The list reports its rendered rows
-  (`onVisible`), and the runtimes fetch their headers and previews first; a row without headers yet is a skeleton (P22.32); a pending preview shows nothing, and an open message takes
+  (`onVisible`), and the runtimes fetch their headers and previews first, the headers of new mail even beside a running preview request (P23.17); a row without headers yet is a skeleton (P22.32); a pending preview shows nothing, and an open message takes
   its attachments over when they arrive (P20.08, [sync](sync.md#message-envelopes-p1622)). `MessageReader` opens from the local
   cache; an uncached body shows a skeleton and is fetched through the backend `BodySource`, then cached sealed
   with its HTML ([Local storage and offline](#local-storage-and-offline)). A refresh keeps the loaded rows until it has read as many, and at

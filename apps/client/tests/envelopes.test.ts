@@ -235,6 +235,40 @@ describe('EnvelopeFiller', () => {
     expect(steps(b.calls)).toEqual(['headers:15', 'preview:10', 'headers:1', 'preview:6']);
   });
 
+  it('new mail that arrives while a preview request is chosen does not wait for it either (P23.17)', async () => {
+    const s = await store(15);
+    const b = backend((id) => ayse(id));
+    let looked = 0;
+    let beside: Promise<number> | undefined;
+    let answer: () => void = () => undefined;
+    const held = new Promise<void>((r) => { answer = r; });
+    const filler: EnvelopeFiller = new EnvelopeFiller({
+      accountId: ACC,
+      api: { getMessageEnvelopes: async (o) => {
+        const res = await b.api.getMessageEnvelopes(o);
+        if (o.body.parts === 'preview') await held;
+        return res;
+      } },
+      store: {
+        listMissingEnvelopes: async (a, l, x, step, first) => {
+          const ids = await s.listMissingEnvelopes(a, l, x, step, first);
+          if (step === 'preview' && looked++ === 0) {
+            await s.upsertMessages(ACC, [message('new', '2026-12-02T00:00:00Z', ['in'])]);
+            beside = filler.fillNew();
+          }
+          return ids;
+        },
+        putEnvelope: s.putEnvelope.bind(s), markEnvelopesMissing: s.markEnvelopesMissing.bind(s),
+      },
+    });
+    const filled = filler.fill();
+    await vi.waitFor(async () => expect((await s.getMessage('new'))?.envelope?.subject).toBe('Yenileme özeti'), 3000);
+    expect(await beside).toBe(1);
+    answer();
+    await filled;
+    expect(steps(b.calls)).toEqual(['headers:15', 'preview:10', 'headers:1', 'preview:6']);
+  });
+
   it('a reload between the steps continues with the previews; a preview the provider cannot give is not asked again', async () => {
     const at = { db: await memDb(), keyStore: new MemoryKeyStore() };
     const s = await store(3, at);
@@ -354,7 +388,7 @@ describe('MailRuntime', () => {
       updateDraft: async () => { throw new Error('unused'); }, sendDraft: async () => { throw new Error('unused'); },
       getMessageEnvelopes: b.api.getMessageEnvelopes,
     };
-    return { s, b, ms, api };
+    return { s, b, ms, api, arrives: () => fake.createMessage(Date.now(), [inbox.folder_id]).message_id };
   }
 
   it('fills the envelopes of synced messages after the run, without blocking it; a failure never fails the run', async () => {
@@ -414,6 +448,168 @@ describe('MailRuntime', () => {
     onChange.mockClear();
     await vi.waitFor(() => expect(onChange).toHaveBeenCalledTimes(1), 3000);
     rt.stop();
+  });
+
+  it('new mail gets its headers while a preview request still waits for its answer (P23.17)', async () => {
+    const { s, b, api, arrives } = await setup();
+    const real = api.getMessageEnvelopes;
+    let answer: () => void = () => undefined;
+    let held = new Promise<void>((r) => { answer = r; });
+    api.getMessageEnvelopes = async (o) => {
+      const res = await real(o);
+      if (o.body.parts === 'preview') await held;
+      return res;
+    };
+    const onChange = vi.fn();
+    const rt = new MailRuntime({ api: api as never, store: caller(s), accountId: ACC, timers: NEVER, onChange });
+    await rt.kick();
+    await vi.waitFor(() => expect(steps(b.calls)).toEqual(['headers:2', 'preview:2']), 3000);
+    const id = arrives();
+    await rt.kick();
+    onChange.mockClear();
+    await vi.waitFor(async () => expect((await s.getMessage(id))?.envelope?.subject).toBe('Yenileme özeti'), 3000);
+    await vi.waitFor(() => expect(onChange).toHaveBeenCalled(), 3000); // the list shows it
+    expect(steps(b.calls)).toEqual(['headers:2', 'preview:2', 'headers:1']);
+    await rt.kick(); // nothing new: nothing is asked beside the preview
+    expect(b.calls).toHaveLength(3);
+    held = Promise.resolve();
+    answer();
+    await rt.fillEnded();
+    expect(steps(b.calls)).toEqual(['headers:2', 'preview:2', 'headers:1', 'preview:1']); // each asked once
+    expect((await s.getMessage(id))?.envelope?.snippet).toContain('IŞIK');
+    rt.stop();
+  });
+
+  it('a 503 for new mail beside a preview pauses the lane too, and the stopped runtime waits for both (P23.17)', async () => {
+    const { s, b, api, arrives } = await setup();
+    const real = api.getMessageEnvelopes;
+    let answer: () => void = () => undefined;
+    const held = new Promise<void>((r) => { answer = r; });
+    let down = false;
+    api.getMessageEnvelopes = async (o) => {
+      if (down) {
+        b.calls.push(o);
+        throw new ApiError({ status: 503, code: 'provider_unavailable', message: 'x', retryable: true, requestId: undefined, retryAfterSeconds: undefined });
+      }
+      const res = await real(o);
+      if (o.body.parts === 'preview') await held;
+      return res;
+    };
+    const rt = new MailRuntime({ api: api as never, store: caller(s), accountId: ACC, timers: NEVER });
+    await rt.kick();
+    await vi.waitFor(() => expect(b.calls).toHaveLength(2), 3000);
+    down = true;
+    const id = arrives();
+    expect(await rt.kick()).toMatchObject({ online: true });
+    await vi.waitFor(() => expect(steps(b.calls)).toEqual(['headers:2', 'preview:2', 'headers:1']), 3000);
+    answer();
+    await rt.fillEnded();
+    down = false;
+    await rt.kick();
+    await rt.fillEnded();
+    expect(b.calls).toHaveLength(3); // paused
+    expect((await s.getMessage(id))?.envelope).toBeNull();
+    rt.stop();
+  });
+
+  it('headers that answer after the fill they ran beside are followed by their preview (P23.17)', async () => {
+    const { s, b, api, arrives } = await setup();
+    const real = api.getMessageEnvelopes;
+    const answers: (() => void)[] = [];
+    api.getMessageEnvelopes = async (o) => {
+      const res = await real(o);
+      const held = b.calls.length === 2 || b.calls.length === 3;
+      if (held) await new Promise<void>((r) => { answers.push(r); });
+      return res;
+    };
+    const rt = new MailRuntime({ api: api as never, store: caller(s), accountId: ACC, timers: NEVER });
+    await rt.kick();
+    await vi.waitFor(() => expect(answers).toHaveLength(1), 3000);
+    const id = arrives();
+    await rt.kick();
+    await vi.waitFor(() => expect(answers).toHaveLength(2), 3000);
+    answers[0]?.();
+    await new Promise((r) => { setTimeout(r, 50); }); // the fill is over, the headers are not there yet
+    expect(steps(b.calls)).toEqual(['headers:2', 'preview:2', 'headers:1']);
+    answers[1]?.();
+    await vi.waitFor(async () => expect((await s.getMessage(id))?.envelope?.snippet).toContain('IŞIK'), 3000);
+    await rt.fillEnded();
+    expect(steps(b.calls)).toEqual(['headers:2', 'preview:2', 'headers:1', 'preview:1']);
+    rt.stop();
+  });
+
+  it('a later failure never shortens the pause, and the lane goes on by itself when it ends (P23.17)', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const { s, b, ms, api, arrives } = await setup();
+    const real = api.getMessageEnvelopes;
+    const refused = (status: number, retryAfterSeconds?: number) =>
+      new ApiError({ status, code: status === 429 ? 'rate_limited' : 'provider_unavailable', message: 'x', retryable: true, requestId: undefined, retryAfterSeconds });
+    let fail: () => void = () => undefined;
+    let down = true;
+    api.getMessageEnvelopes = async (o) => {
+      if (!down || b.calls.length === 0) return real(o);
+      b.calls.push(o);
+      if (o.body.parts === 'headers') throw refused(429, 60);
+      return new Promise((_, reject) => { fail = () => reject(refused(503)); });
+    };
+    const at = { t: Date.now() };
+    const pass = (seconds: number) => { at.t += seconds * 1000; vi.advanceTimersByTime(seconds * 1000); };
+    const settled = async () => { for (let i = 0; i < 50; i++) await new Promise((r) => { setImmediate(r); }); };
+    const rt = new MailRuntime({ api: api as never, store: caller(s), accountId: ACC, timers: NEVER, now: () => new Date(at.t) });
+    await rt.kick();
+    await settled();
+    arrives();
+    await rt.kick();
+    await settled();
+    expect(steps(b.calls)).toEqual(['headers:2', 'preview:2', 'headers:1']);
+    fail();
+    await rt.fillEnded();
+    down = false;
+    pass(59);
+    await settled();
+    expect(b.calls).toHaveLength(3);
+    at.t -= 5_000; // the wall clock is set back
+    pass(1);
+    await settled();
+    expect(b.calls).toHaveLength(3);
+    pass(5);
+    await settled();
+    await rt.fillEnded();
+    expect((await s.getMessage(ms[0]?.message_id ?? ''))?.envelope?.snippet).toContain('IŞIK');
+    rt.stop();
+  });
+
+  it('stop() ends the headers of new mail also when the fill they ran beside is over (P23.17)', async () => {
+    const { s, b, api, arrives } = await setup();
+    const real = api.getMessageEnvelopes;
+    let answer: () => void = () => undefined;
+    const held = new Promise<void>((r) => { answer = r; });
+    let signal: AbortSignal | undefined;
+    api.getMessageEnvelopes = async (o) => {
+      const res = await real(o);
+      if (o.body.parts === 'preview') await held;
+      else if (b.calls.length > 2) {
+        signal = o.signal;
+        await new Promise(() => undefined); // never answered
+      }
+      return res;
+    };
+    const rt = new MailRuntime({ api: api as never, store: caller(s), accountId: ACC, timers: NEVER });
+    await rt.kick();
+    await vi.waitFor(() => expect(b.calls).toHaveLength(2), 3000);
+    const id = arrives();
+    await rt.kick();
+    await vi.waitFor(() => expect(signal).toBeDefined(), 3000);
+    answer();
+    await vi.waitFor(async () => expect((await s.getMessage(b.calls[1]?.body.message_ids[0] ?? ''))?.envelope?.snippet).toContain('IŞIK'), 3000);
+    await new Promise((r) => { setTimeout(r, 50); }); // the first fill is over
+    await rt.kick(); // and another one ran
+    await new Promise((r) => { setTimeout(r, 50); });
+    expect(steps(b.calls)).toEqual(['headers:2', 'preview:2', 'headers:1']); // no second question for the same message
+    rt.stop();
+    expect(signal?.aborted).toBe(true);
+    await rt.fillEnded();
+    expect((await s.getMessage(id))?.envelope).toBeNull();
   });
 
   it('showing() fetches the previews of the rows on screen without waiting for a run', async () => {

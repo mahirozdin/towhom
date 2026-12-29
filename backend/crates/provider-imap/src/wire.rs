@@ -6,6 +6,7 @@
 
 use std::time::Duration;
 
+use domain::log::{self, Slow};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 use crate::error::{ImapError, Result};
@@ -21,6 +22,8 @@ pub struct Limits {
     pub connect_timeout: Duration,
     /// Deadline for one command, from sending it to its tagged completion.
     pub command_timeout: Duration,
+    /// A command that takes longer is logged (`provider.slow`: its name and duration, P23.17).
+    pub slow: Duration,
 }
 
 impl Default for Limits {
@@ -30,7 +33,44 @@ impl Default for Limits {
             max_untagged: 100_000,
             connect_timeout: Duration::from_secs(30),
             command_timeout: Duration::from_secs(60),
+            slow: log::SLOW,
         }
+    }
+}
+
+/// Logs the command that `args` encode if it takes longer than `limit`.
+pub(crate) fn timed(args: &[Arg<'_>], limit: Duration) -> Slow {
+    let verb = match args.first() {
+        Some(Arg::Raw(text)) => *text,
+        _ => "",
+    };
+    Slow::after(limit, operation(verb))
+}
+
+/// The log code of the command that begins with `verb`: a fixed word, never an argument.
+fn operation(verb: &str) -> &'static str {
+    let mut words = verb.split(' ');
+    let first = match words.next() {
+        Some("UID") => words.next(),
+        first => first,
+    };
+    match first {
+        Some("APPEND") => "imap_append",
+        Some("CAPABILITY") => "imap_capability",
+        Some("COPY") => "imap_copy",
+        Some("ENABLE") => "imap_enable",
+        Some("EXAMINE") => "imap_examine",
+        Some("EXPUNGE") => "imap_expunge",
+        Some("FETCH") => "imap_fetch",
+        Some("LIST" | "XLIST") => "imap_list",
+        Some("LOGIN") => "imap_login",
+        Some("MOVE") => "imap_move",
+        Some("NOOP") => "imap_noop",
+        Some("SEARCH") => "imap_search",
+        Some("SELECT") => "imap_select",
+        Some("STATUS") => "imap_status",
+        Some("STORE") => "imap_store",
+        _ => "imap_other",
     }
 }
 

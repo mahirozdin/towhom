@@ -87,6 +87,8 @@
 
 - A provider that wrongly refuses one sign-in stops that account until the user acts. That is accepted: it is visible,
   and cheaper than a lockout.
+- In the API process a sign-in that is not answered within 8 s is cut and tried once more, at most once a minute per
+  account (P23.17). A server that takes longer than that to refuse a password therefore sees it twice, not once.
 - Scheduled sends that come due during `auth_required` wait; they are sent after the renewal, possibly late.
 - A leaked app password must still be removed at the provider; renewing it in ToWhom does not revoke the old one.
 - Replacing a password that still works is not possible with this operation; it can be added later without a break.

@@ -142,6 +142,8 @@ struct TestAdapter {
     wait_over: Arc<Notify>,
     commanding: Arc<AtomicBool>,
     on_fetch: Arc<Mutex<Option<SubmitHook>>>,
+    on_headers: Arc<Mutex<Option<SubmitHook>>>,
+    on_list: Arc<Mutex<Option<SubmitHook>>>,
     on_bootstrap: Arc<Mutex<Option<SubmitHook>>>,
     calls: Calls,
     imap_ids: Arc<AtomicBool>,
@@ -395,7 +397,9 @@ impl ProviderAdapter for TestAdapter {
         m: &[ProviderRef],
     ) -> impl Future<Output = provider_core::Result<Vec<Option<MessagePayload>>>> + Send {
         let (refused, headers) = (self.password.check(), self.fake.fetch_headers(m));
+        let hook = self.on_headers.clone();
         async move {
+            run_hook(&hook).await;
             refused?;
             headers.await
         }
@@ -543,6 +547,7 @@ impl ProviderAdapter for TestAdapter {
 impl MailboxAdapter for TestAdapter {
     async fn list_folders(&self, _: &AccountRef) -> Result<Vec<RemoteFolder>, ProviderError> {
         self.calls.note("list");
+        run_hook(&self.on_list).await;
         if self.list_down.load(Ordering::SeqCst) {
             return Err(ProviderError::new(ProviderErrorKind::Transient));
         }
@@ -637,6 +642,9 @@ struct Env {
     /// What `commanding` answers.
     commanding: Arc<AtomicBool>,
     on_fetch: Arc<Mutex<Option<SubmitHook>>>,
+    /// Run once, inside the next header read and the next folder listing.
+    on_headers: Arc<Mutex<Option<SubmitHook>>>,
+    on_list: Arc<Mutex<Option<SubmitHook>>>,
     /// Runs once, inside the next snapshot call (the account's folder map is known by then).
     on_bootstrap: Arc<Mutex<Option<SubmitHook>>>,
     calls: Calls,
@@ -668,6 +676,8 @@ impl Env {
             wait_over: Arc::default(),
             commanding: Arc::default(),
             on_fetch: Arc::new(Mutex::new(None)),
+            on_headers: Arc::default(),
+            on_list: Arc::default(),
             on_bootstrap: Arc::new(Mutex::new(None)),
             calls: Calls::default(),
             extra: Vec::new(),
@@ -712,6 +722,8 @@ impl Env {
             wait_over: self.wait_over.clone(),
             commanding: self.commanding.clone(),
             on_fetch: self.on_fetch.clone(),
+            on_headers: self.on_headers.clone(),
+            on_list: self.on_list.clone(),
             on_bootstrap: self.on_bootstrap.clone(),
             calls: self.calls.clone(),
             imap_ids: self.imap_ids.clone(),
@@ -4935,6 +4947,146 @@ async fn the_api_provider_port_survives_a_session_closed_while_idle() {
     let gone = ProviderDraftRef::new(a, key(1));
     assert!(port.submit(&gone, op).await.unwrap_err().connection_lost());
     assert_eq!(env.fake.calls(&a, Op::Submit), submissions + 1);
+}
+
+/// P23.17: an open account in use stays open: its time counts from the last call that was answered, so the user's next
+/// call does not pay for a new sign-in every few minutes. Unused, it is opened again.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_account_in_use_stays_open() {
+    let server = TestServer::shared().await.expect("test database");
+    let db = server.migrated_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let now = Arc::new(AtomicI64::new(T0));
+    let env = Env::new();
+    synced(&pool, &env, &now, 1).await;
+    let connects = Arc::new(AtomicU64::new(0));
+    let port = worker::routing::ConnectedAccounts::new(
+        CountingConnector {
+            env: env.clone(),
+            connects: connects.clone(),
+            revoked: AtomicBool::new(false),
+        },
+        pool,
+    )
+    .with_open_ttl(Duration::from_millis(1_500));
+    let refs = [ProviderRef::new(account(), key(1))];
+    for _ in 0..4 {
+        port.fetch_headers(&refs).await.expect("answered");
+        tokio::time::sleep(Duration::from_millis(600)).await;
+    }
+    assert_eq!(connects.load(Ordering::SeqCst), 1, "2.4 s in use");
+    tokio::time::sleep(Duration::from_millis(1_600)).await;
+    port.fetch_headers(&refs).await.expect("answered");
+    assert_eq!(connects.load(Ordering::SeqCst), 2, "unused for 1.6 s");
+}
+
+/// P23.17: the provider does not answer one command, without an error (seen on Gmail: about 50 s). Expected: a header read
+/// is asked once more on a new connection and answered by it; so is an account that is being opened; the same account
+/// gets a second connection at most once a minute, then the read waits; a read that is only slow is still used.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stalled_connection_does_not_hold_back_new_mail() {
+    let server = TestServer::shared().await.expect("test database");
+    let db = server.migrated_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let now = Arc::new(AtomicI64::new(T0));
+    let env = Env::new();
+    synced(&pool, &env, &now, 1).await;
+    let connects = Arc::new(AtomicU64::new(0));
+    let port = || {
+        connects.store(0, Ordering::SeqCst);
+        worker::routing::ConnectedAccounts::new(
+            CountingConnector {
+                env: env.clone(),
+                connects: connects.clone(),
+                revoked: AtomicBool::new(false),
+            },
+            pool.clone(),
+        )
+        .with_patience(Duration::from_millis(300))
+    };
+    let stall = |hook: &Arc<Mutex<Option<SubmitHook>>>, millis: u64| {
+        *hook.lock().unwrap() = Some(Box::new(move || {
+            Box::pin(tokio::time::sleep(Duration::from_millis(millis)))
+        }));
+    };
+    let refs = [ProviderRef::new(account(), key(1))];
+    let soon = Duration::from_secs(5);
+    let forever = 60_000;
+
+    // The read itself stalls, on an open connection.
+    let a = port();
+    a.fetch_headers(&refs).await.expect("opened");
+    stall(&env.on_headers, forever);
+    let r = tokio::time::timeout(soon, a.fetch_headers(&refs)).await;
+    assert!(r.expect("in time").expect("answered")[0].is_some());
+    assert_eq!(connects.load(Ordering::SeqCst), 2);
+    // Again within the minute: no third connection, the read waits for its answer.
+    stall(&env.on_headers, 900);
+    a.fetch_headers(&refs).await.expect("answered late");
+    assert_eq!(connects.load(Ordering::SeqCst), 2);
+
+    // Two reads behind the same stalled connection (two devices ask for the same new mail): both go on with the one new
+    // connection.
+    let two = port();
+    two.fetch_headers(&refs).await.expect("opened");
+    let stalls = Arc::new(AtomicU64::new(2));
+    fn stall_again(hook: Arc<Mutex<Option<SubmitHook>>>, left: Arc<AtomicU64>) {
+        let next = hook.clone();
+        *hook.lock().unwrap() = Some(Box::new(move || {
+            if left.fetch_sub(1, Ordering::SeqCst) > 1 {
+                stall_again(next, left);
+            }
+            Box::pin(tokio::time::sleep(Duration::from_secs(60)))
+        }));
+    }
+    stall_again(env.on_headers.clone(), stalls.clone());
+    let late = async {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        two.fetch_headers(&refs).await
+    };
+    let both = async { tokio::join!(two.fetch_headers(&refs), late) };
+    let (x, y) = tokio::time::timeout(soon, both).await.expect("in time");
+    assert!(x.expect("the first")[0].is_some() && y.expect("the second")[0].is_some());
+    assert_eq!(stalls.load(Ordering::SeqCst), 0);
+    assert_eq!(connects.load(Ordering::SeqCst), 2);
+
+    // Slow only: it answers while the new connection is still being opened, and is kept.
+    let slow = port();
+    slow.fetch_headers(&refs).await.expect("opened");
+    stall(&env.on_headers, 500);
+    stall(&env.on_list, forever);
+    slow.fetch_headers(&refs).await.expect("answered late");
+    slow.fetch_headers(&refs).await.expect("answered");
+    assert_eq!(connects.load(Ordering::SeqCst), 2, "no third sign-in");
+
+    // Opening takes most of the patience: the read that follows has its own.
+    let fresh = port();
+    stall(&env.on_list, 200);
+    stall(&env.on_headers, 200);
+    fresh.fetch_headers(&refs).await.expect("answered");
+    assert_eq!(connects.load(Ordering::SeqCst), 1);
+
+    // Opening the account stalls.
+    let b = port();
+    stall(&env.on_list, forever);
+    let r = tokio::time::timeout(soon, b.fetch_headers(&refs)).await;
+    assert!(r.expect("in time").expect("answered")[0].is_some());
+    assert_eq!(connects.load(Ordering::SeqCst), 2);
+
+    // Slow, but the new connection fails: the first answer counts.
+    let c = port();
+    c.fetch_headers(&refs).await.expect("opened");
+    stall(&env.on_headers, 1_200);
+    env.list_down.store(true, Ordering::SeqCst);
+    let r = tokio::time::timeout(soon, c.fetch_headers(&refs)).await;
+    assert!(r.expect("in time").expect("the slow answer")[0].is_some());
+    env.list_down.store(false, Ordering::SeqCst);
+    c.fetch_headers(&refs)
+        .await
+        .expect("the slow connection stays");
+    assert_eq!(connects.load(Ordering::SeqCst), 2);
 }
 
 /// P22.45: a read given up in the middle of a command is finished, so its connection serves the next call; one that is not

@@ -37,7 +37,7 @@ import { type LocalDraft, scheduledLater } from '../store/drafts';
 import { type DraftDeleteCaller, dispatchDraftDeletes } from './draftDeletes';
 import { type DraftSaveCaller, DraftSaver } from './draftSaves';
 import { followSends, type SendOutcomeCaller } from './sendOutcomes';
-import { EnvelopeFiller, storeClientEnvelopeStore, type EnvelopeApi, type EnvelopeStoreCaller } from './envelopes';
+import { EnvelopeFiller, type FillOptions, storeClientEnvelopeStore, type EnvelopeApi, type EnvelopeStoreCaller } from './envelopes';
 import type { MailHint } from './hints';
 import { OutboxDispatcher, storeClientOutboxStore, type OutboxApi, type OutboxOptions, type OutboxStoreCaller } from './outbox';
 
@@ -163,9 +163,12 @@ export class MailRuntime {
   private stopped = false;
   private filling: Promise<void> | null = null;
   private fillAgain = false;
+  /** The headers of new mail, asked beside a running preview request (P23.17). */
+  private fillingNew: Promise<void> | null = null;
   private fillAbort: AbortController | null = null;
   /** The backend throttled the fill, or could not reach the provider: not before then (ms). */
   private fillNotBefore = 0;
+  private fillTimer: ReturnType<typeof setTimeout> | undefined;
   /** The mailbox waits for a new password: the backend cannot read it, so no envelope is asked for (P20.13). */
   private signInNeeded = false;
   private visible: readonly string[] = [];
@@ -238,6 +241,7 @@ export class MailRuntime {
     clearTimeout(this.sendTimer);
     clearTimeout(this.showTimer);
     this.showTimer = undefined;
+    clearTimeout(this.fillTimer);
     this.fillAbort?.abort();
     this.drafts?.stop();
   }
@@ -250,7 +254,7 @@ export class MailRuntime {
 
   /** Settles once no envelope fill runs: after `stop()`, once the lane writes nothing more to the store. */
   async fillEnded(): Promise<void> {
-    await this.filling;
+    while (this.filling || this.fillingNew) await Promise.all([this.filling, this.fillingNew]);
   }
 
   /** The user's archive (a desired state, I-08: a human action). Commits locally at once, then tries to send it. */
@@ -385,34 +389,74 @@ export class MailRuntime {
     if (!this.stopped) this.showTimer ??= setTimeout(() => this.show(), FILL_SHOW_MS);
   }
 
-  /** Starts the envelope fill unless one runs (then one more follows it), the runtime stopped or the backend throttles. */
+  /**
+   * Starts the envelope fill unless one runs (then one more follows it, and new mail gets its headers beside it), the
+   * runtime stopped or the backend throttles.
+   */
   private startFill(): void {
     const filler = this.envelopes;
     if (!filler || this.stopped) return;
+    // One for both lanes until `stop()`: the headers of new mail can outlast the fill they ran beside.
+    if (!this.fillAbort || this.fillAbort.signal.aborted) this.fillAbort = new AbortController();
+    const { signal } = this.fillAbort;
     if (this.filling) {
       this.fillAgain = true;
+      this.fillNew(filler, signal);
       return;
     }
-    const abort = new AbortController();
-    this.fillAbort = abort;
     this.filling = (async () => {
       try {
         do {
           this.fillAgain = false;
           await this.checkSignIn();
-          if (this.signInNeeded || this.now().getTime() < this.fillNotBefore) break;
-          await filler.fill({ signal: abort.signal, onStored: () => this.showSoon(), visible: () => this.visible });
-        } while (this.fillAgain && !abort.signal.aborted);
+          if (this.signInNeeded || !this.fillReady()) break;
+          await filler.fill(this.fillOptions(signal));
+        } while (this.fillAgain && !signal.aborted);
       } catch (e) {
-        // The mail state is committed; the next successful run tries again.
-        if (e instanceof ApiError && (e.status === 429 || e.status === 503)) {
-          this.fillNotBefore = this.now().getTime() + (e.retryAfterSeconds ?? FILL_PAUSE_S) * 1000;
-        }
+        this.fillFailed(e);
       } finally {
         if (this.showTimer !== undefined) this.show();
         this.filling = null; // in the same turn as the loop's last look at `fillAgain`: no trigger falls between
       }
     })();
+  }
+
+  private fillNew(filler: EnvelopeFiller, signal: AbortSignal): void {
+    if (!this.fillReady()) return;
+    const beside: Promise<void> = filler.fillNew(this.fillOptions(signal)).then((stored) => {
+      if (this.fillingNew === beside) this.fillingNew = null;
+      if (stored > 0) this.startFill(); // their previews: the fill they ran beside may be over
+    }, (e: unknown) => {
+      if (this.fillingNew === beside) this.fillingNew = null;
+      this.fillFailed(e);
+    });
+    this.fillingNew = beside;
+  }
+
+  private fillOptions(signal: AbortSignal): FillOptions {
+    return { signal, onStored: () => this.showSoon(), visible: () => this.visible, ready: () => this.fillReady() };
+  }
+
+  private fillReady(): boolean {
+    return this.now().getTime() >= this.fillNotBefore;
+  }
+
+  /** The mail state is committed; the lane goes on after the pause the backend asked for, else with the next successful run. */
+  private fillFailed(e: unknown): void {
+    if (!(e instanceof ApiError) || (e.status !== 429 && e.status !== 503)) return;
+    const pause = Math.max((e.retryAfterSeconds ?? FILL_PAUSE_S) * 1000, this.fillNotBefore - this.now().getTime());
+    this.fillNotBefore = this.now().getTime() + pause;
+    this.fillAfterPause();
+  }
+
+  /** One timer for the end of the pause; it looks again when the clock was set back meanwhile. */
+  private fillAfterPause(): void {
+    clearTimeout(this.fillTimer);
+    if (this.stopped) return;
+    this.fillTimer = setTimeout(() => {
+      if (!this.fillReady()) this.fillAfterPause();
+      else if (this.state !== 'offline') this.startFill();
+    }, Math.min(Math.max(this.fillNotBefore - this.now().getTime(), 0), MAX_TIMEOUT_MS));
   }
 
   /** Reads whether the mailbox waits for a new password; once it does not any more, an earlier pause ends too. */
