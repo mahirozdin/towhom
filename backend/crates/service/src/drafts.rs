@@ -1532,12 +1532,7 @@ impl Service {
         let (threading, parts) =
             Self::threading_and_parts(&config, original.as_ref(), None, attachments).await?;
         let message = compose_from(&from, content, &threading, &parts)?;
-        match config
-            .port
-            .create(&reference, draft, membership, &message)
-            .await
-            .map_err(send_error)
-        {
+        match Self::save_first(&config, reference, draft, membership, message).await {
             Ok(record) => Ok(composed(&record, &parts)),
             Err(ServiceError::DraftConflict) => {
                 self.replayed_create(
@@ -1944,6 +1939,30 @@ impl Service {
         )
         .await?;
         Ok(composed(&record, &parts))
+    }
+
+    /// Saves the first copy of `draft` like [`Self::save_edit`] saves the next ones (P23.20): in a task of its own that keeps
+    /// the draft's turn. The client asks again with the same draft ID when it got no answer; that request then finds the
+    /// draft instead of writing a second copy, which no record would name.
+    async fn save_first(
+        config: &Arc<DraftsConfig>,
+        reference: AccountRef,
+        draft: DraftId,
+        membership: MembershipId,
+        message: DraftMessage,
+    ) -> Result<DraftRecord, ServiceError> {
+        let turn = config.turns.take(draft).await;
+        let config = config.clone();
+        tokio::spawn(async move {
+            let _turn = turn;
+            config
+                .port
+                .create(&reference, draft, membership, &message)
+                .await
+        })
+        .await
+        .map_err(|_| ServiceError::Internal("draft_save"))?
+        .map_err(send_error)
     }
 
     /// Saves the next revision of `draft` with its `mark` in a task of its own: a caller whose connection drops cannot

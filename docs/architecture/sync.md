@@ -309,7 +309,7 @@ Acceptance: E04 (offline + reconnect) in [acceptance-matrix.md](../quality/accep
   draft could stay on this device only (F7). One too large for the mailbox is not tried again and says so.
 - **An update whose answer is lost (P21.15)** is not another device's edit. The backend commits, with every revision an edit
   or an upload makes, the SHA-256 of the request that made it (`draft_upload_marks`: member, key, draft and base revision; an
-  edit's text is not in it), and finishes a save its caller hung up on, so no second copy stays in the provider's Drafts.
+  edit's text is not in it), and finishes a save its caller hung up on, the first one of a draft too (P23.20), so no second copy stays in the provider's Drafts.
   `GET /v1/drafts/{id}?save_key=<its Idempotency-Key>` names the parts of the current copy only when that update made it. The
   client asks at once, else before the next save (`provider.lostSaves` keeps the keys until a save gets its answer, because a
   late one may still arrive), and goes on from that revision under the same draft ID, also for a queued send. Without that
@@ -322,7 +322,7 @@ Acceptance: E04 (offline + reconnect) in [acceptance-matrix.md](../quality/accep
   provider's Drafts (F6). An upload the backend finishes only after the start is settled by its key once the next update is
   refused. Known limit: a file removed from the draft while the file before it uploads, and the app closed during its own
   upload, still ends as a conflict, because its bytes are gone. Tests: `draft-saves.test.ts`, "the app is closed during a save".
-- **Writers of one draft take turns (P21.16).** An update, upload, approval edit, delete or send of a draft waits in the API
+- **Writers of one draft take turns (P21.16).** A first save (P23.20), update, upload, approval edit, delete or send of a draft waits in the API
   process (`DraftTurns`) until a running save of it is recorded, also one whose caller hung up. So a retry sent meanwhile is
   a conflict before anything is written, and a delete takes the copy the save made. Two processes can still save at once:
   the store lets one win, and the other moves its own copy to Trash (best effort). It leaves that copy in Drafts when a send
