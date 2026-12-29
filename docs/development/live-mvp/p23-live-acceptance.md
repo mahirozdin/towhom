@@ -1,6 +1,6 @@
 # P23 — Live acceptance: task specifications
 
-> Last updated: 2026-12-28 — P23.04, P23.09, P23.07, P23.06, P23.05, P23.01
+> Last updated: 2026-12-28 — P23.10, P23.04, P23.09, P23.07, P23.06, P23.05, P23.01
 > Source: owner-approved live MVP plan and decisions of 2026-12-24; [live run of 2026-12-24](../../quality/live-gmail-2026-12-24.md); code at `b7cbe69` · Owner of: the scope, first red tests and acceptance of P23.01–P23.04, and the numbered live acceptance checklist
 
 P23 answers one question with evidence: can a person use ToWhom for a real mailbox for a day, without losing mail or
@@ -443,7 +443,7 @@ where nothing can be lost.
 - New guards in `live-support.ts`: `pressKey`, `reply`, `pressFile`, `openDraft`, `attach`, `discard`, `openNotified` (step 28: the notification of the tagged message, never the newest one). `test_live_kit.py` fails when a
   step from 9 on presses an action on a message itself.
 - Step 11 is the stop step: until it has passed, no later step of that surface runs. A refusal of the provider,
-  also one that made the step fail, ends steps 9–32 on both surfaces until `live.sh down`.
+  also one that made the step fail or came while it waited for the peer, ends steps 9–32 on both surfaces until `live.sh down`.
 - Step 32 is the project `end` of the walk. It ends with `compare`; `live.sh down` stays a command of its own.
 - Local forms: 9 connects through "Other" and not through the Gmail screens; 13 counts folders, not labels; 18–20 and 26 use
   an Archive folder, not All Mail; 23 and 24 see the Sent copy that ToWhom files itself; 32 compares by `Message-ID`. Before

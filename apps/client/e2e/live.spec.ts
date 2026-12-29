@@ -15,7 +15,7 @@ import {
   listLength, wholeList,
 } from './live-local';
 import {
-  AT, LOCAL, type Letter, accountAddress, audit, blocked, expectFlag, expectPlace, goOn, hasFlag, memo, note as noted, own, peer, peerAddress, places, remember,
+  AT, LOCAL, type Letter, accountAddress, audit, blocked, expectFlag, expectPlace, goOn, goOnUnlessRefused, hasFlag, memo, note as noted, own, peer, peerAddress, places, remember,
   roles, serverMessages, startService, stop, stopService, stopWhenRefused, storedCredentials, writeLetters, SEARCHED,
 } from './live-run';
 import {
@@ -1166,7 +1166,10 @@ test('28 [W D] new mail comes by itself', async () => {
     const arrives = async (what: string, limit: number, seen: (subject: string) => Promise<number | null>) => {
       const { subject, at } = await peer.sends(what);
       let shown = 0;
-      await expect.poll(async () => (shown = await seen(subject) ?? 0), { timeout: at === null ? 600_000 : limit, intervals: [100] }).toBeGreaterThan(0);
+      await expect.poll(async () => {
+        if (at === null) await goOnUnlessRefused(); // a person sends it, which can take long
+        return (shown = await seen(subject) ?? 0);
+      }, { timeout: at === null ? 600_000 : limit, intervals: [100] }).toBeGreaterThan(0);
       await list.evaluate((el) => { el.scrollTop = 0; });
       await expect(row(page, subject)).toHaveCount(1, { timeout: 5_000 });
       const s = (shown - (at ?? Date.parse(await row(page, subject).locator('time').getAttribute('datetime') ?? ''))) / 1000;

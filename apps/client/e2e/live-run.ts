@@ -54,10 +54,23 @@ const refused = () => existsSync(refusedFile());
 export const blocked = (step: number, surface: string) =>
   (step >= 9 && refused()) || (step > 11 && step < 32 && existsSync(stopFile(surface)));
 
+/** The app, on the page of the step that runs now, says that the provider refuses the account. A page that is gone or does not answer says nothing. */
+let appRefused: () => Promise<boolean> = async () => false;
+const pause = (ms: number) => new Promise<void>((res) => setTimeout(res, ms));
+
+/** A wait for the peer asks this all the time: nobody has to answer for an account that is refused. */
+export async function goOnUnlessRefused(): Promise<void> {
+  if (!refused() && await Promise.race([appRefused(), pause(2_000).then(() => false)])) refuse();
+  if (refused()) throw new Error(REFUSED);
+}
+
 /** Runs a step on a page. However it ends, an account the provider refuses stops the run: a refusal also makes steps fail. */
 export async function stopWhenRefused(page: () => LivePage, step: () => Promise<void>): Promise<void> {
+  const look = async () => providerRefused(page());
+  appRefused = () => look().catch(() => false); // the page may be gone
   const failure = await step().then(() => null, (cause: unknown) => ({ cause }));
-  const seen = await (async () => providerRefused(page()))().catch(() => false); // the page may be gone
+  const seen = await appRefused();
+  appRefused = async () => false;
   if (seen) {
     refuse();
     throw new Error(REFUSED, failure ?? {});
@@ -200,7 +213,8 @@ async function confirmed(what: string): Promise<void> {
     const said = existsSync(file('peer-says.txt')) ? readFileSync(file('peer-says.txt'), 'utf8').split('\n').map((line) => line.trim()) : [];
     if (said.includes(`${code} no`)) throw new Error(`the peer did not get what was sent (${step})`);
     if (said.includes(`${code} yes`)) return;
-    await new Promise((res) => setTimeout(res, 2_000));
+    await goOnUnlessRefused();
+    await pause(2_000);
   }
   throw new Error(`nobody confirmed what the peer got (${step})`);
 }
@@ -209,7 +223,10 @@ async function confirmed(what: string): Promise<void> {
 const person: Peer = {
   async letter(name) {
     const subject = `${TAG} ${LETTERS[name].subject}`;
-    await expect.poll(() => inInbox(subject), { timeout: 600_000, intervals }).toBe(true);
+    await expect.poll(async () => {
+      await goOnUnlessRefused();
+      return inInbox(subject);
+    }, { timeout: 600_000, intervals }).toBe(true);
     return letterOf(name, subject);
   },
   async sends(what) {

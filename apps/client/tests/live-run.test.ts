@@ -88,6 +88,49 @@ describe('what the peer got', () => {
     expect(q.end()).toBeNull();
   });
 
+  it('a refusal the app shows during the wait ends the step and the run within seconds', async () => {
+    vi.useFakeTimers();
+    let refused = false;
+    let hangs = false;
+    const page = { evaluate: () => (hangs ? new Promise(() => undefined) : Promise.resolve(refused)) } as unknown as LivePage;
+    const said = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
+    let end: unknown = 'waiting';
+    void stopWhenRefused(() => page, async () => { await peer.received('[ToWhom test] x', 'web 23: one mail'); })
+      .then(() => { end = 'passed'; }, (e: unknown) => { end = e; });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(said).toHaveBeenCalledTimes(1);
+    hangs = true; // a page that does not answer is no refusal, and does not hold up the wait
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect([end, blocked(24, 'web')]).toEqual(['waiting', false]);
+    [hangs, refused] = [false, true];
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(String(end)).toContain('the provider refused the sign-in');
+    expect(['web', 'desktop'].map((s) => blocked(24, s))).toEqual([true, true]);
+  });
+
+  it('a page that is gone does not end the wait', async () => {
+    vi.useFakeTimers();
+    const evaluate = vi.fn(async () => { throw new Error('closed'); });
+    vi.spyOn(process.stdout, 'write').mockReturnValue(true);
+    let end: unknown = 'waiting';
+    void stopWhenRefused(() => ({ evaluate }) as unknown as LivePage, async () => { await peer.received('x', 'web 23: one mail'); })
+      .then(() => { end = 'passed'; }, (e: unknown) => { end = e; });
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(evaluate).toHaveBeenCalled();
+    expect(end).toBe('waiting');
+  });
+
+  it('the page of a step that has ended is not asked again', async () => {
+    vi.useFakeTimers();
+    const evaluate = vi.fn(async () => false);
+    await stopWhenRefused(() => ({ evaluate }) as unknown as LivePage, async () => undefined);
+    evaluate.mockClear();
+    const q = ask('web 23: one mail');
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(q.end()).toBe('waiting');
+    expect(evaluate).not.toHaveBeenCalled();
+  });
+
   it('a no fails the step at once, and so does no answer in the end', async () => {
     vi.useFakeTimers();
     const no = ask('web 23: one mail');

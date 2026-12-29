@@ -36,7 +36,7 @@
 | P20 | IN_PROGRESS | Live MVP: trust | P20.28 |
 | P21 | DONE | Live MVP: wiring | — |
 | P22 | IN_PROGRESS | Live MVP: design, direction B | P22.27 |
-| P23 | IN_PROGRESS | Live MVP: live acceptance | P23.02, P23.10 (known issue) |
+| P23 | IN_PROGRESS | Live MVP: live acceptance | P23.02 |
 
 ## Sıradaki iş
 
@@ -803,7 +803,7 @@ Full specification per task: [p23-live-acceptance.md](docs/development/live-mvp/
 - [x] ⛓P23.05 **P23.04 — The owner's trial address.** [Detail](docs/todo/archive.md).
 - [x] **P23.07 — `down` must not report `removed` while the keep-alive container remains.** [Detail](docs/todo/archive.md).
 - [ ] **P23.08 — A silently cut provider network is named within a minute.** When packets vanish without an error, two connection attempts of 30 s pass before the account is `degraded`. Only the check after a failure may get a shorter limit; no race between addresses: that way was tried and brought new faults (`park/towhom-202612271501-P23`). Kaynak: P23 faz review.
-- [ ] **P23.10 — Bilinen sorun: a refusal during the wait for the peer stops the live run at once.** `apps/client/e2e/live-run.ts:59` checks only after the step, so step 23 can wait 20 minutes with a refused account (major, P23-R1-1). Kaynak: P23 faz review.
+- [x] **P23.10 — Bilinen sorun: a refusal during the wait for the peer stops the live run at once.** `apps/client/e2e/live-run.ts:59` checks only after the step, so step 23 can wait 20 minutes with a refused account (major, P23-R1-1). Kaynak: P23 faz review.
 - [ ] **P23.11 — The last comparison fails when an untagged message is lost from Trash or Spam.** `infra/compose/live/gmail_audit.py` `compare` only counts `gone` and exits 0; expected expiry must be told apart from loss (major). Kaynak: P23 faz review.
 - [ ] **P23.12 — The closed-registration instruction applies the new value.** `docs/self-hosting/deployment.md` says to restart `api`, which keeps the old environment of the container. Kaynak: P23 faz review.
 - [ ] **P23.13 — A repeated peer code never takes an old answer for a new mail.** `apps/client/e2e/live-run.ts` `confirmed` accepts a `CODE yes` left in the answers file. Kaynak: P23 faz review.
