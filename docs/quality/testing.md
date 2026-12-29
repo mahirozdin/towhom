@@ -1,6 +1,6 @@
 # Testing strategy
 
-> Last updated: 2026-12-28 — P23.11, P23.10, P23.09, P22.31, P23.05, P23.01, P22.08, P21.01, P17.29, P17.28
+> Last updated: 2026-12-28 — P23.13, P23.11, P23.10, P23.09, P22.31, P23.05, P23.01, P22.08, P21.01, P17.29, P17.28
 > Source: blueprint §17.1 · Owner of: the test pyramid, test suites and fixtures every part of ToWhom must have
 
 End-to-end acceptance scenarios E01…E20 live in the [acceptance matrix](acceptance-matrix.md). Shared suites
@@ -347,7 +347,7 @@ bash infra/compose/live/live.sh down --local
   local run are in `.state-local/notes.log`.
 - **The peer confirms.** The provider's Sent copy proves no delivery, so on the live account steps 23, 24 and 26 wait up to 20
   minutes for a person. The terminal shows `the peer confirms now: web 23 3f2a`; the question behind that code is in
-  `.state/ask-the-peer.txt`. Add the line `3f2a yes` or `3f2a no` to `.state/peer-says.txt`. Without a yes the step is `FAIL`.
+  `.state/ask-the-peer.txt`. Add the line `3f2a yes` or `3f2a no` to `.state/peer-says.txt`. A code is never used twice on one stack, so an old line in that file answers no new question. Without a yes the step is `FAIL`.
 - **A refused sign-in is final.** Once the app or `gmail_audit.py` (called by a step) sees that the provider refuses the account, steps 9–32 are `NOT RUN`
   on both surfaces, also in a repeated `walk`, until `live.sh down`. A step that waits for the peer asks the app every few seconds and ends at once. Find the cause before the next `up`.
 - **Loopback is the access control.** The test identity provider signs every visitor in as the same user. Never publish

@@ -5,7 +5,7 @@
 // it waits until a person has confirmed what the peer received. On the local server (live.sh walk --local) local_audit.py reads, and bob's mailbox sends and is read.
 // Both audits know tagged mail only by its folder, flags and a hash; nothing here opens, changes or shows a message in the app.
 import { execFileSync, spawnSync } from 'node:child_process';
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, randomInt } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { expect } from '@playwright/test';
@@ -199,18 +199,27 @@ const bob: Peer = {
 /** How long a step waits for the person; the steps that ask have more time than this. */
 const ANSWER_WITHIN = 1_200_000;
 
+const linesOf = (name: string) => (existsSync(file(name)) ? readFileSync(file(name), 'utf8').split('\n').map((line) => line.trim()) : []);
+/** A code that no earlier question and no line of the answers has: both files stay for all walks of a stack. */
+function unusedCode(): string {
+  const used = new Set([...linesOf('ask-the-peer.txt'), ...linesOf('peer-says.txt')].map((line) => line.slice(0, 4)));
+  const free = Array.from({ length: 0x10000 }, (_, n) => n.toString(16).padStart(4, '0')).filter((code) => !used.has(code));
+  if (free.length === 0) throw new Error('every code has been used: empty ask-the-peer.txt and peer-says.txt');
+  return free[randomInt(free.length)] as string;
+}
+
 /**
  * The provider's Sent copy proves no delivery. The question goes to .state/ask-the-peer.txt with a code of its own, so that no
  * answer about an earlier mail counts; a person adds the line `CODE yes` or `CODE no` to .state/peer-says.txt.
  */
 async function confirmed(what: string): Promise<void> {
-  const code = randomBytes(2).toString('hex');
   const step = /^(?:web|desktop) \d+(?=: )/.exec(what)?.[0];
   if (!step) throw new Error('a question to the peer names its surface and step');
+  const code = unusedCode();
   appendFileSync(file('ask-the-peer.txt'), `${code} ${what}. Exactly one, also a minute later?\n`, { mode: 0o600 });
   process.stdout.write(`the peer confirms now: ${step} ${code}\n`);
   for (const end = Date.now() + ANSWER_WITHIN; Date.now() < end;) {
-    const said = existsSync(file('peer-says.txt')) ? readFileSync(file('peer-says.txt'), 'utf8').split('\n').map((line) => line.trim()) : [];
+    const said = linesOf('peer-says.txt');
     if (said.includes(`${code} no`)) throw new Error(`the peer did not get what was sent (${step})`);
     if (said.includes(`${code} yes`)) return;
     await goOnUnlessRefused();

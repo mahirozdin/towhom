@@ -2,7 +2,7 @@
 // P23.09 — what ends or holds up a live run (e2e/live-run.ts), as on the live account: a refusal of the provider stops both
 // surfaces for good, and a step that sent mail is over only when a person has confirmed what the peer got. Expected values:
 // docs/development/live-mvp/p23-live-acceptance.md, "Stop at once" and steps 23, 24 and 26 of the checklist.
-import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -86,6 +86,24 @@ describe('what the peer got', () => {
     answer(`${q.code()} yes`);
     await vi.advanceTimersByTimeAsync(60_000);
     expect(q.end()).toBeNull();
+  });
+
+  it('a new question never gets a code that was asked or answered before', async () => {
+    vi.useFakeTimers();
+    const all = Array.from({ length: 65_536 }, (_, n) => n.toString(16).padStart(4, '0'));
+    const used = all.filter((code) => code !== '0a1b');
+    writeFileSync(join(state, 'peer-says.txt'), used.slice(0, 40_000).map((code) => ` ${code} yes\r\n`).join(''));
+    writeFileSync(join(state, 'ask-the-peer.txt'), used.slice(40_000).map((code) => `${code} web 23: an earlier mail\n`).join('')); // its answer can still come
+    const q = ask('web 23: one mail');
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect([q.code(), q.end()]).toEqual(['0a1b', 'waiting']);
+    answer('0a1b yes');
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(q.end()).toBeNull();
+    const none = ask('web 23: one more mail');
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(String(none.end())).toContain('every code has been used');
+    expect(none.said).toEqual([]);
   });
 
   it('a refusal the app shows during the wait ends the step and the run within seconds', async () => {
