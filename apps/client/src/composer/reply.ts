@@ -10,6 +10,7 @@
 //     forward puts the original under a header block. The labels come from the caller (localized, I-14).
 //   * Signature: one per mailbox, a device setting (sealed in the local store); in the sent text it follows the
 //     RFC 3676 signature separator "-- " on its own line, above the quoted history.
+import { simplifyText } from '../reader/policy';
 import { type OriginalAddresses, bareAddress, replyAllRecipients } from './guards';
 
 export type ReplyMode = 'reply' | 'replyAll' | 'forward';
@@ -104,6 +105,33 @@ export function replyFieldsSubject(ctx: ReplyContext): string {
 
 function lines(text: string): string[] {
   return String(text ?? '').replace(/\r\n?/g, '\n').replace(/\n+$/, '').split('\n');
+}
+
+/** One quoted block more, one less: private characters nobody writes. */
+const DEEPER = '\uE000';
+const LESS_DEEP = '\uE001';
+/** More levels than this look like this many: an original with thousands of them stays small. */
+const MAX_LEVELS = 20;
+
+/**
+ * The text of an HTML original with the levels it quotes (P22.47): one `>` before a line for each `blockquote` around it, as a
+ * plain-text original has them. ToWhom's own quote block holds lines with their `>` already. No DOM: the input has any size.
+ */
+export function quotableText(html: string): string {
+  const blocks: boolean[] = [];
+  const marked = html.replace(/[\uE000\uE001]/g, '').replace(/<(\/?)blockquote\b([^<>]*)>/gi, (_tag, end: string, attributes: string) => {
+    if (!end) blocks.push(/\btowhom-quote\b/.test(attributes));
+    const own = end ? blocks.pop() ?? true : blocks.at(-1);
+    return own ? '<br>' : `<br>${end ? LESS_DEEP : DEEPER}<br>`;
+  });
+  let depth = 0;
+  const out: string[] = [];
+  for (const line of simplifyText(marked).split('\n')) {
+    if (line === DEEPER) depth++;
+    else if (line === LESS_DEEP) depth = Math.max(0, depth - 1);
+    else out.push(depth === 0 ? line : `${'>'.repeat(Math.min(depth, MAX_LEVELS))}${line.startsWith('>') ? '' : ' '}${line}`);
+  }
+  return out.join('\n');
 }
 
 /** The quoted history of a reply or forward as plain text (not editable; appended on save). */

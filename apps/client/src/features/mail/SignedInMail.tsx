@@ -169,6 +169,7 @@ export function SignedInMail({ shell, store, bodySource, classification, listAtt
           {...(actionViews ? { actionViews } : {})}
           library={library}
           notices={notices}
+          {...(shell.stood ? { stood: shell.stood } : {})}
           {...(shell.inbox === undefined ? {} : { inboxTurn: shell.inbox })}
           {...(settings ? { onSettings: openSettings, waiting } : {})}
           {...(reminders ? { reminders } : {})}
@@ -202,7 +203,7 @@ export function SignedInMail({ shell, store, bodySource, classification, listAtt
           {classification ? <SmartBoxes source={smartBoxes} store={store} /> : <RemainingBoxes {...remaining} />}
         </div>
       ) : null}
-      <Notices notices={notices} closeAfterMs={actions?.noticeMs} onScheduled={showScheduled}
+      <Notices notices={notices} closeAfterMs={actions?.noticeMs} onScheduled={showScheduled} onDraft={openInMail}
         outgoing={(onShown) => <OutgoingBar store={store} onOpen={openInMail} onUnsent={showUnsent} onShown={onShown} {...(refreshKey === undefined ? {} : { refreshKey })} {...(kick ? { kick } : {})} />}
         prompt={notifyQuestion ? <NotifyPrompt store={store} question={notifyQuestion} /> : null} />
     </div>

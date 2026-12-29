@@ -409,6 +409,16 @@ CREATE TABLE send_holds (
 ALTER TABLE pending_actions ADD COLUMN confirmed_at TEXT;
 ALTER TABLE pending_actions ADD COLUMN throttled INTEGER NOT NULL DEFAULT 0 CHECK (throttled IN (0, 1));`,
   },
+  {
+    version: 22,
+    name: 'how long the server asked an action to wait (P22.39)',
+    // pause_until: Retry-After of any answer, or the pause after 429; NULL = the wait until not_before is only the backoff,
+    // which a connection that is back ends. Replaces throttled.
+    sql: `
+ALTER TABLE pending_actions ADD COLUMN pause_until TEXT;
+UPDATE pending_actions SET pause_until = not_before WHERE throttled = 1;
+ALTER TABLE pending_actions DROP COLUMN throttled;`,
+  },
 ];
 
 /** Every table of the client schema, in an order that deletes children before parents. */

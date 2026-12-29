@@ -20,6 +20,8 @@ export class SessionBackend {
   readonly refreshes: { token: string; key: string }[] = [];
   /** Why the session ended, if it did. */
   ended: string | null = null;
+  /** False: the mailbox takes no draft, so it is only on the device, and a sign-out would lose it (P22.47). */
+  keepsDrafts = true;
   private generation = 0;
   private readonly answers = new Map<string, unknown>();
 
@@ -49,6 +51,7 @@ export class SessionBackend {
     const path = url.pathname.replace(/^.*?\/api(?=\/)/, '');
     const reply = (status: number, body: unknown) =>
       route.fulfill({ status, contentType: 'application/json', headers: { 'Cache-Control': 'no-store' }, body: JSON.stringify(body) });
+    if (!this.keepsDrafts && path === '/v1/drafts') return reply(503, { error: { code: 'provider_unavailable', message: 'unavailable', retryable: true, request_id: 'req_draft' } });
     if (path === '/health') return reply(200, { status: 'ok', provider: 'fake' });
     if (path === '/v1/capabilities') {
       return reply(200, { instance: { name: 'ToWhom', official: true }, api: { current: API_VERSION, supported: [minor(API_VERSION)] },

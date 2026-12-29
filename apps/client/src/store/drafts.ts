@@ -208,6 +208,15 @@ export function scheduledLater(d: Pick<LocalDraft, 'status' | 'sendAt'>, now: nu
   return (d.status === 'pending_send' || d.status === 'sending') && Boolean(d.sendAt) && Date.parse(d.sendAt as string) > now;
 }
 
+/**
+ * Whether this text would be lost with this device (P22.47): a draft the provider's Drafts lack as it is now, or a mail that has not
+ * left. Not a scheduled one the backend took: it holds the text and sends it. A deletion (`deleted`) loses no text.
+ */
+export function onlyOnThisDevice(d: LocalDraft, now: number): boolean {
+  if (d.status === 'draft') return d.raw !== undefined || d.provider?.conflict === true || providerSaveDue(d);
+  return isUnsent(d) && !(d.status === 'sending' && Boolean(d.operationId) && scheduledLater(d, now));
+}
+
 /** Longest Undo Send hold the store accepts (the configurable window is 5–30 s). */
 export const MAX_SEND_HOLD_MS = 30_000;
 

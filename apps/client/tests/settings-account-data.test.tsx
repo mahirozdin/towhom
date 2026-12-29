@@ -141,7 +141,7 @@ describe('BYOK keys', () => {
     const api = byokApi([]);
     const v = await mount(<ByokKeys source={createByokSource(api)} providers={['own']} />);
     expect(v.text('.settings-byok')).toContain(t('settings.byok.none'));
-    expect(v.q<HTMLButtonElement>('[data-action="byok-save"]')?.disabled).toBe(true);
+    expect(v.q<HTMLButtonElement>('[data-action="byok-save"]')?.getAttribute('aria-disabled')).toBe('true');
     await v.type('input[name="byok-key"]', VALID);
     // No consent: nothing is sent.
     await v.submit('form.settings-byok-add');

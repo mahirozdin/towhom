@@ -6,7 +6,7 @@
 // goes to the last chip and a second one removes it; the arrow keys walk the chips.
 // Suggestions (P21.12): an ARIA combobox over the people of this device's mail. The arrow keys choose, Enter, Tab or a click
 // inserts the address and the focus stays; Escape or leaving the field closes the list.
-import { type KeyboardEvent, type ReactNode, useMemo, useRef, useState } from 'react';
+import { type KeyboardEvent, type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { Avatar } from '../../design/controls/Avatar';
 import { Icon } from '../../design/Icon';
 import { x as cross } from '../../design/icons/entry';
@@ -87,6 +87,10 @@ export function RecipientField({ field, id, label, value, readOnly, onChange, pe
     setAsked(null);
     setChosen(-1);
   };
+  // the arrow keys leave the focus in the field, so the browser scrolls to nothing by itself
+  useEffect(() => {
+    if (open && at >= 0) document.getElementById(`${listId}-${at}`)?.scrollIntoView?.({ block: 'nearest' });
+  }, [open, at, listId]);
   const insert = (address: string) => {
     close();
     put(withRecipient(value, address), '');

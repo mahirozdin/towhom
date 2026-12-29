@@ -375,19 +375,19 @@ describe('Signature and reading (P22.07)', () => {
     const store = await seededStore();
     await store.setSetting('compose.signature.acc-b', 'Örnek Ltd.');
     const r = await render(store, { page: 'signature' });
-    expect(save(r).disabled).toBe(true);
+    expect(save(r).getAttribute('aria-disabled')).toBe('true');
     await change(r, '#settings-signature', '-- \n Ayşe Yılmaz \n');
     await change(r, '#settings-signature-account', 'acc-b');
     expect(must(r.el.querySelector<HTMLTextAreaElement>('#settings-signature')).value).toBe('Örnek Ltd.');
-    expect(save(r).disabled).toBe(true);
+    expect(save(r).getAttribute('aria-disabled')).toBe('true');
     // what was typed for the other mailbox is still there
     await change(r, '#settings-signature-account', 'acc-a');
-    expect(save(r).disabled).toBe(false);
+    expect(save(r).hasAttribute('aria-disabled')).toBe(false);
     await submit(must(r.el.querySelector<HTMLFormElement>('form.settings-signature')));
     expect(await store.getSetting('compose.signature.acc-a')).toBe('Ayşe Yılmaz');
     expect(await store.getSetting('compose.signature.acc-b')).toBe('Örnek Ltd.');
     expect(r.text('.settings-signature [role="status"]')).toBe('Signature saved.');
-    expect(save(r).disabled).toBe(true);
+    expect(save(r).getAttribute('aria-disabled')).toBe('true');
   });
 
   it('P22.19: a typed signature is still there after another page, also when Settings was closed; a saved one is not kept twice', async () => {
@@ -400,7 +400,7 @@ describe('Signature and reading (P22.07)', () => {
     await r.click('[data-settings-page="reading"]');
     await r.click('[data-settings-page="signature"]');
     expect(field().value).toBe('Ayşe Yılmaz');
-    expect(save(r).disabled).toBe(false);
+    expect(save(r).hasAttribute('aria-disabled')).toBe(false);
     expect(kept).toEqual({ 'acc-a': 'Ayşe Yılmaz' });
     act(() => root?.unmount());
     host?.remove();

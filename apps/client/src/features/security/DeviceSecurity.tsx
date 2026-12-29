@@ -3,13 +3,13 @@
 // here too), the optional app lock (passcode typed twice, idle time, turn off) and, in "public computer" mode, the
 // note that nothing is kept on this device and that the app lock is not offered. The lock
 // screen itself is AppLockGate.tsx: it is in the entry bundle, this panel only in Settings (P22.02). Logic: deviceSecurity.ts.
-import { type FormEvent, useEffect, useState } from 'react';
+import { type FormEvent, useEffect, useRef, useState } from 'react';
 import { Field } from '../../design/controls/Field';
 import { Notice } from '../../design/controls/Notice';
 import { useLocale, useT } from '../../i18n/I18nProvider';
 import type { MessageKey } from '../../i18n';
 import type { DeviceSession } from '../../generated/api';
-import { Row } from '../settings/parts';
+import { Row, waits } from '../settings/parts';
 import {
   type AppLockStore, DEFAULT_IDLE_MINUTES, IDLE_CHOICES, type IdleMinutes, type SessionsSource, passcodeProblem, revokeOutcome,
 } from './deviceSecurity';
@@ -43,7 +43,7 @@ function SessionRow({ s, onRevoke, busy }: { s: DeviceSession; onRevoke(): void;
     <li data-session-id={s.session_id} data-current={s.current}>
       <Row title={<>{t(platformKey(s.platform))}{s.current ? <strong> {t('security.sessions.thisDevice')}</strong> : null}</>}
         hint={t('security.sessions.lastActive', { time: when(s.last_used_at ?? s.authenticated_at) })}>
-        <button type="button" className="btn btn-secondary" disabled={busy} onClick={onRevoke}>
+        <button type="button" className="btn btn-secondary" {...waits(busy)} onClick={onRevoke}>
           {s.current ? t('security.sessions.signOutHere') : t('security.sessions.signOut')}
         </button>
       </Row>
@@ -58,6 +58,7 @@ function Sessions({ sessions, confirmSignOutHere, onSignedOut }: Pick<DeviceSecu
   const [busy, setBusy] = useState<string | null>(null);
   const [revokeFailed, setRevokeFailed] = useState(false);
   const [round, setRound] = useState(0);
+  const heading = useRef<HTMLHeadingElement>(null);
 
   useEffect(() => {
     const ctrl = new AbortController();
@@ -68,6 +69,7 @@ function Sessions({ sessions, confirmSignOutHere, onSignedOut }: Pick<DeviceSecu
   }, [sessions, round]);
 
   const revoke = async (s: DeviceSession) => {
+    if (busy !== null) return;
     if (s.current && confirmSignOutHere && !(await confirmSignOutHere())) return;
     setBusy(s.session_id);
     setRevokeFailed(false);
@@ -75,7 +77,11 @@ function Sessions({ sessions, confirmSignOutHere, onSignedOut }: Pick<DeviceSecu
     const done = () => {
       setBusy(null);
       if (s.current) onSignedOut();
-      else setList((l) => l?.filter((x) => x.session_id !== s.session_id) ?? null);
+      else {
+        // its button goes with its row; the next one would sign out another device
+        if (document.activeElement?.closest('[data-session-id]')?.getAttribute('data-session-id') === s.session_id) heading.current?.focus();
+        setList((l) => l?.filter((x) => x.session_id !== s.session_id) ?? null);
+      }
     };
     sessions.revoke(id).then(done, (e: unknown) => {
       if (revokeOutcome(e) === 'revoked') done();
@@ -85,7 +91,7 @@ function Sessions({ sessions, confirmSignOutHere, onSignedOut }: Pick<DeviceSecu
 
   return (
     <div className="settings-group" data-security="sessions">
-      <h2>{t('security.sessions.title')}</h2>
+      <h2 ref={heading} tabIndex={-1}>{t('security.sessions.title')}</h2>
       <p className="settings-text">{t('security.sessions.body')}</p>
       {failed ? (
         // A secondary panel: announced politely, never as an alert over the signed-in view.
@@ -117,8 +123,20 @@ function AppLockSettings({ store, onLockChanged }: { store: AppLockStore; onLock
   const [state, setState] = useState(() => store.state());
   const changed = () => { setRecord(store.load()); setState(store.state()); onLockChanged?.(); };
 
+  // the form or the button that was pressed is gone: the button of the row has the focus (P22.47)
+  const [left, setLeft] = useState(0);
+  const group = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (left > 0) group.current?.querySelector<HTMLElement>('.settings-row-control > button')?.focus();
+  }, [left]);
+  const close = () => {
+    setEditing(false);
+    setLeft((n) => n + 1);
+  };
+
   const save = (e: FormEvent) => {
     e.preventDefault();
+    if (saving) return;
     const p = passcodeProblem(code, repeat);
     if (p) { setProblem(`security.lock.problem.${p}`); return; }
     setSaving(true);
@@ -126,12 +144,12 @@ function AppLockSettings({ store, onLockChanged }: { store: AppLockStore; onLock
       setSaving(false);
       setCode(''); setRepeat('');
       if (!ok) { setProblem('security.lock.problem.storage'); return; }
-      setProblem(null); setEditing(false); changed();
+      setProblem(null); changed(); close();
     });
   };
 
   return (
-    <div className="settings-group" data-security="app-lock" data-lock={state}>
+    <div ref={group} className="settings-group" data-security="app-lock" data-lock={state}>
       <h2>{t('security.lock.title')}</h2>
       <Row title={t(state === 'off' ? 'security.lock.off' : state === 'on' ? 'security.lock.on' : 'security.lock.title')} hint={state === 'unreadable' ? t('security.lock.unreadable') : t('security.lock.body')}>
         {editing ? null : state === 'off' ? (
@@ -139,7 +157,7 @@ function AppLockSettings({ store, onLockChanged }: { store: AppLockStore; onLock
         ) : (
           <>
             <button type="button" className="btn btn-secondary" onClick={() => setEditing(true)}>{t('security.lock.change')}</button>
-            <button type="button" className="btn btn-secondary" onClick={() => { store.disable(); changed(); }}>{t('security.lock.turnOff')}</button>
+            <button type="button" className="btn btn-secondary" onClick={() => { store.disable(); changed(); close(); }}>{t('security.lock.turnOff')}</button>
           </>
         )}
       </Row>
@@ -164,8 +182,8 @@ function AppLockSettings({ store, onLockChanged }: { store: AppLockStore; onLock
           </Field>
           {problem && <p role="alert" className="settings-problem">{t(problem)}</p>}
           <div className="settings-next">
-            <button type="submit" className="btn btn-primary" disabled={saving}>{t('security.lock.save')}</button>
-            <button type="button" className="btn btn-quiet" onClick={() => { setEditing(false); setCode(''); setRepeat(''); setProblem(null); }}>
+            <button type="submit" className="btn btn-primary" {...waits(saving)}>{t('security.lock.save')}</button>
+            <button type="button" className="btn btn-quiet" onClick={() => { close(); setCode(''); setRepeat(''); setProblem(null); }}>
               {t('security.lock.cancel')}
             </button>
           </div>

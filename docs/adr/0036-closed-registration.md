@@ -32,7 +32,8 @@
 ## Consequences
 
 - With `closed` there is no way to add a user except to open the server for that sign-in and close it again: change the variable and
-  restart the API. An invitation flow would need its own decision.
+  recreate the API container ([commands](../self-hosting/deployment.md#closing-the-server-to-new-users)). An invitation flow would
+  need its own decision.
 - A user whose account was deleted for good is unknown afterwards and is refused as well.
 - Known users, their sessions and "Sign in again" do not change. No endpoint, error code or table changes.
 

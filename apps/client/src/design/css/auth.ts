@@ -44,7 +44,7 @@ export const authCss = `
   .auth-top > .server-id > span { white-space: normal; overflow-wrap: anywhere; line-height: 1.3; }
   .signin-column { align-content: start; padding-block: 2rem 3rem; }
   .auth-shell > .signin { align-content: start; padding-block: 2rem 3rem; }
-  :is(.signin, .page-text) h1 { font-size: calc(var(--font-size-3xl) * 0.867); }
+  :is(.signin, .page-text) h1 { font-size: min(var(--font-size-3xl) * 0.867, 11vw); }
   :is(.auth-shell, .lock-screen) :is(.btn:not(.btn-link), .input, .btn-icon) { --density-control: 3rem; }
   .page-actions .btn:not(.btn-link) { inline-size: 100%; }
   :is(.auth-shell, .lock-screen) .input { font-size: max(1rem, var(--font-size-base)); }

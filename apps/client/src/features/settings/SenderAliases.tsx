@@ -13,7 +13,8 @@ import { trash2 } from '../../design/icons/mail';
 import { useT } from '../../i18n/I18nProvider';
 import type { MessageKey } from '../../i18n';
 import type { SenderAddress } from '../../generated/api';
-import { Row } from './parts';
+import { isAddress } from '../../store/drafts';
+import { Row, waits } from './parts';
 import { SenderNameForm } from './SenderNameForm';
 import { type SenderAliasSource, type SenderList, type SenderProblem, senderProblem } from './senderAliases';
 
@@ -67,6 +68,7 @@ function SenderAccount({ source, accountId, label }: { source: SenderAliasSource
   }, [source, accountId, reload]);
 
   const run = (key: string, work: () => Promise<Notice | null>, invalid: SenderProblem | 'bad_name' = 'invalid') => {
+    if (busy !== null) return;
     setNotice(null);
     setProblem(null);
     setBusy(key);
@@ -84,7 +86,12 @@ function SenderAccount({ source, accountId, label }: { source: SenderAliasSource
   const add = (e: FormEvent) => {
     e.preventDefault();
     const a = address.trim();
-    if (!a) return;
+    if (!a || busy !== null) return;
+    if (!isAddress(a)) { // the browser's own message would come in its language, not in the app's (P22.47)
+      setNotice(null);
+      setProblem('invalid');
+      return;
+    }
     run('add', async () => {
       const added = await source.add(accountId, a);
       setAddress('');
@@ -116,12 +123,12 @@ function SenderAccount({ source, accountId, label }: { source: SenderAliasSource
                   {s.source === 'declared' && s.alias_id ? (
                     <>
                       {s.status !== 'verified' ? (
-                        <button type="button" className="btn btn-secondary" data-action="sender-verify" disabled={busy !== null}
+                        <button type="button" className="btn btn-secondary" data-action="sender-verify" {...waits(busy !== null)}
                           aria-label={t('settings.senders.verifyLabel', { address: s.address })} onClick={() => verify(s)}>
                           {busy === `verify-${s.alias_id}` ? t('settings.senders.verifying') : t('settings.senders.verify')}
                         </button>
                       ) : null}
-                      <IconButton icon={trash2} tooltip="end" data-action="sender-remove" disabled={busy !== null}
+                      <IconButton icon={trash2} tooltip="end" data-action="sender-remove" {...waits(busy !== null)}
                         label={t('settings.senders.removeLabel', { address: s.address })} onClick={() => remove(s)} />
                     </>
                   ) : null}
@@ -136,12 +143,12 @@ function SenderAccount({ source, accountId, label }: { source: SenderAliasSource
             }, 'bad_name')} />
           ) : null}
           {load.list.declarable ? (
-            <form className="settings-senders-add field" onSubmit={add} aria-label={t('settings.senders.add')}>
+            <form className="settings-senders-add field" noValidate onSubmit={add} aria-label={t('settings.senders.add')}>
               <label htmlFor={`${ids}-address`}>{t('settings.senders.address')}</label>
               <div className="input-with-button">
               <input id={`${ids}-address`} className="input" name="sender-alias" type="email" autoComplete="off" spellCheck={false} dir="ltr"
                 value={address} onChange={(e) => setAddress(e.target.value)} />
-              <button type="submit" className="btn btn-secondary" data-action="sender-add" disabled={busy !== null || address.trim() === ''}>
+              <button type="submit" className="btn btn-secondary" data-action="sender-add" {...waits(busy !== null || address.trim() === '')}>
                 {t('settings.senders.save')}
               </button>
               </div>

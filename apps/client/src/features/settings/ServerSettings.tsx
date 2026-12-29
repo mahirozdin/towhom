@@ -10,7 +10,7 @@ import type { ServerIdentity } from '../../session/handshake';
 import { addressText } from '../../session/serverAddress';
 import { errorMessage } from '../signin/SignInScreen';
 import type { SettingsProps } from './Settings';
-import { Row } from './parts';
+import { Row, waits } from './parts';
 
 type CheckState =
   | { readonly step: 'idle' }
@@ -30,6 +30,7 @@ export function ServerSettings({ server, checkServer, onSwitchServer }: Pick<Set
   const current = useRef(0);
   const submit = (e: FormEvent) => {
     e.preventDefault();
+    if (state.step === 'checking') return;
     const token = ++current.current;
     setState({ step: 'checking' });
     checkServer(address).then(
@@ -44,7 +45,7 @@ export function ServerSettings({ server, checkServer, onSwitchServer }: Pick<Set
         <Row title={serverName(t, server)} hint={server.official ? null : <span dir="ltr">{addressText(server.address)}</span>} />
       </div>
       {server.official ? null : <Notice role="note" icon={shieldCheck}>{t('settings.server.customNote')}</Notice>}
-      <form className="settings-server field" onSubmit={submit}>
+      <form className="settings-server field" noValidate onSubmit={submit}>
         <label htmlFor="settings-server-address">{t('settings.server.change')}</label>
         <div className="input-with-button">
         <input id="settings-server-address" className="input" type="url" inputMode="url" autoComplete="url" spellCheck={false} value={address}
@@ -54,7 +55,7 @@ export function ServerSettings({ server, checkServer, onSwitchServer }: Pick<Set
             setAddress(e.target.value);
             setState({ step: 'idle' });
           }} />
-        <button type="submit" className="btn btn-secondary" disabled={state.step === 'checking'}>{t('signin.server.check')}</button>
+        <button type="submit" className="btn btn-secondary" {...waits(state.step === 'checking')}>{t('signin.server.check')}</button>
         </div>
         <p id="settings-server-hint" className="field-hint">{t('signin.server.hint')}</p>
       </form>

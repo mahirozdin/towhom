@@ -7,10 +7,10 @@
 // for the list. Without an answer the forward opens without them and says so (`attachmentsUnknown`).
 // P22.15: the composer opens before any of this is read, with what the list knows (`knownOriginal`), and the rest follows.
 // P21.03: a search result the store does not hold brings its headers along (`remote`).
-import type { ReplyContext, ReplyMode } from '../../composer/reply';
+import { type ReplyContext, type ReplyMode, quotableText } from '../../composer/reply';
 import type { AttachmentMeta } from '../../store/attachments';
 import type { StoredMessage } from '../../store/localStore';
-import { type BodySource, bodyText, type MailStoreCaller, openBody } from '../../store/mailbox';
+import { type BodySource, type MailStoreCaller, openBody } from '../../store/mailbox';
 import type { RemoteEnvelope } from './mailSearch';
 
 /** Lists the attachments of one message through the backend (I-03; `createAttachmentLister`, src/sync/streams.ts). */
@@ -58,8 +58,7 @@ export async function loadReplyContext(
   // offline and not cached, or no answer in time: no quoted text
   const text = await within(TEXT_TIMEOUT_MS, async (signal) => {
     const { body } = await openBody(store, bodySource, message, signal);
-    // a body this device does not keep is quoted all the same
-    return (await store.call('getBody', message.messageId))?.text ?? bodyText(body);
+    return body.kind === 'html' ? quotableText(body.content) : body.content;
   }) ?? '';
   const envelope = remote?.envelope ?? (message.envelope?.attachments === undefined
     ? ((await store.call('getMessage', message.messageId).catch(() => null))?.envelope ?? message.envelope) : message.envelope);

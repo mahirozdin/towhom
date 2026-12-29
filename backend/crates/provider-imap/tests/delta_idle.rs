@@ -1332,6 +1332,48 @@ async fn short_rounds_find_mail_the_server_never_pushes() {
     assert_eq!(count(&srv, "NOOP"), asked);
 }
 
+/// P22.45: the caller ends its own wait: at once, in order (`DONE`), with the connection kept; in a long wait, in short rounds
+/// and on a server without IDLE. A call without a wait ends no later one.
+#[tokio::test]
+async fn a_wait_can_be_ended_early_and_keeps_its_connection() {
+    let cert = test_cert(&[HOST]);
+    let srv = start(quiet_script(), &cert).await;
+    let adapter = waiting_adapter(&srv, &cert, LONG).await;
+    adapter.end_wait();
+    let started = std::time::Instant::now();
+    assert_eq!(adapter.wait_for_change(ROUND).await, Ok(false));
+    assert!(started.elapsed() >= ROUND, "the earlier call is over");
+    for closely in [false, true] {
+        adapter.watch_closely(closely);
+        let idles = count(&srv, "IDLE");
+        let end = async {
+            counted(&srv, "IDLE", idles + 1).await;
+            adapter.end_wait();
+        };
+        let started = std::time::Instant::now();
+        let (waited, ()) = tokio::join!(adapter.wait_for_change(LONG), end);
+        assert_eq!(waited, Ok(false));
+        assert!(started.elapsed() < LONG / 2, "{:?}", started.elapsed());
+        assert_eq!(count(&srv, "IDLE"), count(&srv, "DONE"));
+    }
+    adapter.watch_closely(false);
+    assert_eq!(adapter.wait_for_change(ROUND).await, Ok(false));
+    assert_eq!(srv.accepted(), 1);
+
+    let mut script = quiet_script();
+    script.caps_post_auth = script.caps_post_auth.replace("IDLE", "");
+    let srv = start(script, &cert).await;
+    let adapter = idle_adapter(&srv, &cert, LONG);
+    let end = async {
+        tokio::time::sleep(ROUND).await;
+        adapter.end_wait();
+    };
+    let started = std::time::Instant::now();
+    let (waited, ()) = tokio::join!(adapter.wait_for_change(LONG), end);
+    assert_eq!(waited, Ok(false));
+    assert!(started.elapsed() < LONG / 2);
+}
+
 #[tokio::test]
 async fn a_watcher_who_comes_during_a_long_wait_gets_short_rounds_at_once() {
     let cert = test_cert(&[HOST]);

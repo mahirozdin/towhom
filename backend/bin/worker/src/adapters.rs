@@ -97,6 +97,14 @@ impl<R: Resolve + 'static, L: LoginSource + 'static> MailboxAdapter for ImapAdap
         ImapAdapter::watch_closely(self, on);
     }
 
+    fn end_wait(&self) {
+        ImapAdapter::end_wait(self);
+    }
+
+    fn commanding(&self) -> bool {
+        ImapAdapter::commanding(self)
+    }
+
     fn throttled_until(&self) -> Option<Instant> {
         ImapAdapter::throttled_until(self)
     }
@@ -237,6 +245,15 @@ impl<R: Resolve + 'static, L: LoginSource + 'static> ProviderAdapter for AnyAdap
         delegate!(self, a => a.submit(draft, key))
     }
 
+    async fn submit_telling(
+        &self,
+        draft: &ProviderDraftRef,
+        key: OperationId,
+        accepted: &(dyn Fn() + Send + Sync),
+    ) -> provider_core::Result<SubmissionOutcome> {
+        delegate!(self, a => a.submit_telling(draft, key, accepted))
+    }
+
     async fn message_limit(&self, account: &AccountRef) -> provider_core::Result<Option<u64>> {
         delegate!(self, a => a.message_limit(account))
     }
@@ -334,6 +351,20 @@ impl<R: Resolve + 'static, L: LoginSource + 'static> MailboxAdapter for AnyAdapt
         match &self.inner {
             Protocol::Imap(a) => MailboxAdapter::watch_closely(a.as_ref(), on),
             Protocol::Jmap(a) => MailboxAdapter::watch_closely(a.as_ref(), on),
+        }
+    }
+
+    fn end_wait(&self) {
+        match &self.inner {
+            Protocol::Imap(a) => MailboxAdapter::end_wait(a.as_ref()),
+            Protocol::Jmap(a) => MailboxAdapter::end_wait(a.as_ref()),
+        }
+    }
+
+    fn commanding(&self) -> bool {
+        match &self.inner {
+            Protocol::Imap(a) => MailboxAdapter::commanding(a.as_ref()),
+            Protocol::Jmap(a) => MailboxAdapter::commanding(a.as_ref()),
         }
     }
 

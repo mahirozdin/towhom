@@ -105,9 +105,12 @@ test('a reply whose rows leave too little room for the text gets the room of a w
   await page.locator('.reply-actions [data-action="reply"]').click();
   const form = page.locator('form.composer');
   await expect(form).toHaveAttribute('data-frame', 'reply');
-  await page.locator('#composer-to').fill(`${TEN}, ${TEN.replaceAll('kisi', 'uzak')},`);
+  // one field alone never takes that much: it scrolls (P22.47)
+  await page.locator('#composer-to').fill(`${TEN},`);
+  await page.locator('[data-action="show-cc"]').click();
+  await page.locator('#composer-cc').fill(`${TEN.replaceAll('kisi', 'uzak')},`);
   await expect(form).toHaveAttribute('data-frame', 'window');
-  for (let i = 0; i < 20; i++) await page.locator('[data-field="to"] [data-action="remove-recipient"]').last().click();
+  for (const field of ['to', 'cc']) for (let i = 0; i < 10; i++) await page.locator(`[data-field="${field}"] [data-action="remove-recipient"]`).last().click();
   await expect(form).toHaveAttribute('data-frame', 'reply');
 });
 
@@ -127,6 +130,27 @@ test('minimized: the same text, scroll and cursor come back; the message below i
   await page.keyboard.type('!');
   expect(await page.locator('#composer-body').inputValue()).toMatch(/^Bir\nİki?!i?\nÜç$/);
 });
+
+for (const [query, says] of [['', 'Not sent yet: check before sending'], ['?locale=tr', 'Henüz gönderilmedi: göndermeden önce kontrol edin'], ['?textScale=2&locale=tr', 'Henüz gönderilmedi: göndermeden önce kontrol edin']] as const) {
+  test(`minimized in its review, the bar says that it was not sent, and covers no button${query} (P22.44)`, async ({ page }, info) => {
+    await start(page, query, 1440, 900);
+    await page.locator('.reply-actions [data-action="reply-all"]').click();
+    await expect(page.locator('[data-field="to"] .chip').first()).toBeVisible();
+    await page.locator('[data-action="send"]').click();
+    await expect(page.locator('#composer-review-title')).toBeFocused();
+    await page.locator('[data-action="composer-minimize"]').click();
+    const state = page.locator('.composer-min [role="status"]');
+    await expect(state).toHaveText(says);
+    expect(await state.evaluate((x) => x.scrollWidth - x.clientWidth)).toBeLessThanOrEqual(0);
+    const bar = await page.locator('.composer-min').boundingBox();
+    for (const answer of ['reply', 'reply-all', 'forward']) {
+      const button = await page.locator(`.reply-actions [data-action="${answer}"]`).boundingBox();
+      expect((button?.y ?? 0) + (button?.height ?? 0)).toBeLessThanOrEqual(bar?.y ?? 0);
+    }
+    await info.attach('minimized', { body: await page.screenshot(), contentType: 'image/png' });
+    await page.screenshot({ path: info.outputPath('minimized.png') });
+  });
+}
 
 test('a composer over the whole message keeps the keyboard out of it', async ({ page }) => {
   await start(page, '', 1024, 768);

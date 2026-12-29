@@ -22,7 +22,7 @@ import { Dialog } from '../../design/controls/Dialog';
 import { IconButton } from '../../design/controls/IconButton';
 import { Menu } from '../../design/controls/Menu';
 import { Notice } from '../../design/controls/Notice';
-import { circleCheck } from '../../design/icons/entry';
+import { circleCheck, lock } from '../../design/icons/entry';
 import { Icon } from '../../design/Icon';
 import { chevronUp, ellipsis, image, imageOff, mailX, shieldAlert } from '../../design/icons/mail';
 import { type Translate, useLocale, useT } from '../../i18n/I18nProvider';
@@ -40,7 +40,7 @@ import {
 import type { MessageHeader } from '../../store/bodyCache';
 import type { Participant, StoredMessage } from '../../store/localStore';
 import {
-  BodyOfflineError, BodyUnavailableError, type BodySource, type MailStoreCaller, type MessageBody, cachedBody, fetchBody,
+  BodyOfflineError, BodyUnavailableError, type BodySource, type MailStoreCaller, type MessageBody, bodyText, cachedBody, fetchBody,
 } from '../../store/mailbox';
 import type { RemoteEnvelope } from './mailSearch';
 import { messageDate, useToday } from './rowDate';
@@ -378,6 +378,7 @@ export function MessageCard({
   const facts = senderFacts(message.envelope?.sender ?? '', participants);
   const shownName = facts.name || facts.address || t('mail.message.noSender');
   const body = state.step === 'ready' ? state.body : null;
+  const sealed = useMemo(() => (body ? sealedBy(message, body) : null), [message, body]);
   const split = useMemo(() => (body ? splitQuoted(body, parser ?? new DOMParser()) : null), [body, parser]);
   const indices = useMemo(() => (body ? remoteImageIndices(body, parser ?? new DOMParser()) : []), [body, parser]);
   const { remote, load } = useRemoteImages(message, indices, remoteContent.images);
@@ -513,6 +514,7 @@ export function MessageCard({
                 : <SourceView source={source} onRetry={loadSource} {...(sanitizer ? { sanitizer } : {})} />}
             </div>
           ) : null}
+          {sealed ? <div data-encrypted={sealed}><Notice role="note" icon={lock}>{t(`mail.reader.encrypted.${sealed}`)}</Notice></div> : null}
           <div className="reader-body" data-kind={split.main.kind}><ReaderFrame body={split.main} title={t('mail.reader.frameTitle')} theme={theme} {...san} /></div>
           {split.quoted ? (
             <div className="reader-quoted" data-quoted={quotedOpen ? 'open' : 'collapsed'}>
@@ -536,6 +538,14 @@ export function MessageCard({
       ) : null}
     </section>
   );
+}
+
+/** An encrypted message without a text shows an empty page: what sealed it, so that the reader says why (P22.47). S/MIME has one type for encrypted and signed. */
+function sealedBy(message: StoredMessage, body: MessageBody): 'pgp' | 'smime' | null {
+  const files = message.envelope?.attachments ?? [];
+  const has = (type: RegExp) => files.some((f) => type.test(f.mimeType));
+  const kind = has(/^application\/pgp-encrypted\b/i) ? 'pgp' : has(/^application\/(x-)?pkcs7-mime\b/i) || files.some((f) => /\.p7m$/i.test(f.filename)) ? 'smime' : null;
+  return kind !== null && bodyText(body).trim() === '' ? kind : null;
 }
 
 function CollapsedMessage({ message, account, onExpand }: { message: StoredMessage; account?: ReaderAccount | undefined; onExpand?(): void }) {
@@ -568,10 +578,10 @@ function CollapsedMessage({ message, account, onExpand }: { message: StoredMessa
 /** Up to this many messages a conversation shows a row for each; of more, the first and the last two. */
 const ALL_ROWS = 4;
 
-/** The messages behind one button: not the first, the last two, the opened one or one the user expanded. */
+/** The messages behind one button: not the first, the last two, an unread one (P22.47), the opened one or one the user expanded. */
 export function foldedMessages(thread: readonly StoredMessage[], openedId: string, expanded?: ReadonlySet<string>): ReadonlySet<string> {
   if (thread.length <= ALL_ROWS) return new Set();
-  return new Set(thread.slice(1, -2).map((m) => m.messageId).filter((id) => id !== openedId && !expanded?.has(id)));
+  return new Set(thread.slice(1, -2).filter((m) => m.flags.seen).map((m) => m.messageId).filter((id) => id !== openedId && !expanded?.has(id)));
 }
 
 export interface MessageReaderViewProps extends Omit<MessageCardProps, 'message' | 'onCollapse'> {

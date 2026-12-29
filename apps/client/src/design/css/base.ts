@@ -71,7 +71,7 @@ select.input { appearance: none; padding-inline-end: 2.25rem; background: var(--
 .switch:checked { background: var(--color-accent); }
 .switch:checked::before { transform: translateX(1.25rem); background: var(--color-on-accent); }
 [dir="rtl"] .switch:checked::before { transform: translateX(-1.25rem); }
-:is(.checkbox, .radio, .switch):disabled { opacity: 0.5; cursor: default; }
+:is(.checkbox, .radio, .switch):is(:disabled, [aria-disabled="true"]) { opacity: 0.5; cursor: default; }
 .check-row { display: flex; gap: 0.75rem; align-items: flex-start; }
 .check-row > span { display: grid; }
 @media (max-width: 39.9375rem) {
@@ -114,7 +114,8 @@ ${[1, 2, 3, 4, 5, 6].map((n) => `.avatar[data-tint="${n}"] { background: var(--t
 .menu-item:has(.menu-text small) { min-block-size: 3.25rem; }
 .menu-item > .menu-text { display: grid; min-inline-size: 0; overflow-wrap: anywhere; }
 .menu-item small { font-size: var(--font-size-xs); color: var(--color-text-muted); }
-.menu-detail { white-space: nowrap; font-size: var(--font-size-sm); color: var(--color-text-muted); }
+.menu-item:has(> .menu-detail) { flex-wrap: wrap; }
+.menu-detail { margin-inline-start: auto; white-space: nowrap; font-size: var(--font-size-sm); color: var(--color-text-muted); }
 .menu > .menu-caption { max-inline-size: 20rem; padding-block: 0.375rem; }
 .menu-separator { block-size: 1px; margin: 0.375rem; background: var(--color-border); }
 .menu-layer { position: relative; display: inline-flex; }

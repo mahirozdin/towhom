@@ -72,13 +72,17 @@ export interface SearchFormProps {
   onSearch(query: SearchQuery, fields: SearchFields): void;
   /** The results go; the form stays, empty or with filters that no search needs. */
   onClear(fields: SearchFields): void;
+  /** The arrow key in the text field asks for the results; says whether one took the focus. */
+  onIntoResults?(): boolean;
+  /** The text field has the focus, or lost it. */
+  onTyping?(on: boolean): void;
   /** The list from before the search is wanted back. */
   onClose(): void;
 }
 
 const isEmpty = (f: SearchFields) => (Object.keys(EMPTY_FIELDS) as (keyof SearchFields)[]).every((k) => f[k] === EMPTY_FIELDS[k]);
 
-export function SearchForm({ accounts, labels, folders, active, initial = EMPTY_FIELDS, onSearch, onClear, onClose }: SearchFormProps) {
+export function SearchForm({ accounts, labels, folders, active, initial = EMPTY_FIELDS, onSearch, onClear, onIntoResults, onTyping, onClose }: SearchFormProps) {
   const t = useT();
   const [fields, setFields] = useState<SearchFields>(initial);
   const [open, setOpen] = useState(false);
@@ -147,7 +151,12 @@ export function SearchForm({ accounts, labels, folders, active, initial = EMPTY_
         <div className="search-input">
           <button type="submit" className="search-go" data-action="search" aria-label={t('mail.search.submit')}><Icon of={searchIcon} /></button>
           <input type="search" className="input" id="mail-search-text" ref={text} aria-label={t('mail.search.text')} placeholder={t('mail.search.placeholder')}
-            value={fields.text} onChange={(e) => typed('text', e.currentTarget.value)} dir="auto" />
+            value={fields.text} onChange={(e) => typed('text', e.currentTarget.value)} dir="auto"
+            onFocus={() => onTyping?.(true)} onBlur={() => onTyping?.(false)}
+            onKeyDown={(e) => {
+              if (e.key !== 'ArrowDown' || !active || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || e.nativeEvent.isComposing) return;
+              if (onIntoResults?.()) e.preventDefault();
+            }} />
           {active || !isEmpty(fields) ? <IconButton icon={searchX} data-action="search-clear" label={t('mail.search.clear')} tooltip="end" onClick={clear} /> : null}
         </div>
         <IconButton icon={listFilter} data-action="search-filters" label={t('mail.search.filters')} tooltip="end" aria-expanded={open} {...(open ? { 'aria-controls': 'mail-search-filters' } : {})}
@@ -198,9 +207,9 @@ export function SearchForm({ accounts, labels, folders, active, initial = EMPTY_
             <input type="checkbox" className="checkbox" name="unread" checked={fields.unread} onChange={(e) => choose('unread', e.currentTarget.checked)} />
             <span>{t('mail.search.field.unread')}</span>
           </label>
-          <button type="submit" className="btn btn-primary mail-search-done">{t('mail.search.submit')}</button>
         </fieldset>
       ) : null}
+      {open ? <button type="submit" className="btn btn-primary mail-search-done">{t('mail.search.submit')}</button> : null}
       {error ? <div className="mail-search-error" data-error={error}><FieldError id="mail-search-error">{t(`mail.search.error.${error}`)}</FieldError></div> : null}
     </form>
   );

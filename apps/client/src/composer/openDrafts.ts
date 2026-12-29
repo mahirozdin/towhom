@@ -74,6 +74,11 @@ export class OpenDrafts {
     });
   }
 
+  /** Whether a composer that closed is still saving. */
+  closes(): boolean {
+    return this.closing.size > 0;
+  }
+
   /** Settles once no closed composer is saving any more. */
   async closed(): Promise<void> {
     while (this.closing.size > 0) await Promise.allSettled([...this.closing]);

@@ -5,7 +5,7 @@
 // it waits until a person has confirmed what the peer received. On the local server (live.sh walk --local) local_audit.py reads, and bob's mailbox sends and is read.
 // Both audits know tagged mail only by its folder, flags and a hash; nothing here opens, changes or shows a message in the app.
 import { execFileSync, spawnSync } from 'node:child_process';
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, randomInt } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { expect } from '@playwright/test';
@@ -54,10 +54,23 @@ const refused = () => existsSync(refusedFile());
 export const blocked = (step: number, surface: string) =>
   (step >= 9 && refused()) || (step > 11 && step < 32 && existsSync(stopFile(surface)));
 
+/** The app, on the page of the step that runs now, says that the provider refuses the account. A page that is gone or does not answer says nothing. */
+let appRefused: () => Promise<boolean> = async () => false;
+const pause = (ms: number) => new Promise<void>((res) => setTimeout(res, ms));
+
+/** A wait for the peer asks this all the time: nobody has to answer for an account that is refused. */
+export async function goOnUnlessRefused(): Promise<void> {
+  if (!refused() && await Promise.race([appRefused(), pause(2_000).then(() => false)])) refuse();
+  if (refused()) throw new Error(REFUSED);
+}
+
 /** Runs a step on a page. However it ends, an account the provider refuses stops the run: a refusal also makes steps fail. */
 export async function stopWhenRefused(page: () => LivePage, step: () => Promise<void>): Promise<void> {
+  const look = async () => providerRefused(page());
+  appRefused = () => look().catch(() => false); // the page may be gone
   const failure = await step().then(() => null, (cause: unknown) => ({ cause }));
-  const seen = await (async () => providerRefused(page()))().catch(() => false); // the page may be gone
+  const seen = await appRefused();
+  appRefused = async () => false;
   if (seen) {
     refuse();
     throw new Error(REFUSED, failure ?? {});
@@ -186,21 +199,31 @@ const bob: Peer = {
 /** How long a step waits for the person; the steps that ask have more time than this. */
 const ANSWER_WITHIN = 1_200_000;
 
+const linesOf = (name: string) => (existsSync(file(name)) ? readFileSync(file(name), 'utf8').split('\n').map((line) => line.trim()) : []);
+/** A code that no earlier question and no line of the answers has: both files stay for all walks of a stack. */
+function unusedCode(): string {
+  const used = new Set([...linesOf('ask-the-peer.txt'), ...linesOf('peer-says.txt')].map((line) => line.slice(0, 4)));
+  const free = Array.from({ length: 0x10000 }, (_, n) => n.toString(16).padStart(4, '0')).filter((code) => !used.has(code));
+  if (free.length === 0) throw new Error('every code has been used: empty ask-the-peer.txt and peer-says.txt');
+  return free[randomInt(free.length)] as string;
+}
+
 /**
  * The provider's Sent copy proves no delivery. The question goes to .state/ask-the-peer.txt with a code of its own, so that no
  * answer about an earlier mail counts; a person adds the line `CODE yes` or `CODE no` to .state/peer-says.txt.
  */
 async function confirmed(what: string): Promise<void> {
-  const code = randomBytes(2).toString('hex');
   const step = /^(?:web|desktop) \d+(?=: )/.exec(what)?.[0];
   if (!step) throw new Error('a question to the peer names its surface and step');
+  const code = unusedCode();
   appendFileSync(file('ask-the-peer.txt'), `${code} ${what}. Exactly one, also a minute later?\n`, { mode: 0o600 });
   process.stdout.write(`the peer confirms now: ${step} ${code}\n`);
   for (const end = Date.now() + ANSWER_WITHIN; Date.now() < end;) {
-    const said = existsSync(file('peer-says.txt')) ? readFileSync(file('peer-says.txt'), 'utf8').split('\n').map((line) => line.trim()) : [];
+    const said = linesOf('peer-says.txt');
     if (said.includes(`${code} no`)) throw new Error(`the peer did not get what was sent (${step})`);
     if (said.includes(`${code} yes`)) return;
-    await new Promise((res) => setTimeout(res, 2_000));
+    await goOnUnlessRefused();
+    await pause(2_000);
   }
   throw new Error(`nobody confirmed what the peer got (${step})`);
 }
@@ -209,7 +232,10 @@ async function confirmed(what: string): Promise<void> {
 const person: Peer = {
   async letter(name) {
     const subject = `${TAG} ${LETTERS[name].subject}`;
-    await expect.poll(() => inInbox(subject), { timeout: 600_000, intervals }).toBe(true);
+    await expect.poll(async () => {
+      await goOnUnlessRefused();
+      return inInbox(subject);
+    }, { timeout: 600_000, intervals }).toBe(true);
     return letterOf(name, subject);
   },
   async sends(what) {

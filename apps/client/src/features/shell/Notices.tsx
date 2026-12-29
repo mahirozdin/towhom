@@ -20,6 +20,8 @@ export interface NoticesProps {
   outgoing?(onShown: (shown: boolean) => void): ReactNode;
   /** Opens the list Scheduled. */
   onScheduled(): void;
+  /** Opens the draft that was not sent. */
+  onDraft(draftId: string): void;
   /** The question about notifications. */
   prompt?: ReactNode;
 }
@@ -37,6 +39,18 @@ function ScheduledNotice({ at, closeAfterMs = 10_000, onShow, onDismiss }: { at:
       <IconButton icon={x} data-action="dismiss-notice" label={t('mail.actions.dismiss')} tooltip="end" onClick={onDismiss} />
       <div className="mail-notice-actions"><button type="button" className="btn btn-quiet" data-action="show-scheduled" onClick={onShow}>{t('mail.compose.scheduledShow')}</button></div>
       {leaves === null ? null : <span className="mail-notice-time" aria-hidden="true" data-held={held} style={{ animationDuration: `${leaves}ms` }} />}
+    </div>
+  );
+}
+
+/** Its composer closed before the message was checked or could go: it was not sent (P22.44). It stays until the user has seen it. */
+function NotSentNotice({ onOpen, onDismiss }: { onOpen(): void; onDismiss(): void }) {
+  const t = useT();
+  return (
+    <div className="mail-notice" data-notice="not-sent">
+      <p role="status" className="mail-notice-text">{t('mail.compose.notSent')}</p>
+      <IconButton icon={x} data-action="dismiss-notice" label={t('mail.actions.dismiss')} tooltip="end" onClick={onDismiss} />
+      <div className="mail-notice-actions"><button type="button" className="btn btn-quiet" data-action="open-not-sent" onClick={onOpen}>{t('mail.compose.open')}</button></div>
     </div>
   );
 }
@@ -70,9 +84,9 @@ function ReminderNoticeBar({ notice, closeAfterMs = 10_000, onUndo, onDismiss }:
   );
 }
 
-export function Notices({ notices, closeAfterMs, outgoing, onScheduled, prompt }: NoticesProps) {
+export function Notices({ notices, closeAfterMs, outgoing, onScheduled, onDraft, prompt }: NoticesProps) {
   const [sends, setSends] = useState(false);
-  const { action, deleted, undoFailed, scheduled, reminded } = notices;
+  const { action, deleted, undoFailed, scheduled, notSent, reminded } = notices;
   // the notice on screen may be older than the last action: its Undo names its own (P22-R0-1)
   const card = action ? (
     <ActionNoticeBar notice={action} folders={notices.folders} onUndo={() => notices.undo(noticeRequest(action))} onDismiss={notices.dismissAction}
@@ -85,6 +99,11 @@ export function Notices({ notices, closeAfterMs, outgoing, onScheduled, prompt }
     <ScheduledNotice at={scheduled} closeAfterMs={closeAfterMs} onDismiss={notices.dismissScheduled} onShow={() => {
       notices.dismissScheduled();
       onScheduled();
+    }} />
+  ) : notSent !== null ? (
+    <NotSentNotice onDismiss={() => notices.dismissNotSent()} onOpen={() => {
+      notices.dismissNotSent();
+      onDraft(notSent);
     }} />
   ) : null;
 

@@ -838,7 +838,8 @@ export function App({
       if (store.current && mailStore) {
         // P21.05: what an open composer holds counts too; when it cannot be saved the question comes without numbers.
         const count = Promise.all([loadRuntimes(), openDrafts.saveAll()])
-          .then(([m, saved]) => (saved ? m.unsentWork(mailStore.store as unknown as MailRuntimeStore) : null));
+          .then(([m, saved]) => (saved
+            ? m.unsentWork(mailStore.store as unknown as MailRuntimeStore, api ? m.createBodySource(api, { organizationId: mailStore.organizationId }) : undefined) : null));
         const late = new Promise<null>((res) => { setTimeout(() => res(null), COUNT_TIMEOUT_MS); });
         work = await Promise.race([count, late]).catch(() => null);
       } else if (!store.current || publicComputer) {
@@ -852,7 +853,7 @@ export function App({
       asking.current = false;
       setQuestion(null);
     }
-  }, [mailStore, publicComputer, openDrafts]);
+  }, [api, mailStore, publicComputer, openDrafts]);
   // P21.05: a public computer keeps its store in memory: a reload or a closed tab loses what exists only here, so the
   // browser asks first. It asks nothing asynchronous then: the count is kept up to date, the open composers answer now.
   const onlyHere = useRef(false);

@@ -12,6 +12,11 @@ export interface Shell {
   inbox?: number;
   /** Opens onboarding to connect one more mailbox; absent = this session cannot. */
   addAccount?(): void;
+  /**
+   * Where the mail stood when the app lock took it off the screen (P22.47): the mail area writes it when it goes and reads it when it
+   * comes again. In memory only, as long as this sign-in shows.
+   */
+  stood?: { mail: object | null };
   signOut(): void;
   /** The app lock was turned on, changed or off. */
   lockChanged(): void;

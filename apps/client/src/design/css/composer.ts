@@ -10,11 +10,15 @@ export const composerCss = `
 .composer[data-frame="full"] { inline-size: 100%; block-size: 100%; }
 .composer[data-frame="reply"] { flex: none; block-size: 52%; border-block-start: 1px solid var(--color-border-strong); }
 .composer[data-frame="min"] { display: none; }
-.composer-min { position: absolute; z-index: 20; inset-block-end: 0; inset-inline-end: 1rem; display: flex; align-items: center; gap: 0.25rem; inline-size: min(24rem, calc(100% - 2rem)); min-block-size: 3rem; padding-inline: 0.5rem 0.375rem; border: 1px solid var(--color-border-strong); border-block-end: 0; border-radius: var(--radius-md) var(--radius-md) 0 0; background: var(--color-surface-raised); box-shadow: var(--shadow-pop); }
+.composer-min { position: absolute; z-index: 20; inset-block-end: 0; inset-inline-end: 1rem; display: flex; flex-wrap: wrap; align-items: center; gap: 0 0.25rem; inline-size: min(24rem, calc(100% - 2rem)); min-block-size: 3rem; padding-inline: 0.5rem 0.375rem; border: 1px solid var(--color-border-strong); border-block-end: 0; border-radius: var(--radius-md) var(--radius-md) 0 0; background: var(--color-surface-raised); box-shadow: var(--shadow-pop); }
 .composer-min > .btn { flex: 1; justify-content: flex-start; min-inline-size: 0; }
+/* always there, so that what comes into it is announced */
+.composer-min-state { flex: 0 0 100%; padding-inline: 0.75rem; font-size: var(--font-size-xs); font-weight: var(--font-weight-semibold); }
+.composer-min-state:not(:empty) { padding-block-start: 0.5rem; }
 .composer-min-subject { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* the bar covers no button of the message under it */
 .mail-detail:has(> .composer-min) :is(.reply-actions, .pane-empty) { padding-block-end: 3.75rem; }
+.mail-detail:has(> .composer-min > .composer-min-state:not(:empty)) :is(.reply-actions, .pane-empty) { padding-block-end: calc(1.5rem + 4.25rem * var(--text-scale)); }
 
 .composer-head { display: flex; flex-wrap: wrap; align-items: center; flex: none; gap: 0.125rem; min-block-size: 3.25rem; padding-inline: var(--edge) 0.625rem; }
 .composer-head h2 { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); white-space: nowrap; }
@@ -24,6 +28,8 @@ export const composerCss = `
 .composer-hint { display: inline-flex; align-items: center; gap: 0.25rem; margin-inline-start: 0.75rem; font-size: var(--font-size-xs); color: var(--color-text-muted); white-space: nowrap; }
 
 .composer-scroll { display: flex; flex-direction: column; flex: 1 1 0; min-block-size: 0; overflow: auto; padding-inline: var(--edge); }
+/* A line of the text stays on screen, whatever stands below it: the notices in the foot scroll (P22.46). A review needs the room itself. */
+.composer:not([data-composer="review"]) > .composer-scroll { min-block-size: 4.5rem; }
 .composer-scroll > * { flex: none; }
 .composer-row { position: relative; display: flex; flex-wrap: wrap; align-items: flex-start; gap: 0 0.5rem; min-block-size: 2.75rem; border-block-end: 1px solid var(--color-border); }
 .composer-row[hidden] { display: none; }
@@ -44,9 +50,11 @@ export const composerCss = `
 #composer-subject { font-weight: var(--font-weight-semibold); }
 .composer-row[data-invalid="true"] { border-block-end-color: var(--color-danger); }
 .chips { display: flex; flex: 1 1 8rem; flex-wrap: wrap; align-items: center; gap: 0.25rem; min-inline-size: 0; min-block-size: 2.75rem; padding-block: 0.25rem; }
+/* Many recipients scroll by themselves, so that the place to write stays on screen (P22.47). */
+.chips { max-block-size: 8.5rem; overflow-y: auto; }
 .chips > input { flex: 1 1 6rem; }
 .chip { display: inline-flex; align-items: center; min-inline-size: 0; max-inline-size: 100%; min-block-size: 2rem; padding-inline: 0.75rem 0.25rem; border-radius: 1rem; background: var(--color-current); }
-.chip:focus-within { outline: 2px solid var(--color-focus-ring); outline-offset: 1px; }
+.chip:focus-within { outline: 2px solid var(--color-focus-ring); outline-offset: -2px; }
 .chip:not(:has(> .chip-remove)) { padding-inline-end: 0.75rem; }
 .chip-name { min-inline-size: 1.5rem; min-block-size: 1.5rem; overflow: hidden; outline: 0; text-overflow: ellipsis; white-space: nowrap; cursor: default; }
 .chip[data-invalid="true"] { background: var(--color-danger-soft); color: var(--color-danger); }
@@ -87,7 +95,9 @@ export const composerCss = `
 .composer-notices > :last-child { margin-block-end: 0.75rem; }
 .composer-actions { display: flex; flex-wrap: wrap; align-items: center; flex: none; gap: 0.125rem; padding: 0.625rem 0.75rem 0.75rem var(--edge); border-block-start: 1px solid var(--color-border); }
 .composer-actions > :is(.btn, .btn-split) { margin-inline-end: 0.5rem; }
-.btn-split > .menu-layer { padding: 0; margin-inline-start: 1px; }
+/* the menu starts at the Send button, so it stays on the page with large text */
+.btn-split { position: relative; }
+.btn-split > .menu-layer { position: static; padding: 0; margin-inline-start: 1px; }
 .btn-split > .menu-layer > .btn { padding-inline: var(--space-2); border-start-start-radius: 0; border-end-start-radius: 0; }
 .btn-single { display: contents; }
 .composer-format { display: inline-flex; }
@@ -109,6 +119,9 @@ export const composerCss = `
   .composer-about { order: 1; flex: 1 1 100%; max-inline-size: none; margin-inline: 0 0.625rem; padding-block-end: 0.375rem; }
 }
 .workspace[data-layout="one"] .composer-head { min-block-size: 3.5rem; padding-block: 0.25rem; padding-inline: 0.25rem 0.5rem; border-block-end: 1px solid var(--color-border); }
+/* with large text the title gives way, not the row of Send (P22.46) */
+.workspace[data-layout="one"] .composer-head h2 { flex: 100 1 4rem; min-inline-size: 0; max-inline-size: max-content; overflow: hidden; text-overflow: ellipsis; }
+.workspace[data-layout="one"] .recipient-suggestions { inset-inline: 0; }
 /* a phone shows the check mark alone: with its words Send would go to a second row (P22.18) */
 .workspace[data-layout="one"] .composer-hint { flex: none; gap: 1rem; inline-size: 1rem; margin-inline-start: 0.5rem; overflow: hidden; }
 .workspace[data-layout="one"] :is(.composer-body, .composer-rich-root, .composer-row :is(input, select)) { font-size: max(1rem, var(--font-size-reading)); }

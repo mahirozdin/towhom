@@ -17,7 +17,7 @@ import {
   type AccountDataSource, type ByokProblem, type ByokSource, type DeletionOutcome, DELETION_DEADLINE_DAYS, byokInputValid, byokProblem,
   deletionOutcome, downloadText, exportFileName,
 } from './accountData';
-import { Row } from './parts';
+import { Row, waits } from './parts';
 
 const BYOK_PROBLEM: Record<ByokProblem, MessageKey> = {
   invalid: 'settings.byok.problem.invalid',
@@ -63,8 +63,10 @@ export function ByokKeys({ source, providers, removeOnly = false }: { source: By
     return () => ctl.abort();
   }, [source, reload]);
 
+  const nothing = busy || key === '' || provider.trim() === '';
   const submit = (e: FormEvent) => {
     e.preventDefault();
+    if (nothing) return;
     setNotice(null);
     const input = { provider: provider.trim(), key, ...(baseUrl.trim() ? { baseUrl: baseUrl.trim() } : {}), consented };
     if (!consented) return setProblem('consent');
@@ -85,6 +87,7 @@ export function ByokKeys({ source, providers, removeOnly = false }: { source: By
   };
 
   const remove = (p: string) => {
+    if (busy) return;
     setNotice(null);
     setProblem(null);
     setBusy(true);
@@ -111,7 +114,7 @@ export function ByokKeys({ source, providers, removeOnly = false }: { source: By
           {keys.keys.map((k) => (
             <li key={k.provider} data-provider={k.provider}>
               <Row title={<span dir="ltr">{k.provider}</span>} hint={<>{k.base_url ? <><span dir="ltr">{k.base_url}</span>{' '}</> : null}{t('settings.byok.added', { date: day(k.consented_at) })}</>}>
-                <button type="button" className="btn btn-secondary" data-action="byok-remove" disabled={busy}
+                <button type="button" className="btn btn-secondary" data-action="byok-remove" {...waits(busy)}
                   aria-label={t('settings.byok.removeLabel', { provider: k.provider })} onClick={() => remove(k.provider)}>
                   {t('settings.byok.remove')}
                 </button>
@@ -140,7 +143,7 @@ export function ByokKeys({ source, providers, removeOnly = false }: { source: By
           <input type="checkbox" className="checkbox" name="byok-consent" checked={consented} onChange={(e) => setConsented(e.currentTarget.checked)} />
           <span>{t('settings.byok.consent')}</span>
         </label>
-        <div><button type="submit" className="btn btn-secondary" data-action="byok-save" disabled={busy || key === '' || provider.trim() === ''}>
+        <div><button type="submit" className="btn btn-secondary" data-action="byok-save" {...waits(nothing)}>
           {busy ? t('settings.byok.saving') : t('settings.byok.save')}
         </button></div>
       </form>
@@ -177,6 +180,7 @@ export function AccountData({ source, save = downloadText, onDeleted }: AccountD
   const [del, setDel] = useState<DeleteStep>({ step: 'idle' });
 
   const runExport = () => {
+    if (exporting === 'working') return;
     setExporting('working');
     source.exportData().then(
       (doc) => {
@@ -209,7 +213,7 @@ export function AccountData({ source, save = downloadText, onDeleted }: AccountD
           {exporting === 'failed' ? <p role="alert" className="settings-problem">{t('settings.data.export.failed')}</p> : null}
         </>
       }>
-        <button type="button" className="btn btn-secondary" data-action="data-export" disabled={exporting === 'working'} onClick={runExport}>
+        <button type="button" className="btn btn-secondary" data-action="data-export" {...waits(exporting === 'working')} onClick={runExport}>
           {exporting === 'working' ? t('settings.data.export.working') : t('settings.data.export.button')}
         </button>
       </Row>

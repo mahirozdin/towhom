@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { MIGRATIONS, migrate, schemaVersion, StoreSchemaTooNewError, type Migration } from '../src/store/migrations';
 import { MemoryKeyStore } from '../src/store/keyStore';
 import { LocalStore } from '../src/store/localStore';
+import { wakeActionsTx } from '../src/store/outboxApply';
 import { type MailStoreCaller, cachedBody, fetchBody } from '../src/store/mailbox';
 import { account, memDb, message } from './store-support';
 
@@ -109,7 +110,7 @@ describe('local store migrations (P6.01)', () => {
     db.exec('DROP TABLE send_holds');
     db.exec('ALTER TABLE pending_actions DROP COLUMN also_folder_ids');
     db.exec('ALTER TABLE pending_actions DROP COLUMN from_folder_id');
-    for (const c of ['confirmed_at', 'throttled']) db.exec(`ALTER TABLE pending_actions DROP COLUMN ${c}`);
+    for (const c of ['confirmed_at', 'pause_until']) db.exec(`ALTER TABLE pending_actions DROP COLUMN ${c}`);
     db.exec('PRAGMA user_version = 14');
     const store = await LocalStore.open({ db, profile, keyStore });
     expect(schemaVersion(db)).toBe(MIGRATIONS.length);
@@ -148,7 +149,7 @@ describe('local store migrations (P6.01)', () => {
     db.exec('DROP TABLE send_holds');
     db.exec('ALTER TABLE pending_actions DROP COLUMN also_folder_ids');
     db.exec('ALTER TABLE pending_actions DROP COLUMN from_folder_id');
-    for (const c of ['confirmed_at', 'throttled']) db.exec(`ALTER TABLE pending_actions DROP COLUMN ${c}`);
+    for (const c of ['confirmed_at', 'pause_until']) db.exec(`ALTER TABLE pending_actions DROP COLUMN ${c}`);
     db.exec('PRAGMA user_version = 16');
     const store = await LocalStore.open({ db, profile, keyStore });
     expect(schemaVersion(db)).toBe(MIGRATIONS.length);
@@ -168,11 +169,26 @@ describe('local store migrations (P6.01)', () => {
     db.exec('DROP TABLE send_holds');
     db.exec('ALTER TABLE pending_actions DROP COLUMN also_folder_ids');
     db.exec('ALTER TABLE pending_actions DROP COLUMN from_folder_id');
-    for (const c of ['confirmed_at', 'throttled']) db.exec(`ALTER TABLE pending_actions DROP COLUMN ${c}`);
+    for (const c of ['confirmed_at', 'pause_until']) db.exec(`ALTER TABLE pending_actions DROP COLUMN ${c}`);
     db.exec('PRAGMA user_version = 17');
     const store = await LocalStore.open({ db, profile, keyStore });
     expect(sendAfter).toBe('2030-01-07T09:00:10.000Z');
     expect(await store.getDraft(draftId)).toMatchObject({ status: 'pending_send', subject: 'Teklif', sendKey, sendAfter });
+  });
+
+  it('v22: a pause the server asked for before this version stays, a backoff does not become one (P22.39)', async () => {
+    const db = await memDb();
+    migrate(db, MIGRATIONS.slice(0, 21));
+    db.exec(`INSERT INTO accounts (account_id, kind, protocol, provider_preset, connection_state, revision) VALUES
+      ('asked', 'personal', 'imap', 'generic', 'connected', 1), ('backoff', 'personal', 'imap', 'generic', 'connected', 1)`);
+    db.exec(`INSERT INTO pending_actions (action_id, account_id, seq, kind, state, idempotency_key, attempts, not_before, throttled, payload, created_at, updated_at) VALUES
+      ('p1', 'asked', 1, 'archive', 'RETRY_WAIT', 'p1', 0, '2026-12-28T10:05:00.000Z', 1, x'01', '2026-12-28T10:00:00.000Z', '2026-12-28T10:00:00.000Z'),
+      ('p2', 'backoff', 1, 'archive', 'RETRY_WAIT', 'p2', 0, '2026-12-28T10:05:00.000Z', 0, x'01', '2026-12-28T10:00:00.000Z', '2026-12-28T10:00:00.000Z')`);
+    migrate(db);
+    const now = '2026-12-28T10:01:00.000Z';
+    expect([wakeActionsTx(db, 'asked', now), wakeActionsTx(db, 'backoff', now)]).toEqual([0, 1]);
+    expect(db.selectArrays('SELECT action_id, not_before FROM pending_actions ORDER BY action_id'))
+      .toEqual([['p1', '2026-12-28T10:05:00.000Z'], ['p2', null]]);
   });
 
   it('rejects a migration list with a gap or a duplicate version', async () => {

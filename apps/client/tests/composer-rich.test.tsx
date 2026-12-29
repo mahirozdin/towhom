@@ -473,12 +473,11 @@ describe('the composer in rich text', () => {
     expect(d?.html).toContain('towhom-signature');
     expect(d?.html).not.toContain('towhom-quote');
     const again = await render({ store: caller(store), draft: d as LocalDraft, reply: known, rest });
-    expect(again.el.querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled).toBe(true);
+    expect(again.el.querySelector('[data-part="quote"]')?.textContent ?? '').not.toContain('Canary-Alinti-77');
     if (way === 'closed') await again.unmount();
     await act(async () => arrive(reply));
     await settle();
     if (way === 'open') {
-      expect(again.el.querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled).toBe(false);
       expect(again.el.querySelector('[data-part="quote"]')?.textContent).toMatch(/Ayşe[^]*Canary-Alinti-77/);
       await again.click('[data-action="save-draft"]');
       await again.unmount();

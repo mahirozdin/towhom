@@ -39,6 +39,40 @@ async function render(props: Partial<MessageReaderViewProps> & { message: Stored
 }
 const rows = () => [...host.querySelectorAll<HTMLElement>('.reader-thread > li')].map((li) => li.dataset['messageId'] ?? li.textContent);
 
+describe('an encrypted message (edges-10)', () => {
+  const file = (mimeType: string, filename = '') => ({ partId: '1', filename, mimeType, size: 1, inline: false });
+  const shown = async (content: string, files: ReturnType<typeof file>[], locale: Locale = 'en') => {
+    const m = message(1);
+    await render({ message: { ...m, envelope: { sender: 'a@example.com', subject: 's', snippet: '', attachments: files } }, state: { step: 'ready', body: { kind: 'text', content } } }, locale);
+    return host.querySelector('[data-encrypted]')?.textContent ?? null;
+  };
+  const clean = async () => {
+    await act(async () => root?.unmount());
+    host.remove();
+  };
+
+  it('PGP: says that the content cannot be shown, in both languages', async () => {
+    const files = [file('application/pgp-encrypted'), file('application/octet-stream', 'encrypted.asc')];
+    expect(await shown(' \n', files)).toBe('This message is encrypted; ToWhom cannot show its content.');
+    await clean();
+    expect(await shown('', files, 'tr')).toBe('Bu ileti şifreli; ToWhom içeriğini gösteremez.');
+  });
+
+  it('S/MIME: encrypted and signed look the same from here, and it says so', async () => {
+    expect(await shown('', [file('application/pkcs7-mime', 'smime.p7m')])).toContain('encrypted or signed with S/MIME');
+    await clean();
+    expect(await shown('', [file('application/octet-stream', 'smime.P7M')])).toContain('S/MIME');
+  });
+
+  it('nothing for an empty message, one with an ordinary file, or one that has a text', async () => {
+    expect(await shown('', [])).toBeNull();
+    await clean();
+    expect(await shown('', [file('application/pdf', 'a.pdf')])).toBeNull();
+    await clean();
+    expect(await shown('Merhaba', [file('application/pgp-encrypted')])).toBeNull();
+  });
+});
+
 describe('a long conversation (P22.04)', () => {
   it('four messages: all of them', async () => {
     await render({ message: message(4), thread: thread(4) });
@@ -64,6 +98,16 @@ describe('a long conversation (P22.04)', () => {
     await act(async () => host.querySelectorAll<HTMLElement>('[data-action="more-messages"]')[1]?.click());
     expect(rows()).toEqual(['m1', 'Show 3 more messages', 'm5', 'm6', 'm7', 'm8', 'm9']);
     expect((document.activeElement as HTMLElement).dataset).toMatchObject({ action: 'expand', messageId: 'm6' });
+  });
+
+  it('an unread message is never behind a button, and stays when it was read (recheck-w3-4)', async () => {
+    const list = thread(9).map((m) => (m.messageId === 'm5' ? { ...m, flags: { ...m.flags, seen: false } } : m));
+    await render({ message: message(9), thread: list });
+    const expected = ['m1', 'Show 3 more messages', 'm5', 'Show 2 more messages', 'm8', 'm9'];
+    expect(rows().map((r) => (r?.includes('Baran') ? 'row' : r))).toEqual(expected);
+    expect(host.querySelector('[data-message-id="m5"] .reader-unread')).not.toBeNull();
+    await act(async () => root?.render(<I18nProvider locale="en"><MessageReaderView state={{ step: 'skeleton' }} account={ACCOUNT} message={message(9)} thread={thread(9)} /></I18nProvider>));
+    expect(rows()).toEqual(expected);
   });
 
   it('a new message folds no row that was there (P22.35)', async () => {

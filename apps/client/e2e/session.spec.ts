@@ -27,6 +27,7 @@ test('session: sign in, reload, reload offline: the mail is there', async ({ pag
 test('session: a second tab takes the mail and the unsaved text over, and gives them back', async ({ page, context }) => {
   test.setTimeout(120_000);
   const fake = new SessionBackend();
+  fake.keepsDrafts = false;
   await context.route((url) => url.pathname.startsWith('/api/'), fake.handle);
   await page.goto('/');
   await signIn(page, fake);

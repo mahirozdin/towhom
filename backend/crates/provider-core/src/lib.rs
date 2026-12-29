@@ -675,6 +675,19 @@ pub trait ProviderAdapter {
         key: OperationId,
     ) -> impl Future<Output = Result<SubmissionOutcome>> + Send;
 
+    /// [`Self::submit`] that calls `accepted` once, at the moment the provider accepted the submission, when it has more to
+    /// do after that (P22.45: the Sent copy, the draft, the end of the connection). From then on the result is `Ok`. The
+    /// default never calls it: the accept is the result.
+    fn submit_telling(
+        &self,
+        draft: &ProviderDraftRef,
+        key: OperationId,
+        accepted: &(dyn Fn() + Send + Sync),
+    ) -> impl Future<Output = Result<SubmissionOutcome>> + Send {
+        let _ = accepted;
+        self.submit(draft, key)
+    }
+
     /// The largest message, in octets, the provider says it takes from this account (P21.06): the announced SMTP `SIZE`
     /// and IMAP `APPENDLIMIT`, or the JMAP upload limit. `None`: it announces none. May open a connection.
     fn message_limit(

@@ -668,3 +668,30 @@ async fn a_call_given_up_halfway_leaves_nothing_for_the_next_one() {
     adapter.list_folders(&account).await.expect("list");
     assert_eq!(srv.accepted(), before);
 }
+
+/// P22.45: a call that is on the connection says so to its own task only, and not any more once it ended.
+#[tokio::test]
+async fn a_call_on_the_connection_is_told_from_one_that_waits_for_it() {
+    let cert = test_cert(&[HOST]);
+    let mut script = script(vec![4]);
+    script.pace = Some((1, Duration::from_millis(100)));
+    let srv = start(script, &cert).await;
+    let adapter = Arc::new(adapter(&srv, &cert, 50).await);
+    let task = |adapter: Arc<ImapAdapter<Loopback, TestLogin>>| {
+        tokio::spawn(async move {
+            let account = account();
+            let mut listing = std::pin::pin!(adapter.list_folders(&account));
+            let early = tokio::time::timeout(Duration::from_millis(50), &mut listing).await;
+            assert!(early.is_err(), "the server is slow");
+            let during = adapter.commanding();
+            listing.await.expect("list");
+            (during, adapter.commanding())
+        })
+    };
+    let first = task(adapter.clone());
+    until_count(&srv, "the first listing", "LIST", 2).await;
+    let second = task(adapter.clone());
+    assert!(!adapter.commanding(), "another task's command");
+    assert_eq!(first.await.unwrap(), (true, false));
+    assert_eq!(second.await.unwrap(), (false, false));
+}

@@ -6,6 +6,7 @@ import { Field } from '../../design/controls/Field';
 import { useT } from '../../i18n/I18nProvider';
 import type { MailboxAccount } from '../../store/importance';
 import type { MailStoreCaller } from '../../store/mailbox';
+import { waits } from './parts';
 
 /** What was typed and not saved yet, by account. */
 export type TypedSignatures = Readonly<Record<string, string>>;
@@ -36,9 +37,11 @@ export function SignatureSettings({ store, accounts, label, typed, onTyped }: {
   const saved = stored[accountId];
   const text = typed[accountId] ?? saved ?? '';
   const clean = normalizeSignature(text);
+  const nothing = saved === undefined || clean === saved || outcome === 'saving';
   return (
     <form className="settings-page-body settings-signature" data-section="signature" onSubmit={(e) => {
       e.preventDefault();
+      if (nothing) return;
       setOutcome('saving');
       store.call('setSetting', signatureSetting(accountId), clean).then(() => {
         setStored((s) => ({ ...s, [accountId]: clean }));
@@ -67,7 +70,7 @@ export function SignatureSettings({ store, accounts, label, typed, onTyped }: {
         )}
       </Field>
       <div className="settings-next">
-        <button type="submit" className="btn btn-primary" data-action="save-signature" disabled={saved === undefined || clean === saved || outcome === 'saving'}>{t('settings.signature.save')}</button>
+        <button type="submit" className="btn btn-primary" data-action="save-signature" {...waits(nothing)}>{t('settings.signature.save')}</button>
         <p role="status">{outcome === 'saved' ? t('settings.signature.saved') : ''}</p>
       </div>
     </form>

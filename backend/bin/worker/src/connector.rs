@@ -57,6 +57,16 @@ pub trait MailboxAdapter: ProviderAdapter + Send + Sync {
     /// every few seconds. Heard by a running wait too. The default ignores it: JMAP pushes at once.
     fn watch_closely(&self, _on: bool) {}
 
+    /// Ends a running [`Self::wait_for_change`] soon and in order (`Ok(false)`): this process knows that there is
+    /// something new, such as the copy of a send that just ended (P22.45). The default ignores it: JMAP pushes at once.
+    fn end_wait(&self) {}
+
+    /// Whether the calling task is in the middle of a command on a connection that serves the next call too (P22.45):
+    /// given up now, the connection would be lost with it. The default is no: a JMAP request has its own.
+    fn commanding(&self) -> bool {
+        false
+    }
+
     /// Until when the provider's last throttling answer keeps the account from being asked that often.
     fn throttled_until(&self) -> Option<Instant> {
         None

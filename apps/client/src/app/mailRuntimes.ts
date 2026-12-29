@@ -49,10 +49,12 @@ import { type KnownProfiles, markWipe } from '../store/knownProfiles';
 import type { MailboxAccount } from '../store/importance';
 import { BLOCKING_STATES } from '../store/outboxApply';
 import type { OpenDrafts } from '../composer/openDrafts';
-import { isUnsent, type LocalDraft, providerSaveDue } from '../store/drafts';
+import { onlyOnThisDevice } from '../store/drafts';
+import { type DraftCopyStore, withoutCopy } from '../features/mail/draftCopies';
 import type { DraftApi } from '../sync/drafts';
 import type { EnvelopeApi } from '../sync/envelopes';
 import type { SyncApi } from '../sync/engine';
+import type { BodySource } from '../store/mailbox';
 import { LiveChannel, type LiveOptions } from '../sync/live';
 import type { MailHint } from '../sync/hints';
 import type { OutboxApi } from '../sync/outbox';
@@ -62,7 +64,7 @@ import { NEW_MAIL_SETTING } from '../features/settings/notificationMode';
 import { type ConnectivityEvents, MailRuntime, type MailRuntimeOptions, type RuntimeStoreCaller } from '../sync/runtime';
 
 /** The store the app's runtimes use (the store Worker client, or a test double). */
-export type MailRuntimeStore = Pick<LocalStoreClient, 'open' | 'close' | 'signOut'> & Partial<Pick<LocalStoreClient, 'wipeProfiles'>> & RuntimeStoreCaller & NewMailStore & {
+export type MailRuntimeStore = Pick<LocalStoreClient, 'open' | 'close' | 'signOut'> & Partial<Pick<LocalStoreClient, 'wipeProfiles'>> & RuntimeStoreCaller & NewMailStore & DraftCopyStore & {
   call(method: 'listAccounts'): Promise<MailboxAccount[]>;
   call(method: 'applyAccountList', accounts: readonly AccountSummary[]): Promise<boolean>;
 };
@@ -141,6 +143,7 @@ export interface MailRuntimes {
 
 /** What a wipe of the open store would lose (P20.02): it exists only on this device. */
 export interface UnsentWork {
+  /** Those the provider's Drafts lack (P22.47), as this device last read them (P22 review r1). */
   drafts: number;
   /** Mails the user sent that no provider is known to have accepted: queued, on their way, not sent or uncertain (P21.06). */
   sends: number;
@@ -150,15 +153,21 @@ export interface UnsentWork {
   waiting?: readonly string[];
 }
 
-/** Counts the unsent work of every account of the open store. */
-export async function unsentWork(store: MailRuntimeStore): Promise<UnsentWork> {
+export { createBodySource } from '../sync/streams';
+
+/** Counts the unsent work of every account of the open store; `read` reads the copies in the provider's Drafts. */
+export async function unsentWork(store: MailRuntimeStore, read?: BodySource): Promise<UnsentWork> {
   const [drafts, actions] = await Promise.all([store.call('listDrafts'), store.call('listActions')]);
-  const count = (status: LocalDraft['status']) => drafts.filter((d) => d.status === status).length;
+  const now = Date.now();
+  const written = drafts.filter((d) => d.status === 'draft');
+  // the last save says only what was there then: what counts is that the copy is still there
+  const gone = await withoutCopy(store, written.filter((d) => !onlyOnThisDevice(d, now)), read);
+  const sends = drafts.filter((d) => d.status !== 'draft' && onlyOnThisDevice(d, now));
   return {
-    drafts: count('draft'),
-    sends: drafts.filter(isUnsent).length,
-    waiting: drafts.filter(isUnsent).map((d) => d.subject),
-    actions: count('deleted') + actions.filter((a) => BLOCKING_STATES.includes(a.state)).length,
+    drafts: written.filter((d) => onlyOnThisDevice(d, now)).length + gone.length,
+    sends: sends.length,
+    waiting: sends.map((d) => d.subject),
+    actions: drafts.filter((d) => d.status === 'deleted').length + actions.filter((a) => BLOCKING_STATES.includes(a.state)).length,
   };
 }
 
@@ -168,7 +177,7 @@ export async function unsentWork(store: MailRuntimeStore): Promise<UnsentWork> {
  */
 export async function onlyInThisPage(store: MailRuntimeStore): Promise<boolean> {
   const [drafts, actions] = await Promise.all([store.call('listDrafts'), store.call('listActions')]);
-  return drafts.some((d) => d.status !== 'draft' || d.raw !== undefined || d.provider?.conflict || providerSaveDue(d))
+  return drafts.some((d) => d.status === 'deleted' || onlyOnThisDevice(d, Date.now()))
     || actions.some((a) => BLOCKING_STATES.includes(a.state));
 }
 

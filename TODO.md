@@ -36,7 +36,7 @@
 | P20 | IN_PROGRESS | Live MVP: trust | P20.28 |
 | P21 | DONE | Live MVP: wiring | — |
 | P22 | IN_PROGRESS | Live MVP: design, direction B | P22.27 |
-| P23 | IN_PROGRESS | Live MVP: live acceptance | P23.02, P23.10 (known issue) |
+| P23 | IN_PROGRESS | Live MVP: live acceptance | P23.02 |
 
 ## Sıradaki iş
 
@@ -749,16 +749,21 @@ Full specification per task: [p22-design.md](docs/development/live-mvp/p22-desig
 - [x] ⛓P22.31 **P22.35 — A conversation can be read and answered in place.** [Detail](docs/todo/archive.md).
 - [x] **P22.36 — The composer says the right thing.** [Detail](docs/todo/archive.md).
 - [x] **P22.37 — Snooze, sign-in and narrow heads.** [Detail](docs/todo/archive.md).
-- [ ] **P22.38 — Bilinen sorun: Continue writing can open a shorter draft instead of the open one.** `apps/client/src/features/mail/DraftsView.tsx:87`: same account, recipient and subject, a 199-character draft and a longer one with the same start; the preview cut at a word equals the short body, so the long copy opens the short draft. Kaynak: P22 faz review.
-- [ ] **P22.39 — A retry can skip the wait a 503 asked for.** `apps/client/src/sync/outbox.ts:74`: after `Retry-After: 120`, an `online` event sends the action again at once, because only 429 pauses are kept. Kritik yol. Kaynak: P22 faz review.
-- [ ] **P22.40 — A reply in a conversation can dock under the wrong message.** `apps/client/src/features/mail/MailWorkspace.tsx:366` uses the last message's id for a reply to an older one. Kaynak: P22 faz review.
-- [ ] **P22.41 — A confirmed snooze is lost by an offline restart.** `apps/client/src/features/reminders/Reminders.tsx:217` keeps it only in React state, so the message is back in the inbox too early. Kaynak: P22 faz review.
-- [ ] **P22.42 — The sender name can move to another mailbox.** `apps/client/src/features/mail/Composer.tsx:1462`: a name typed for one account stays in the field after From changes and is saved for the other. Kaynak: P22 faz review.
-- [ ] **P22.43 — An address with an apostrophe in plain text goes to someone else.** `apps/client/src/reader/policy.ts:170`: `o'neil@example.com` opens a message to `neil@example.com`. Kritik yol. Kaynak: P22 faz review.
-- [ ] **P22.44 — What is ticked, sent and answered stays what the user meant.** Ticks of snoozed mail come back and the next key acts on them; Ctrl+Enter is dropped while the original loads; Back ignores a selection; Reply starts a second, empty answer. [Points](docs/development/live-mvp/p22-walk-3.md#p2244--what-is-ticked-sent-and-answered-stays-what-the-user-meant).
-- [ ] **P22.45 — A sent message is in Sent at once.** The row comes about 20 s after the notice. [Points](docs/development/live-mvp/p22-walk-3.md#p2245--a-sent-message-is-in-sent-at-once). Kritik yol.
-- [ ] **P22.46 — Writing on a small phone and with the largest text.** With the keyboard open the notice of a send can hide the text being written. [Points](docs/development/live-mvp/p22-walk-3.md#p2246--writing-on-a-small-phone-and-with-the-largest-text).
-- [ ] **P22.47 — Small truths.** A signature that goes missing, a wrong warning at sign-out, lost focus in Settings. [Points](docs/development/live-mvp/p22-walk-3.md#p2247--small-truths).
+- [x] **P22.38 — Bilinen sorun: Continue writing can open a shorter draft instead of the open one.** `apps/client/src/features/mail/DraftsView.tsx:87`: same account, recipient and subject, a 199-character draft and a longer one with the same start; the preview cut at a word equals the short body, so the long copy opens the short draft. Kaynak: P22 faz review.
+- [x] **P22.39 — A retry can skip the wait a 503 asked for.** `apps/client/src/sync/outbox.ts:74`: after `Retry-After: 120`, an `online` event sends the action again at once, because only 429 pauses are kept. Kritik yol. Kaynak: P22 faz review.
+- [x] **P22.40 — A reply in a conversation can dock under the wrong message.** `apps/client/src/features/mail/MailWorkspace.tsx:366` uses the last message's id for a reply to an older one. Kaynak: P22 faz review.
+- [x] **P22.41 — A confirmed snooze is lost by an offline restart.** `apps/client/src/features/reminders/Reminders.tsx:217` keeps it only in React state, so the message is back in the inbox too early. Kaynak: P22 faz review.
+- [x] **P22.42 — The sender name can move to another mailbox.** `apps/client/src/features/mail/Composer.tsx:1462`: a name typed for one account stays in the field after From changes and is saved for the other. Kaynak: P22 faz review.
+- [x] **P22.43 — An address with an apostrophe in plain text goes to someone else.** `apps/client/src/reader/policy.ts:170`: `o'neil@example.com` opens a message to `neil@example.com`. Kritik yol. Kaynak: P22 faz review.
+- [x] **P22.44 — What is ticked, sent and answered stays what the user meant.** Ticks of snoozed mail come back and the next key acts on them; Ctrl+Enter is dropped while the original loads; Back ignores a selection; Reply starts a second, empty answer. [Points](docs/development/live-mvp/p22-walk-3.md#p2244--what-is-ticked-sent-and-answered-stays-what-the-user-meant).
+- [x] **P22.45 — A sent message is in Sent at once.** The row comes about 20 s after the notice. [Points](docs/development/live-mvp/p22-walk-3.md#p2245--a-sent-message-is-in-sent-at-once). Kritik yol.
+- [x] **P22.46 — Writing on a small phone and with the largest text.** With the keyboard open the notice of a send can hide the text being written. [Points](docs/development/live-mvp/p22-walk-3.md#p2246--writing-on-a-small-phone-and-with-the-largest-text).
+- [x] **P22.47 — Small truths.** A signature that goes missing, a wrong warning at sign-out, lost focus in Settings. [Points](docs/development/live-mvp/p22-walk-3.md#p2247--small-truths).
+- [ ] **P22.48 — A quoted HTML original loses characters.** U+E000 and U+E001 in its text are removed (`composer/reply.ts`). Kaynak: P22 faz review.
+- [ ] **P22.49 — Sent is late when SMTP ignores `QUIT`.** The sync waits for the send call to time out. Kaynak: P22 faz review.
+- [ ] **P22.50 — Another mail action removes the "not sent" notice.** It does not come back (`useMailNotices.ts`). Kaynak: P22 faz review.
+- [ ] **P22.51 — Continue writing can open the draft without the mobile signature.** `draftCopies.ts` looks only for `--`. Kaynak: P22 faz review.
+- [ ] **P22.52 — Sign-out can drop a draft that differs from its server copy.** A preview equal to the whole local text skips reading the body (`draftCopies.ts`). Kaynak: P22 faz review.
 
 ### Kabul kriterleri
 - The specification is in the detail file before the first task starts.
@@ -798,10 +803,12 @@ Full specification per task: [p23-live-acceptance.md](docs/development/live-mvp/
 - [x] ⛓P23.05 **P23.04 — The owner's trial address.** [Detail](docs/todo/archive.md).
 - [x] **P23.07 — `down` must not report `removed` while the keep-alive container remains.** [Detail](docs/todo/archive.md).
 - [ ] **P23.08 — A silently cut provider network is named within a minute.** When packets vanish without an error, two connection attempts of 30 s pass before the account is `degraded`. Only the check after a failure may get a shorter limit; no race between addresses: that way was tried and brought new faults (`park/towhom-202612271501-P23`). Kaynak: P23 faz review.
-- [ ] **P23.10 — Bilinen sorun: a refusal during the wait for the peer stops the live run at once.** `apps/client/e2e/live-run.ts:59` checks only after the step, so step 23 can wait 20 minutes with a refused account (major, P23-R1-1). Kaynak: P23 faz review.
-- [ ] **P23.11 — The last comparison fails when an untagged message is lost from Trash or Spam.** `infra/compose/live/gmail_audit.py` `compare` only counts `gone` and exits 0; expected expiry must be told apart from loss (major). Kaynak: P23 faz review.
-- [ ] **P23.12 — The closed-registration instruction applies the new value.** `docs/self-hosting/deployment.md` says to restart `api`, which keeps the old environment of the container. Kaynak: P23 faz review.
-- [ ] **P23.13 — A repeated peer code never takes an old answer for a new mail.** `apps/client/e2e/live-run.ts` `confirmed` accepts a `CODE yes` left in the answers file. Kaynak: P23 faz review.
+- [x] **P23.10 — Bilinen sorun: a refusal during the wait for the peer stops the live run at once.** `apps/client/e2e/live-run.ts:59` checks only after the step, so step 23 can wait 20 minutes with a refused account (major, P23-R1-1). Kaynak: P23 faz review.
+- [x] **P23.11 — The last comparison fails when an untagged message is lost from Trash or Spam.** `infra/compose/live/gmail_audit.py` `compare` only counts `gone` and exits 0; expected expiry must be told apart from loss (major). Kaynak: P23 faz review.
+- [x] **P23.12 — The closed-registration instruction applies the new value.** `docs/self-hosting/deployment.md` says to restart `api`, which keeps the old environment of the container. Kaynak: P23 faz review.
+- [x] **P23.13 — A repeated peer code never takes an old answer for a new mail.** `apps/client/e2e/live-run.ts` `confirmed` accepts a `CODE yes` left in the answers file. Kaynak: P23 faz review.
+- [ ] **P23.16 — Step 32 fails when an old message just moved to Trash is lost.** `compare` counts it as possibly expired by its received date and exits 0 (major). Kaynak: P23 faz review.
+- [ ] **P23.15 — Web and desktop walks running at once never get the same peer code.** Two processes can read the question file before either appends, so one `CODE yes` confirms both (minor). Kaynak: P23 faz review.
 - [x] **P23.14 — The trial address passed a security review.** No blocker or major finding; five minor ones fixed. [Record](docs/security/review-trial.md). Kritik yol.
 
 ### Kabul kriterleri

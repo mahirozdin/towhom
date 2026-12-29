@@ -137,6 +137,10 @@ struct TestAdapter {
     map: Arc<Mutex<Option<FolderMap>>>,
     notice: Arc<Notify>,
     on_submit: Arc<Mutex<Option<SubmitHook>>>,
+    after_accept: Arc<Mutex<Option<SubmitHook>>>,
+    ends_waits: Arc<AtomicBool>,
+    wait_over: Arc<Notify>,
+    commanding: Arc<AtomicBool>,
     on_fetch: Arc<Mutex<Option<SubmitHook>>>,
     on_bootstrap: Arc<Mutex<Option<SubmitHook>>>,
     calls: Calls,
@@ -282,6 +286,8 @@ struct Calls {
     fetches: Arc<AtomicU64>,
     answered: Progress,
     waits: Arc<AtomicU64>,
+    /// How long each of them was to be at most.
+    lengths: Arc<Mutex<Vec<Duration>>>,
     /// Every change of `watch_closely` (P21.17), how often it was said, and what `throttled_until` answers.
     closely: Arc<Mutex<Vec<bool>>>,
     closely_said: Arc<AtomicU64>,
@@ -450,6 +456,20 @@ impl ProviderAdapter for TestAdapter {
             fake.submit(&d, k).await
         }
     }
+    async fn submit_telling(
+        &self,
+        d: &ProviderDraftRef,
+        k: OperationId,
+        accepted: &(dyn Fn() + Send + Sync),
+    ) -> provider_core::Result<SubmissionOutcome> {
+        let outcome = self.submit(d, k).await?;
+        let hook = self.after_accept.lock().unwrap().take();
+        if let Some(hook) = hook {
+            accepted();
+            hook().await;
+        }
+        Ok(outcome)
+    }
     fn find_by_message_id(
         &self,
         a: &AccountRef,
@@ -570,9 +590,20 @@ impl MailboxAdapter for TestAdapter {
     async fn wait_for_change(&self, max: Duration) -> Result<bool, ProviderError> {
         self.calls.waits.fetch_add(1, Ordering::SeqCst);
         self.password.check()?;
-        Ok(tokio::time::timeout(max, self.notice.notified())
-            .await
-            .is_ok())
+        self.calls.lengths.lock().unwrap().push(max);
+        let ends = self.ends_waits.load(Ordering::SeqCst);
+        tokio::select! {
+            r = tokio::time::timeout(max, self.notice.notified()) => Ok(r.is_ok()),
+            () = self.wait_over.notified(), if ends => Ok(false),
+        }
+    }
+
+    fn end_wait(&self) {
+        self.wait_over.notify_waiters();
+    }
+
+    fn commanding(&self) -> bool {
+        self.commanding.load(Ordering::SeqCst)
     }
 
     fn watch_closely(&self, on: bool) {
@@ -598,6 +629,13 @@ struct Env {
     map: Arc<Mutex<Option<FolderMap>>>,
     notice: Arc<Notify>,
     on_submit: Arc<Mutex<Option<SubmitHook>>>,
+    /// Runs once after the provider accepted the next submission, before the call returns: IMAP files and tidies then.
+    after_accept: Arc<Mutex<Option<SubmitHook>>>,
+    /// `end_wait` ends the running wait, as on IMAP.
+    ends_waits: Arc<AtomicBool>,
+    wait_over: Arc<Notify>,
+    /// What `commanding` answers.
+    commanding: Arc<AtomicBool>,
     on_fetch: Arc<Mutex<Option<SubmitHook>>>,
     /// Runs once, inside the next snapshot call (the account's folder map is known by then).
     on_bootstrap: Arc<Mutex<Option<SubmitHook>>>,
@@ -625,6 +663,10 @@ impl Env {
             map: Arc::new(Mutex::new(None)),
             notice: Arc::new(Notify::new()),
             on_submit: Arc::new(Mutex::new(None)),
+            after_accept: Arc::default(),
+            ends_waits: Arc::default(),
+            wait_over: Arc::default(),
+            commanding: Arc::default(),
             on_fetch: Arc::new(Mutex::new(None)),
             on_bootstrap: Arc::new(Mutex::new(None)),
             calls: Calls::default(),
@@ -665,6 +707,10 @@ impl Env {
             map: self.map.clone(),
             notice: self.notice.clone(),
             on_submit: self.on_submit.clone(),
+            after_accept: self.after_accept.clone(),
+            ends_waits: self.ends_waits.clone(),
+            wait_over: self.wait_over.clone(),
+            commanding: self.commanding.clone(),
             on_fetch: self.on_fetch.clone(),
             on_bootstrap: self.on_bootstrap.clone(),
             calls: self.calls.clone(),
@@ -3822,6 +3868,140 @@ async fn an_idle_worker_sends_and_acts_without_a_notice_and_without_a_delta() {
     assert!(w.cycle().await.unwrap().delta.is_some());
 }
 
+/// P22.45: a send that ends while the account only waits is in Sent at once: the wait ends in order, the delta runs, and
+/// while the provider has not filed the copy the next waits are short. Not a word from the provider is needed.
+#[tokio::test]
+async fn a_send_that_ends_during_the_wait_is_looked_for_in_sent_at_once() {
+    let server = TestServer::shared().await.expect("test database");
+    let db = server.migrated_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let now = Arc::new(AtomicI64::new(T0));
+    let env = Env::new().with_sent();
+    env.ends_waits.store(true, Ordering::SeqCst);
+    let round = Duration::from_millis(30);
+    let config = AccountConfig {
+        sent_round: round,
+        ..quick()
+    };
+    let long = Duration::from_secs(60);
+    let mut w = synced_with(&pool, &env, &now, 1, config).await;
+    let op = immediate_send(&pool, &env, 1, T0).await;
+    now.store(T0 + 11_000, Ordering::SeqCst);
+    env.calls.take();
+    let mut report = CycleReport::default();
+    let started = std::time::Instant::now();
+    let wait = w.wait(long, std::future::pending(), &mut report).await;
+    assert_eq!(wait, Ok(false));
+    assert!(started.elapsed() < long / 2);
+    assert_eq!(report.submitted.len(), 1);
+
+    // The provider files the copy a little later than the accept.
+    let r = w.cycle().await.unwrap();
+    assert!(r.delta.is_some() && r.confirmed.is_empty());
+    let mut report = CycleReport::default();
+    let wait = w.wait(long, std::future::pending(), &mut report).await;
+    assert_eq!(wait, Ok(false));
+    sent_copy(&env, 41, 1);
+    let r = w.cycle().await.unwrap();
+    assert_eq!(r.confirmed.len(), 1);
+    assert_eq!(send_row(&db, op).await.0, "sent_reconciled");
+    assert_eq!(env.fake.sent_count(&account()), 1, "submitted once");
+
+    // The copy is there: the wait is as long as ever.
+    env.notice.notify_one();
+    let mut report = CycleReport::default();
+    let wait = w.wait(long, std::future::pending(), &mut report).await;
+    assert_eq!(wait, Ok(true));
+    assert_eq!(*env.calls.lengths.lock().unwrap(), [long, round, long]);
+}
+
+/// P22.45: a copy that never comes costs a few short waits, not a server asked every few seconds; and none at all while the
+/// provider throttles the account.
+#[tokio::test]
+async fn a_copy_that_never_comes_is_looked_for_a_few_times_only() {
+    let server = TestServer::shared().await.expect("test database");
+    let db = server.migrated_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let now = Arc::new(AtomicI64::new(T0));
+    let env = Env::new().with_sent();
+    let (round, long) = (Duration::from_millis(5), Duration::from_millis(40));
+    let config = AccountConfig {
+        sent_round: round,
+        ..quick()
+    };
+    let mut w = synced_with(&pool, &env, &now, 0, config).await;
+    let mut waits = async |n: u64, throttled: Option<Duration>| {
+        immediate_send(&pool, &env, n, now.load(Ordering::SeqCst)).await;
+        now.fetch_add(11_000, Ordering::SeqCst);
+        *env.calls.throttled.lock().unwrap() = throttled.map(|d| std::time::Instant::now() + d);
+        w.cycle().await.unwrap();
+        env.calls.lengths.lock().unwrap().clear();
+        for _ in 0..worker::account::SENT_ROUNDS + 2 {
+            let mut report = CycleReport::default();
+            w.wait(long, std::future::pending(), &mut report)
+                .await
+                .unwrap();
+            w.cycle().await.unwrap();
+        }
+        std::mem::take(&mut *env.calls.lengths.lock().unwrap())
+    };
+    let mut expected = vec![round; worker::account::SENT_ROUNDS as usize];
+    expected.extend([long; 2]);
+    assert_eq!(waits(1, None).await, expected);
+    let throttled = waits(2, Some(Duration::from_secs(3_600))).await;
+    assert_eq!(throttled, vec![long; expected.len()]);
+}
+
+/// P22.45: "sent" is recorded and in the feed when the provider accepts, not when the adapter has filed the copy, removed
+/// the draft and said goodbye. A worker that dies in between leaves an accepted send, and nothing sends it again.
+#[tokio::test]
+async fn an_accepted_send_is_told_before_the_work_after_it() {
+    let server = TestServer::shared().await.expect("test database");
+    let db = server.migrated_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let now = Arc::new(AtomicI64::new(T0));
+    let env = Env::new().with_sent();
+    let mut w = synced(&pool, &env, &now, 0).await;
+    let op = immediate_send(&pool, &env, 1, T0).await;
+    now.store(T0 + 11_000, Ordering::SeqCst);
+    *env.after_accept.lock().unwrap() = Some(Box::new(|| Box::pin(std::future::pending())));
+    let told = async {
+        eventually("the send is accepted", || async {
+            send_row(&db, op).await.0 == "accepted"
+        })
+        .await;
+        let (state, seq): (String, i64) = sqlx::query_as(
+            "SELECT safe_payload->>'send_state', seq FROM change_log
+              WHERE kind = 'operation.updated' AND entity_id = $1::uuid",
+        )
+        .bind(op.to_string())
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(state, "accepted");
+        assert!(seq > 0);
+    };
+    tokio::select! {
+        r = w.cycle() => panic!("the adapter is not done: {r:?}"),
+        () = told => {}
+    }
+    // The process is gone; the next one takes the account.
+    drop(w);
+    now.fetch_add(700_000, Ordering::SeqCst);
+    let lease = claim(&pool, "worker-b", now.load(Ordering::SeqCst)).await;
+    let bodies = CountingBodies::default();
+    let mut b = account_worker(&pool, "worker-b", lease, &env, bodies, clock(&now));
+    assert_eq!(b.start().await, Ok(0), "nothing uncertain to recover");
+    b.hint();
+    b.cycle().await.unwrap();
+    assert_eq!(send_row(&db, op).await.0, "accepted");
+    assert_eq!(env.fake.sent_count(&account()), 1);
+    assert_eq!(events(&db, "operation.updated").await, 1, "told once");
+}
+
 #[tokio::test]
 async fn a_shutdown_during_the_wait_lets_a_running_submission_finish() {
     let server = TestServer::shared().await.expect("test database");
@@ -4755,6 +4935,88 @@ async fn the_api_provider_port_survives_a_session_closed_while_idle() {
     let gone = ProviderDraftRef::new(a, key(1));
     assert!(port.submit(&gone, op).await.unwrap_err().connection_lost());
     assert_eq!(env.fake.calls(&a, Op::Submit), submissions + 1);
+}
+
+/// P22.45: a read given up in the middle of a command is finished, so its connection serves the next call; one that is not
+/// on the connection ends at once; one that takes too long is cut.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_read_given_up_halfway_is_finished_and_costs_no_connection() {
+    let server = TestServer::shared().await.expect("test database");
+    let db = server.migrated_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let now = Arc::new(AtomicI64::new(T0));
+    let env = Env::new();
+    synced(&pool, &env, &now, 1).await;
+    let connects = Arc::new(AtomicU64::new(0));
+    let port = Arc::new(worker::routing::ConnectedAccounts::new(
+        CountingConnector {
+            env: env.clone(),
+            connects: connects.clone(),
+            revoked: AtomicBool::new(false),
+        },
+        pool,
+    ));
+    let message = ProviderRef::new(account(), key(1));
+    let read = |port: &Arc<worker::routing::ConnectedAccounts<CountingConnector>>| {
+        let (port, message) = (port.clone(), message.clone());
+        async move { port.fetch_message(&message, FetchFields::Full).await }
+    };
+    read(&port).await.expect("an open connection");
+
+    /// Says when it is dropped, and whether the read had come to its end.
+    struct Fate(tokio::sync::mpsc::UnboundedSender<bool>, bool);
+    impl Drop for Fate {
+        fn drop(&mut self) {
+            let _ = self.0.send(self.1);
+        }
+    }
+    let (fates, mut fate) = tokio::sync::mpsc::unbounded_channel();
+    let give_up = async |commanding: bool, answer: Arc<Notify>| {
+        env.commanding.store(commanding, Ordering::SeqCst);
+        let begun = Arc::new(Notify::new());
+        let (b, fates) = (begun.clone(), fates.clone());
+        *env.on_fetch.lock().unwrap() = Some(Box::new(move || {
+            Box::pin(async move {
+                let mut fate = Fate(fates, false);
+                b.notify_one();
+                answer.notified().await;
+                fate.1 = true;
+            })
+        }));
+        let call = tokio::spawn(read(&port));
+        begun.notified().await;
+        call.abort();
+        assert!(call.await.unwrap_err().is_cancelled());
+    };
+    let soon = Duration::from_secs(2);
+
+    let answer = Arc::new(Notify::new());
+    give_up(true, answer.clone()).await;
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), fate.recv())
+            .await
+            .is_err(),
+        "it goes on without its caller"
+    );
+    answer.notify_one();
+    let ended = tokio::time::timeout(soon, fate.recv()).await;
+    assert_eq!(ended.expect("ended"), Some(true));
+
+    // Waiting for its turn: nothing to save, nothing left running.
+    give_up(false, Arc::default()).await;
+    let ended = tokio::time::timeout(soon, fate.recv()).await;
+    assert_eq!(ended.expect("ended"), Some(false));
+
+    // A server that does not answer.
+    let started = std::time::Instant::now();
+    give_up(true, Arc::default()).await;
+    let ended = tokio::time::timeout(worker::routing::FINISH_WITHIN * 3, fate.recv()).await;
+    assert_eq!(ended.expect("cut"), Some(false));
+    assert!(started.elapsed() >= worker::routing::FINISH_WITHIN);
+
+    read(&port).await.expect("the next call");
+    assert_eq!(connects.load(Ordering::SeqCst), 1, "one sign-in for all");
 }
 
 // ---------------------------------------------------------------- P20.10: a moved message keeps its row

@@ -39,6 +39,9 @@ export function Row({ title, hint, children, htmlFor, hintId, after }: RowProps)
   );
 }
 
+/** A button that does nothing now and keeps the focus: `disabled` would drop it to the page (P22.47). Its handler returns early. */
+export const waits = (off: boolean) => (off ? { 'aria-disabled': true } as const : {});
+
 export interface SwitchRowProps {
   label: string;
   hint?: ReactNode;
@@ -60,7 +63,7 @@ export function SwitchRow({ label, hint, on, busy = false, onChange, problem, on
   const id = given ?? generated;
   return (
     <Row title={label} hint={hint} htmlFor={id} hintId={`${id}-hint`} after={problem ? <p role="alert" className="settings-problem">{problem}{onReadAgain ? <> <button type="button" className="btn btn-link" onClick={onReadAgain}>{t('security.retry')}</button></> : null}</p> : null}>
-      <Switch id={id} checked={on === true} disabled={on === null || busy} onChange={onChange} {...(name ? { name } : {})} {...(hint ? { 'aria-describedby': `${id}-hint` } : {})} />
+      <Switch id={id} checked={on === true} disabled={on === null} busy={busy} onChange={onChange} {...(name ? { name } : {})} {...(hint ? { 'aria-describedby': `${id}-hint` } : {})} />
     </Row>
   );
 }

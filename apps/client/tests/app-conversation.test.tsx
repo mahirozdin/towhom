@@ -87,6 +87,28 @@ describe('answering a message in the middle (thread-5)', () => {
     expect(app.has(card('m-3'))).toBe(true);
   }, TIMEOUT);
 
+  it('the answer stands under its own message only: a window while another one is the open one, also after it was minimized (P22.40)', async () => {
+    const app = await start();
+    const frame = () => app.el.querySelector<HTMLElement>('form.composer')?.dataset['frame'];
+    await app.open('m-3');
+    await app.tap(closed('m-2'));
+    await app.choose('m-2', 'reply');
+    await app.until(() => app.recipients().includes('priya@example.com'));
+    expect(frame()).toBe('window');
+    expect(app.has('.reply-actions [data-action="reply"]')).toBe(true); // the open message can still be answered
+    await app.type('#composer-body', 'Fine by me.');
+    await app.tap('[data-action="composer-minimize"]');
+    await app.tap('[data-action="composer-open"]');
+    expect(frame()).toBe('window');
+
+    await app.open('m-2');
+    expect(frame()).toBe('min');
+    await app.tap('[data-action="composer-open"]');
+    expect(frame()).toBe('reply');
+    expect(app.el.querySelector<HTMLTextAreaElement>('#composer-body')?.value).toBe('Fine by me.');
+    expect(app.recipients()).toContain('priya@example.com');
+  }, TIMEOUT);
+
   it('can be answered while its text cannot be read; Reply all and Forward are there too', async () => {
     const app = await start();
     await app.open('m-3');

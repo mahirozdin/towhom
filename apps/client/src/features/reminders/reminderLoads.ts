@@ -7,10 +7,21 @@ import type { ReminderView } from '../../sync/reminders';
 /** The live reminders of the last answer, sealed in the store of the profile (P22.34): they hide and list also without a connection. */
 export const REMINDERS_SETTING = 'reminders.live';
 
+/** `all` after the server answered changes with `answers`: a new reminder replaces the pending one of its kind on the same message. */
+const withAnswers = (all: readonly ReminderView[], answers: readonly ReminderView[]): ReminderView[] => [
+  ...all.filter((r) => !answers.some((a) => a.id === r.id
+    || (a.state === 'pending' && r.state === 'pending' && r.kind === a.kind && r.messageId !== null && r.messageId === a.messageId))),
+  ...answers,
+];
+
 export class KeptReminders {
-  /** What the store holds, as JSON; null until the server answered: from then on its answers count. */
+  /** What the store holds, as JSON; null until this session wrote it. */
   private kept: string | null = null;
 
+  private all: readonly ReminderView[] = [];
+  /** The store was read, or the server answered: `all` is complete and may replace what the store holds. */
+  private known = false;
+  private opened: Promise<void> | null = null;
   private count = 0;
 
   constructor(private readonly store: MailStoreCaller) {}
@@ -20,18 +31,40 @@ export class KeptReminders {
     return this.count;
   }
 
-  changed(): void {
+  /** The reminders as this device knows them now. */
+  get current(): readonly ReminderView[] {
+    return this.all;
+  }
+
+  /** What the server answered to changes made here; kept at once, because the lists may not be read again before the app ends (P22.41). */
+  took(answers: readonly ReminderView[]): void {
     this.count++;
+    this.all = withAnswers(this.all, answers);
+    if (this.known) this.write();
   }
 
-  /** What an earlier session kept; null when there is nothing or the server answered first. */
-  async earlier(): Promise<ReminderView[] | null> {
-    const all = await this.store.call('getSetting', REMINDERS_SETTING).catch(() => null);
-    return this.kept === null && Array.isArray(all) ? all as ReminderView[] : null;
+  /** Adds what an earlier session kept to `current`, under the changes made since; nothing once the server answered with its lists. */
+  earlier(): Promise<void> {
+    return (this.opened ??= this.open());
   }
 
+  /** The lists of the server. */
   keep(all: readonly ReminderView[]): void {
-    const live = all.filter((r) => r.state === 'pending' || r.state === 'due');
+    this.known = true;
+    this.all = all;
+    this.write();
+  }
+
+  private async open(): Promise<void> {
+    const held = await this.store.call('getSetting', REMINDERS_SETTING).catch(() => null);
+    if (this.known) return;
+    this.known = true;
+    this.all = withAnswers(Array.isArray(held) ? held as ReminderView[] : [], this.all);
+    if (this.count > 0) this.write();
+  }
+
+  private write(): void {
+    const live = this.all.filter((r) => r.state === 'pending' || r.state === 'due');
     const json = JSON.stringify(live);
     if (json === this.kept) return;
     this.kept = json;

@@ -131,7 +131,10 @@ const MAX_URL_CHARS = 8192;
 const URL_RUN = /[^\s<>"'`\u2018-\u201F\u00AB\u00BB\u3000-\u3002\u300C-\u300F\uFF08\uFF09\uFF0C\p{Cc}\p{Cf}]*/uy;
 const DOMAIN_RUN = /[\p{L}\p{M}\p{N}.-]*/uy;
 const WORD = /[\p{L}\p{M}\p{N}]/u;
-const LOCAL = /[\p{L}\p{M}\p{N}._+-]+$/u;
+// A straight apostrophe between two characters belongs to the name (o'neil@…, P22.43); one at its start is a quotation mark.
+const LOCAL = /[\p{L}\p{M}\p{N}._+-]+(?:'[\p{L}\p{M}\p{N}._+-]+)*$/u;
+// The name goes on before what LOCAL took (o’neil@…, o''neil@…): what is left is the address of somebody else.
+const CUT_NAME = /[\p{L}\p{M}\p{N}_+]['`\u00B4\u2018\u2019\uFF07]+$/u;
 const DOMAIN = /^(?:[\p{L}\p{N}][\p{L}\p{M}\p{N}-]*\.)+(?:\p{L}[\p{L}\p{M}]+|xn--[a-z0-9-]+)$/iu;
 const CLOSERS: Record<string, string> = { ')': '(', ']': '[', '}': '{' };
 
@@ -167,11 +170,12 @@ function textLinks(text: string): TextLink[] {
     if (m[0] === '@') {
       const domain = runAt(DOMAIN_RUN, text, m.index + 1);
       const end = m.index + 1 + domain.length;
-      const local = LOCAL.exec(text.slice(Math.max(from, m.index - 65), m.index))?.[0].replace(/^[.-]+/, '') ?? '';
+      const local = LOCAL.exec(text.slice(Math.max(from, m.index - 65), m.index))?.[0].replace(/^[.'-]+/, '') ?? '';
       const name = domain.replace(/[.-]{1,8}$/, '');
       const start = m.index - local.length;
       from = end;
       if (local === '' || local.length > 64 || local.endsWith('.') || name.length > 253 || text[end] === '@' || !DOMAIN.test(name)) continue;
+      if (CUT_NAME.test(text.slice(Math.max(0, start - 65), start))) continue;
       out.push({ start, end: m.index + 1 + name.length, href: `mailto:${local}@${name}` });
     } else {
       const run = runAt(URL_RUN, text, m.index);

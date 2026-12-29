@@ -1,6 +1,6 @@
 # Self-hosted deployment and custom server address
 
-> Last updated: 2026-12-28 — P23.14, P23.04, P21.14, P21.12, P20.15, P20.13, P17.29, P17.25, P17.15, P16.21, P16.10, P14.13, P14.12, P16.01, P16.02, P16.08, P10.13
+> Last updated: 2026-12-28 — P23.14, P23.12, P23.04, P21.14, P21.12, P20.15, P20.13, P17.29, P17.25, P17.15, P16.21, P16.10, P14.13, P14.12, P16.01, P16.02, P16.08, P10.13
 > Source: blueprint §15.2–15.3 · Owner of: the self-host deployment bundle, production compose requirements, official apps with a custom server address, self-hosted mobile push options
 
 Self-hosting is allowed by the [license](licensing.md) without feature or usage limits. A backend account is
@@ -165,9 +165,19 @@ users when this step first runs is adopted as claimed without an admin (no lock-
 
 `TOWHOM_SIGNIN_NEW_USERS=closed` (P23.04, [ADR-0036](../adr/0036-closed-registration.md)) refuses every identity that has no user on
 this server yet: the sign-in returns with `error=access_denied` and nothing is created. The first sign-in with the bootstrap
-code still works, and known users notice nothing. To add somebody, set it to `open`, restart the `api` service, let them sign in and
-close it again. A deleted account cannot come back while the server is closed. Empty or unset means `open`; any other value stops the
-API at start with exit 2.
+code still works, and known users notice nothing. A deleted account cannot come back while the server is closed. Empty or unset means
+`open`; any other value stops the API at start with exit 2.
+
+After every change of the value in `infra/compose/.env`, recreate the `api` container and read the value it runs with:
+
+```bash
+docker compose -f infra/compose/compose.yaml --env-file infra/compose/.env up -d api
+docker compose -f infra/compose/compose.yaml exec api printenv TOWHOM_SIGNIN_NEW_USERS   # closed
+```
+
+`docker compose restart` is not enough: it starts the same container with its old environment, so the server would stay open. A value
+exported in the shell wins over the file. To add somebody, set the value to `open` and recreate `api`, let them sign in, then set it to
+`closed` and recreate `api` again.
 
 ### One-shot migration
 

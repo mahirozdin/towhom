@@ -338,6 +338,19 @@ pub struct ImapAdapter<R, L> {
     lost_at: StdMutex<Option<Instant>>,
     /// A short round found a change: the next delta serves INBOX on a page of its own first.
     inbox_first: AtomicBool,
+    /// Counts the calls of [`Self::end_wait`].
+    ended_waits: tokio::sync::watch::Sender<u64>,
+    /// The task whose command is on the command connection now.
+    commanding: StdMutex<Option<tokio::task::Id>>,
+}
+
+/// Clears [`ImapAdapter::commanding`] when the command ended or was given up.
+struct Commanding<'a>(&'a StdMutex<Option<tokio::task::Id>>);
+
+impl Drop for Commanding<'_> {
+    fn drop(&mut self) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
 }
 
 impl<R, L> std::fmt::Debug for ImapAdapter<R, L> {
@@ -629,6 +642,8 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
             calm_until: StdMutex::new(None),
             lost_at: StdMutex::new(None),
             inbox_first: AtomicBool::new(false),
+            ended_waits: tokio::sync::watch::Sender::new(0),
+            commanding: StdMutex::new(None),
         }
     }
 
@@ -642,6 +657,19 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
     pub fn watch_closely(&self, on: bool) {
         self.closely
             .send_if_modified(|held| std::mem::replace(held, on) != on);
+    }
+
+    /// Ends a running [`Self::wait_for_change`] soon and in order (`Ok(false)`), so that its connection stays usable
+    /// (P22.45). Without a running wait it does nothing.
+    pub fn end_wait(&self) {
+        self.ended_waits.send_modify(|n| *n = n.wrapping_add(1));
+    }
+
+    /// Whether the calling task has a command on the command connection (or opens that connection): given up now, it
+    /// would take the connection with it (P22.45).
+    pub fn commanding(&self) -> bool {
+        let held = *self.commanding.lock().unwrap_or_else(|e| e.into_inner());
+        held.is_some() && held == tokio::task::try_id()
     }
 
     /// Until when the server's last throttling answer keeps this account from short rounds.
@@ -711,6 +739,8 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
         f: impl AsyncFnOnce(&mut ImapSession) -> Result<T, ImapError>,
     ) -> Result<T, ProviderError> {
         let mut guard = self.session.lock().await;
+        *self.commanding.lock().unwrap_or_else(|e| e.into_inner()) = tokio::task::try_id();
+        let _commanding = Commanding(&self.commanding);
         let mut session = match guard.take() {
             Some(session) => session,
             None => Box::pin(self.open()).await?,
@@ -861,8 +891,26 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
     /// Usually one IDLE. While the account is watched ([`Self::watch_closely`], P21.17) the wait is cut into rounds of
     /// [`AdapterConfig::short_round`], an IDLE and then one `NOOP`, because a server may push new mail much later than
     /// it tells it. A throttling answer keeps the connection and ends the rounds for [`AdapterConfig::calm`].
+    ///
+    /// [`Self::end_wait`] ends any of this early.
     pub async fn wait_for_change(&self, max: Duration) -> Result<bool, ProviderError> {
         let deadline = tokio::time::Instant::now() + max;
+        let before = *self.ended_waits.borrow();
+        let is_over = || *self.ended_waits.borrow() != before;
+        // The sender lives in `self`, so this only ends with a call.
+        let over = async || {
+            let _ = self
+                .ended_waits
+                .subscribe()
+                .wait_for(|n| *n != before)
+                .await;
+        };
+        let rest = async |until| {
+            tokio::select! {
+                () = tokio::time::sleep_until(until) => {}
+                () = over() => {}
+            }
+        };
         let mut guard = self.idle.lock().await;
         if guard.is_none() {
             let opened = async {
@@ -884,7 +932,7 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
                 Err(e) if e.sign_in_refused() => return Err(e),
                 Err(_) => {
                     drop(guard);
-                    tokio::time::sleep_until(deadline).await;
+                    rest(deadline).await;
                     return Ok(false);
                 }
             }
@@ -894,16 +942,22 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
         };
         if !s.supports_idle() {
             drop(guard);
-            tokio::time::sleep_until(deadline).await;
+            rest(deadline).await;
             return Ok(false);
         }
         loop {
             let left = deadline.saturating_duration_since(tokio::time::Instant::now());
             let short = self.short_rounds();
             let waited = if short {
-                self.short_round(s, left).await
+                self.short_round(s, left, over()).await
             } else {
-                let idle = Box::pin(s.idle_until(left, self.short_rounds_begin()));
+                let cut = async {
+                    tokio::select! {
+                        () = self.short_rounds_begin() => {}
+                        () = over() => {}
+                    }
+                };
+                let idle = Box::pin(s.idle_until(left, cut));
                 answered(left + self.config.answer_within, idle).await
             };
             match waited {
@@ -916,7 +970,7 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
                 Ok(IdleEvent::Timeout) => {
                     // A long IDLE that the server ended by itself is over; one cut for a watcher goes on in rounds.
                     let on = short || self.short_rounds();
-                    if !on || tokio::time::Instant::now() >= deadline {
+                    if !on || is_over() || tokio::time::Instant::now() >= deadline {
                         return Ok(false);
                     }
                 }
@@ -924,7 +978,7 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
                     self.note_throttled(&e);
                     if e != ImapError::Throttled {
                         *guard = None;
-                    } else if short {
+                    } else if short && !is_over() {
                         continue;
                     }
                     drop(guard);
@@ -933,7 +987,7 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
                     } else {
                         deadline
                     };
-                    tokio::time::sleep_until(until).await;
+                    rest(until).await;
                     return Ok(false);
                 }
             }
@@ -957,20 +1011,32 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
         deadline.min(tokio::time::Instant::now() + self.config.after_loss)
     }
 
-    /// One round of a closely watched wait, at most `left` long. The last one needs no `NOOP`: the caller polls next.
+    /// One round of a closely watched wait, at most `left` long and only until `over`. The last one needs no `NOOP`: the
+    /// caller polls next.
     async fn short_round(
         &self,
         s: &mut ImapSession,
         left: Duration,
+        over: impl Future<Output = ()>,
     ) -> Result<IdleEvent, ImapError> {
         let round = self.config.short_round.min(left);
         let end = tokio::time::Instant::now() + round;
         let within = self.config.answer_within;
-        if answered(round + within, Box::pin(s.idle(round))).await? == IdleEvent::Changed {
-            return Ok(IdleEvent::Changed);
+        let mut over = std::pin::pin!(over);
+        let mut stopped = false;
+        let stop = async {
+            over.as_mut().await;
+            stopped = true;
+        };
+        let event = answered(round + within, Box::pin(s.idle_until(round, stop))).await?;
+        if event == IdleEvent::Changed || stopped {
+            return Ok(event);
         }
         // Also when the server ended the IDLE early: never more than one question per round.
-        tokio::time::sleep_until(end).await;
+        tokio::select! {
+            () = tokio::time::sleep_until(end) => {}
+            () = over => return Ok(IdleEvent::Timeout),
+        }
         if round == left {
             return Ok(IdleEvent::Timeout);
         }
@@ -2371,6 +2437,7 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
         &self,
         draft: &ProviderDraftRef,
         operation: OperationId,
+        accepted: &(dyn Fn() + Send + Sync),
     ) -> Result<SubmissionOutcome, ProviderError> {
         if !draft.is_consistent() {
             return Err(err(ProviderErrorKind::NotFound));
@@ -2422,7 +2489,8 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
             Login::XOAuth2(b) => smtp_session.login_xoauth2(&b).await?,
         }
         let submitted = smtp_session.submit(&envelope, &message).await?;
-        smtp_session.quit().await;
+        // The user is told now (P22.45): whatever follows is ours to do.
+        accepted();
         // After a definite accept: the sender's copy (exactly once) and the draft's removal, best effort — the
         // submission itself stands either way. The draft goes only once a Sent copy is confirmed (appended or
         // already there; for a provider that keeps it, found by Message-ID): without one — no mapped Sent, a
@@ -2455,6 +2523,8 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
         if removed == Ok(true) {
             self.note_write(key, Write::GoneBut(None));
         }
+        // Courtesy: a server that does not say goodbye holds nothing up.
+        let _ = tokio::time::timeout(self.config.answer_within, smtp_session.quit()).await;
         Ok(SubmissionOutcome::Accepted)
     }
 
@@ -2695,7 +2765,16 @@ impl<R: Resolve + 'static, L: LoginSource> ProviderAdapter for ImapAdapter<R, L>
         draft: &ProviderDraftRef,
         key: OperationId,
     ) -> provider_core::Result<SubmissionOutcome> {
-        self.do_submit(draft, key).await
+        self.do_submit(draft, key, &|| ()).await
+    }
+
+    async fn submit_telling(
+        &self,
+        draft: &ProviderDraftRef,
+        key: OperationId,
+        accepted: &(dyn Fn() + Send + Sync),
+    ) -> provider_core::Result<SubmissionOutcome> {
+        self.do_submit(draft, key, accepted).await
     }
 
     async fn message_limit(&self, account: &AccountRef) -> provider_core::Result<Option<u64>> {

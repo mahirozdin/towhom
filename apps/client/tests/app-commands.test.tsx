@@ -543,13 +543,14 @@ describe('typing right after an answer was asked for (P22.15)', () => {
     for (const k of ['e', 's', '#', 'u']) expect(await app.key(k)).toBe(false);
     expect(app.asked()).toEqual([]);
     await app.type('#composer-body', 'Everything is fine');
-    // nothing leaves without the people and the text it answers
-    expect(app.has(`${SEND}:disabled`)).toBe(true);
+    // Send pressed now waits for the people and the text it answers (P22.44); here the press is taken back
     await app.key('Enter', { code: 'Enter', ctrlKey: true });
-    expect(app.el.querySelector('.composer')?.getAttribute('data-composer')).toBe('editing');
-    await app.shown('.composer [data-part="waiting"]');
+    expect(app.el.querySelector('.composer')?.getAttribute('data-composer')).toBe('waiting');
+    expect(await app.drafts()).not.toContainEqual(expect.objectContaining({ status: 'pending_send' }));
+    await app.shown('.composer [data-action="send-stop"]');
+    await app.press('.composer [data-action="send-stop"]');
     await app.arrive();
-    await app.shown(`${SEND}:not(:disabled)`);
+    expect(app.el.querySelector('.composer')?.getAttribute('data-composer')).toBe('editing');
     expect(app.has('.composer [data-part="waiting"]')).toBe(false);
     expect(app.el.querySelector(TO)?.getAttribute('data-value')).toBe('ayse@example.com');
     expect(app.el.querySelector('[data-part="quote"] pre')?.textContent).toContain('> Merhaba');
@@ -609,11 +610,10 @@ describe('typing right after an answer was asked for (P22.15)', () => {
     await app.type('#composer-body', 'Yarım kalan');
     await closeComposer(app);
     await openAgain(app);
-    expect(app.has(`${SEND}:disabled`)).toBe(true);
     await app.shown('.composer [data-part="waiting"]');
     await app.type('#composer-body', 'Yarım kalan, sonra bitti');
     await app.arrive();
-    await app.shown(`${SEND}:not(:disabled)`);
+    await app.shown('.composer [data-part="waiting"]', false);
     expect(app.el.querySelector(TO)?.getAttribute('data-value')).toBe('ayse@example.com');
     expect(app.el.querySelector<HTMLTextAreaElement>('#composer-body')?.value).toBe('Yarım kalan, sonra bitti');
     await app.press(SEND);
@@ -641,7 +641,7 @@ describe('typing right after an answer was asked for (P22.15)', () => {
     expect(times(draft?.body, '> Merhaba')).toBe(1);
     // whole now: opened once more it waits for nothing and gets nothing twice
     await openAgain(app);
-    expect(app.has(`${SEND}:not(:disabled)`)).toBe(true);
+    expect(app.has('.composer [data-part="waiting"]')).toBe(false);
     expect(app.el.querySelector(TO)?.getAttribute('data-value')).toBe('ayse@example.com');
     expect(times(app.el.querySelector<HTMLTextAreaElement>('#composer-body')?.value, '> Merhaba')).toBe(1);
   }, TIMEOUT);
@@ -655,9 +655,9 @@ describe('typing right after an answer was asked for (P22.15)', () => {
     await app.backToMail();
     await app.shown(COMPOSER);
     await app.settle();
-    expect(app.has(`${SEND}:disabled`)).toBe(true);
+    await app.shown('.composer [data-part="waiting"]');
     await app.arrive();
-    await app.shown(`${SEND}:not(:disabled)`);
+    await app.shown('.composer [data-part="waiting"]', false);
     await app.press(SEND);
     await app.shown('.outgoing [data-send="held"]');
     const [sent] = await app.drafts();

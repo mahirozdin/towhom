@@ -7,7 +7,7 @@ import { useT } from '../../i18n/I18nProvider';
 import { ByokKeys } from './AccountData';
 import type { SettingsProps } from './Settings';
 import type { ByokSource } from './accountData';
-import { type Loadable, SwitchRow, useSaving } from './parts';
+import { type Loadable, SwitchRow, useSaving, waits } from './parts';
 import type { TelemetryConsentSource } from './settings';
 
 /** Product telemetry: off until the member turns it on (P17.15). */
@@ -53,6 +53,7 @@ export function AiNotOffered({ source, byok }: { source: SettingsProps['ai']; by
     if (consent === 'withdrawn') outcome.current?.focus(); // the button is gone
   }, [consent]);
   const withdraw = () => {
+    if (consent === 'saving') return;
     setConsent('saving');
     source?.setConsent(false).then((c) => setConsent(c.granted ? 'failed' : 'withdrawn'), () => setConsent('failed'));
   };
@@ -64,7 +65,7 @@ export function AiNotOffered({ source, byok }: { source: SettingsProps['ai']; by
           <>
             {consent === 'failed' ? <p role="alert" className="settings-problem">{t('ai.consent.failed')}</p> : null}
             <p data-ai-consent="granted">{t('settings.ai.allowed')}</p>
-            <button type="button" className="btn btn-secondary" data-action="ai-withdraw" disabled={consent === 'saving'} onClick={withdraw}>{t('ai.consent.withdraw')}</button>
+            <button type="button" className="btn btn-secondary" data-action="ai-withdraw" {...waits(consent === 'saving')} onClick={withdraw}>{t('ai.consent.withdraw')}</button>
           </>
         )}
       {byok ? <ByokKeys source={byok} providers={[]} removeOnly /> : null}
@@ -94,6 +95,7 @@ export function AiSettings({ source, byok }: { source: SettingsProps['ai']; byok
 
   if (!source) return <p className="settings-text" data-ai="unavailable">{t('settings.ai.unavailable')}</p>;
   const choose = (granted: boolean) => {
+    if (saving) return;
     setSaving(true);
     setSaveFailed(false);
     source.setConsent(granted).then(
@@ -110,7 +112,7 @@ export function AiSettings({ source, byok }: { source: SettingsProps['ai']; byok
           <p data-ai-consent={consent.value.granted ? 'granted' : 'not_granted'}>
             {consent.value.granted ? t('settings.ai.allowed') : t('settings.ai.notAllowed')}
           </p>
-          <button type="button" className="btn btn-secondary" data-action={consent.value.granted ? 'ai-withdraw' : 'ai-allow'} disabled={saving}
+          <button type="button" className="btn btn-secondary" data-action={consent.value.granted ? 'ai-withdraw' : 'ai-allow'} {...waits(saving)}
             onClick={() => choose(!consent.value.granted)}>
             {consent.value.granted ? t('ai.consent.withdraw') : t('ai.consent.allow')}
           </button>

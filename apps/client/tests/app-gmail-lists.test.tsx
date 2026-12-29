@@ -7,11 +7,13 @@
 //   * Sent and Drafts name the recipients, "No recipient" when there is none, and a received list still names the sender;
 //   * a draft of the provider's Drafts folder is not answered, reported or waited for; one written on this device goes on here;
 //   * of two drafts with one subject and recipient the text says which one is open; where it cannot, the list of drafts is offered;
+//     P22.38: a short draft is not opened for a long one whose cut beginning is all of the short text;
 //   * an archived search result stays where it is; a deleted one leaves;
 //   * P22.33: the undo of a move to a label names the label, so the provider takes it away; where that cannot be, the notice says so.
 import { act } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { LocalDraft } from '../src/store/drafts';
+import { type MailRuntimeStore, unsentWork } from '../src/app/mailRuntimes';
 import { ACC, cleanUpApps, mailbox, openApp, settle, type Mail, type Net, type Seen } from './app-support';
 import { folder } from './store-support';
 
@@ -239,10 +241,71 @@ describe('two drafts of this device with one subject and recipient (P22 review)'
     expect(composed(app)).toBe('Merhaba Can');
   }, TIMEOUT);
 
+  it('a sign-out would lose the one whose copy another mail program deleted, though it was saved there', async () => {
+    const app = await two(['Merhaba Can', 'Tamamen başka'], 'Merhaba Can');
+    app.box.deliver({ ...COPY, id: 'd-c', snippet: 'Tamamen başka' });
+    const drafts = async () => {
+      await act(async () => app.c.online());
+      await app.settle();
+      return (await unsentWork(app.store as unknown as MailRuntimeStore)).drafts;
+    };
+    expect(await drafts()).toBe(0);
+    app.box.feed.deleteMessage('d-c');
+    expect(await drafts()).toBe(1);
+  }, TIMEOUT);
+
+  // P22 review r2: the subject, the recipients and the preview are the same; only the text says whether it is still the copy
+  it.each([
+    ['as it is', 'ek yarın gelir', false],
+    ['changed after its preview by another mail program', 'ek bugün gelir', true],
+  ])('Sign out with a long saved draft whose copy is %s', async (_, end, asks) => {
+    const begins = `${'a'.repeat(99)} ${'ş'.repeat(98)}`;
+    const app = await two([`${begins} ek yarın gelir`, 'Tamamen başka'], begins);
+    app.box.deliver({ ...COPY, id: 'd-c', snippet: 'Tamamen başka' });
+    await act(async () => app.c.online());
+    await app.settle();
+    app.net.routes?.unshift(
+      { method: 'GET', path: /\/stream-grant\?/, answer: () => ({ grant: 'g', expires_at: '2099-01-01T00:00:00Z' }) },
+      { method: 'GET', path: /\/messages\/d-b\/body\?/, answer: () => ({ kind: 'text', content: `${begins} ${end}`, simplified: false, remote_images: 0, inline: [] }) },
+    );
+    await app.signOut();
+    await app.until(() => app.has('[data-question="sign-out"]') || app.seen.some((s) => s.method === 'DELETE' && s.path === '/v1/sessions/current'));
+    expect(app.has('[data-question="sign-out"]')).toBe(asks);
+    if (asks) expect(app.text('[data-question="sign-out"] [data-unsent="drafts"]')).toContain('1');
+  }, TIMEOUT);
+
+  it('the short text has a signature, which the beginning leaves out: it is still the whole one', async () => {
+    const signed = 'Merhaba Can\n\n-- \nMahir';
+    const app = await two([signed, 'Merhaba Can, ek yarın gelir'], 'Merhaba Can');
+    await app.press('[data-action="continue-draft"]');
+    await app.shown('form.composer');
+    expect(composed(app)).toBe(signed);
+  }, TIMEOUT);
+
+  // P22.38: the server cuts the beginning before the word that would make it longer than 200 characters (not UTF-16 units)
+  it.each([
+    ['the next word still fits', 'ş'.repeat(97)],
+    ['the next word still fits, counted in characters', '🙂'.repeat(97)],
+  ])('the beginning is not cut, %s: the short draft is the open one', async (_, end) => {
+    const short = `${'a'.repeat(99)} ${end}`; // 197 characters, and " ek" makes 200
+    const app = await two([short, `${short} ek`], short);
+    await app.press('[data-action="continue-draft"]');
+    await app.shown('form.composer');
+    expect(composed(app)).toBe(short);
+  }, TIMEOUT);
+
+  const CUT = `${'a'.repeat(99)} ${'ş'.repeat(98)}`; // 198 characters: " ek" would make 201
   it.each([
     ['the same text', ['Aynı metin', 'Aynı metin'], 'Aynı metin'],
+    ['a short text that is the cut beginning of the long one', [CUT, `${CUT} ek yarın gelir`], CUT],
+    ['the long one first', [`${CUT}\n\nek yarın gelir`, CUT], CUT],
+    ['a word cut in the middle', ['x'.repeat(200), 'x'.repeat(260)], 'x'.repeat(200)],
     ['a text that neither has any more', ['Bir', 'İki'], 'Üç'],
     ['no known text', ['Bir', 'İki'], ''],
+    // P22 review r1: the server leaves the signature, the quoted and the forwarded text out of the beginning
+    ['the same text with a signature', ['Merhaba', 'Merhaba\n\n-- \nMahir'], 'Merhaba'],
+    ['the same text over a quote', ['Merhaba\n\nAyşe şunu yazdı:\n> Selam', 'Merhaba'], 'Merhaba'],
+    ['the same text over a forwarded message', ['Merhaba\n\n---------- İletilen ileti ----------\nKimden: Ayşe', 'Merhaba'], 'Merhaba'],
   ] as [string, [string, string], string][])('with %s none is opened by a guess: the list of drafts is', async (_, texts, snippet) => {
     const app = await two(texts, snippet);
     expect(app.has('[data-action="continue-draft"]')).toBe(false);
