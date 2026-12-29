@@ -463,6 +463,7 @@
   "mail.actions.more": "More actions",
   "mail.actions.findFolder": "Find a folder",
   "mail.actions.noFolder": "No folder with this name.",
+  "mail.actions.notIn": "Not in {accounts}",
   "mail.actions.result.archive": "Archived",
   "mail.actions.result.trash": "Moved to Trash",
   "mail.actions.result.move": "Moved",

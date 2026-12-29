@@ -463,6 +463,7 @@
   "mail.actions.more": "Diğer işlemler",
   "mail.actions.findFolder": "Klasör ara",
   "mail.actions.noFolder": "Bu adda klasör yok.",
+  "mail.actions.notIn": "Şu hesapta yok: {accounts}",
   "mail.actions.result.archive": "Arşivlendi",
   "mail.actions.result.trash": "Çöp kutusuna taşındı",
   "mail.actions.result.move": "Taşındı",

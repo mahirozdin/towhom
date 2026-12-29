@@ -116,7 +116,7 @@ describe('which action takes a message out of the view (P22.03c)', () => {
     messageId: 'm', accountId, threadId: 't', receivedAt: '2026-12-20T09:00:00Z', flags: { seen: true, flagged: true, answered: false, draft: false },
     size: 1, revision: 1, folderIds, envelope: null, pending: false, importance: pendingImportance(),
   });
-  const move = (targetFolderId: string, targetAccountId = 'imap') => ({ kind: 'move' as const, targetFolderId, targetAccountId });
+  const move = (targetFolderId: string, targetAccountId = 'imap') => ({ kind: 'move' as const, targets: { [targetAccountId]: targetFolderId } });
   it.each([
     ['archive', { kind: 'archive' as const }, [false, false], [false, false]],
     ['delete', { kind: 'trash' as const }, [true, true], [true, true]],

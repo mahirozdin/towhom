@@ -30,6 +30,7 @@ export const SERVER = 'https://mail.example.org';
 export const ORG = '01900000-0000-7000-8000-00000000a0b2';
 export const ACC = '01900000-0000-7000-8000-00000000acb1';
 export const ACC2 = '01900000-0000-7000-8000-00000000acb2';
+export const ACC3 = '01900000-0000-7000-8000-00000000acb3';
 
 /** A store Worker (host ↔ client) over one in-memory database (as in app-mail-runtimes.test.tsx). */
 export async function storeDevice() {
@@ -251,6 +252,40 @@ export function mailbox(net: Net, accountId: string, content: { folders: FolderM
       for (const m of arrived) feed.emit('message.created', m.id, 1, FakeBackend.fullFields(put(m)));
     },
   };
+}
+
+/**
+ * Three mailboxes known by their address (P24.04), with one message each in the inbox (`a1`, `g1`, `j1`, newest first): ACC is IMAP
+ * with an Archive folder, ACC2 Gmail, ACC3 JMAP. All have "Faturalar" and Spam, only ACC has "Vergi" and "Işık".
+ */
+export function threeMailboxes(net: Net) {
+  const at = (id: string, path: string[], role?: FolderMeta['role']): FolderMeta =>
+    ({ folder_id: id, name: path.join('/'), path, revision: 1, ...(role === undefined ? {} : { role }) });
+  const mail = (id: string, minute: number, folders: string[]): Mail =>
+    ({ id, receivedAt: `2026-12-20T09:${minute}:00Z`, folders, from: { name: 'Ayşe', address: 'ayse@example.com' }, subject: `Konu ${id}`, seen: true });
+  const of = [
+    { summary: account(ACC), address: 'deniz@kuzeyatolye.example', mail: mail('a1', 50, ['a-in']),
+      folders: [at('a-in', ['INBOX'], 'inbox'), at('a-ar', ['Archive'], 'archive'), at('a-ju', ['Junk'], 'junk'), at('a-tr', ['Trash'], 'trash'), at('a-fa', ['Faturalar']), at('a-ve', ['Vergi']), at('a-is', ['Işık'])] },
+    { summary: { ...account(ACC2), provider_preset: 'gmail' }, address: 'deniz.aksoy@posta.example', mail: mail('g1', 40, ['g-in', 'g-all']),
+      folders: [at('g-in', ['INBOX'], 'inbox'), at('g-all', ['[Gmail]', 'All Mail'], 'all'), at('g-ju', ['[Gmail]', 'Spam'], 'junk'), at('g-tr', ['[Gmail]', 'Trash'], 'trash'), at('g-fa', ['FATURALAR'])] },
+    { summary: { ...account(ACC3), protocol: 'jmap' as const, provider_preset: 'fastmail' }, address: 'iletisim@kiyidernegi.example', mail: mail('j1', 30, ['j-in']),
+      folders: [at('j-in', ['Inbox'], 'inbox'), at('j-ar', ['Archive'], 'archive'), at('j-ju', ['Junk'], 'junk'), at('j-tr', ['Trash'], 'trash'), at('j-fa', ['faturalar'])] },
+  ];
+  const feeds = of.map((x) => {
+    const { feed } = mailbox(net, x.summary.account_id, { folders: x.folders, mails: [x.mail] });
+    feed.account = x.summary;
+    feed.idTag = x.mail.id;
+    return feed;
+  });
+  net.accounts = of.map((x) => x.summary.account_id);
+  net.routes?.push(
+    { method: 'GET', path: '/v1/accounts', answer: () => ({ accounts: of.map((x) => x.summary) }) },
+    { method: 'GET', path: /^\/v1\/accounts\/[^/]+\/sender-addresses/, answer: (s) => ({
+      declarable: true, addresses: [{ address: of.find((x) => s.path.includes(x.summary.account_id))?.address, source: 'account', status: 'verified', usable: true }],
+    }) },
+  );
+  /** Where the messages are at their providers. */
+  return { places: () => feeds.map((f, i) => f.messages.get(of[i]?.mail.id ?? '')?.folder_ids) };
 }
 
 export function surface(path: string, over: Partial<PlatformAdapter> = {}) {

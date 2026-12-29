@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-29 — P24.02, P24.00, P22.47, P22.46, P22.44, P22.43, P22.41, P22.40, P22.38, P23.06, P22.37, P22.36, P22.35, P22.34, P22.33, P22.32, P22.31, P22.30, P22.22, P20.26, P22.21, P22.20, P22.19, P22.18, P22.17, P22.16, P22.15, P22.13, P22.12, P22.10, P20.25, P22.08, P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
+> Last updated: 2026-12-29 — P24.04, P24.02, P24.00, P22.47, P22.46, P22.44, P22.43, P22.41, P22.40, P22.38, P23.06, P22.37, P22.36, P22.35, P22.34, P22.33, P22.32, P22.31, P22.30, P22.22, P20.26, P22.21, P22.20, P22.19, P22.18, P22.17, P22.16, P22.15, P22.13, P22.12, P22.10, P20.25, P22.08, P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -221,7 +221,8 @@ button. Locked by `apps/client/tests/commands.test.ts` and `apps/client/tests/co
 - Keys also work while the focus is in the message text (`ReaderFrame.tsx` hands them to the app).
 - **Move (P22.02):** `V`, the palette or the button of the action bar open one menu (`features/mail/MoveMenu.tsx`) with the
   folders these messages can go to, by role and then by name; typing narrows it without case and accents, `Enter` takes the
-  first. It acts on the ticked messages, else on the open one. Snoozed mail leaves the selection and comes back unticked (P22.44). Messages of two mailboxes have no Move.
+  first. It acts on the ticked messages, else on the open one. Snoozed mail leaves the selection and comes back unticked (P22.44).
+  For messages of several mailboxes the menu has one row per folder of the same name (P24.04, [below](#mail-actions-and-undo)).
 - **Palette (P22.02):** the commands stand in the groups "On the open message", "Go to" and "Other", the group with the best
   match first. A text that matches none is offered as a search of the mail. The shortcut list has the groups "Navigation",
   "Writing" and "Message".
@@ -572,12 +573,12 @@ smaller until it fits, to half its size at most, then it scrolls sideways. Web a
 a mail address opens a message to exactly the address shown, also with an apostrophe in it (P22.43).
 
 **Mail actions in code (P11.06):** the workspace action bar acts on the open message or a selection: Archive, Delete
-(moves to the provider's Trash), Star / Remove star, Mark as read / unread, Move to a folder of the same mailbox. The
+(moves to the provider's Trash), Star / Remove star, Mark as read / unread, Move to a folder of each message's own mailbox. The
 list shows the result at once (≤ 50 ms in the e2e gate), the store commits it as desired-state outbox actions and a
 notice says what changed, with **Undo**: an action not yet sent is cancelled; one already sent is reversed by new
 actions back to the previous state (read/star value, previous inbox folder; on JMAP every folder the message had, P20.26; on Gmail without the label the move added, P22.33). A selection across mailboxes becomes one
 action per mailbox and at most 100 messages per action; messages that cannot change (removed by sync meanwhile, a
-folder of another mailbox) are counted in the notice ("Archived: 2 of 3 messages. 1 could not be changed: …").
+folder that is gone) are counted in the notice ("Archived: 2 of 3 messages. 1 could not be changed: …").
 "Undone" appears only when every message is back (P20.09). A move that was already sent says "1 message is being moved
 back." instead: the provider still has to do it. So does the undo of an action that failed at the provider: a part of it
 may be done, so every message is sent back (P20.21). So does the undo of an action whose answer was lost, because it may
@@ -595,9 +596,15 @@ screen: a message whose text did not load stays unread (P22.34). An opening mark
 once: "Mark as unread" on the open message stays until the message is opened again (P21.02).
 **Next message (P21.02):** when the open message leaves the list (archive, delete, move, spam, snooze) the next older row
 of the same list opens, else the newer one, else none; one pane returns to the list. The user did not choose that message, so
-under "Mark it as read" it is marked only after 3 seconds. **Report spam** moves the targets of one mailbox to its Spam
-folder; when all are in it, **Not spam** moves them to its inbox. Without a Spam folder there is no button, and no text
-claims that the provider learns from it.
+under "Mark it as read" it is marked only after 3 seconds. **Report spam** moves each target to the Spam
+folder of its own mailbox; when all are in Spam, **Not spam** moves each to its own inbox (P24.04). A selection of both kinds, or with
+a draft, has neither. Where only some of the selected mailboxes have a Spam folder the item is off with "Not in {accounts}"; where none has one there is no
+button. No text claims that the provider learns from it.
+**A selection over several mailboxes (P24.04)** has Move too: one row for the folders of the same name or path
+([merge key](../development/folders/p24-shared-boxes.md#merge-key)) and one each for Inbox, Archive, Spam and Trash; Archive of a Gmail mailbox is its All Mail.
+Each message goes to the folder of its own mailbox, with one notice and one Undo. A row that one of the mailboxes does not have stays in
+the menu, off, with "Not in {accounts}": typing finds it, the arrows and `Enter` pass over it. A move is never made for a part of the selection because
+a folder is missing. For messages of one mailbox the menu is that mailbox's own folders, as before.
 **In the shipped app (P21.02):** `mailArea.tsx` hands the workspace its `actions`; a queued action or undo starts the
 outbox of its mailbox at once. Locked by `apps/client/tests/app-mail-actions.test.tsx` and
 `apps/client/tests/app-triage-flow.test.tsx`.

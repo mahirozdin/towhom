@@ -16,12 +16,13 @@
 //     a move that was already sent is only on its way back (`movingBack`);
 //   * a batch over several mailboxes becomes one action per mailbox and ≤ 100 messages per action;
 //   * a message removed by sync meanwhile fails alone: the rest of its chunk still commits (partial success);
-//   * a move only applies to the mailbox that owns the folder; the others are reported, not moved elsewhere;
+//   * a move goes to the folder of each message's own mailbox (P24.04); a mailbox without a target is reported, not moved elsewhere;
+//   * P24.04 (docs/development/folders/p24-shared-boxes.md): the numbered cases of a selection over A (IMAP), G (Gmail), J (JMAP);
 //   * the mark-read preference: at once (default), after a delay, never; unknown stored values fall back to default.
 import { describe, expect, it } from 'vitest';
-import type { MessageFlags } from '../src/generated/api';
+import type { FolderMeta, MessageFlags } from '../src/generated/api';
 import {
-  type BatchResult, destinationFolder, doneCount, failedCount, leavesList, leavesSearch, markReadDelay, markReadPreference, moveTargets, movedBy, runBatch, splitBatch,
+  type BatchResult, destinationFolder, doneCount, failedCount, leavesList, leavesSearch, markReadDelay, markReadPreference, moveTargets, movedBy, optimisticState, runBatch, splitBatch,
   spamRequest, undoBatch,
 } from '../src/features/mail/mailActions';
 import { LocalStore, type StoredMessage } from '../src/store/localStore';
@@ -154,7 +155,7 @@ describe('undo (P11.06)', () => {
 
   it('reports a sent move as on its way back, not as done; a flag moves nothing (P20.09)', async () => {
     const { store, caller } = await fixture();
-    for (const request of [{ kind: 'trash' }, { kind: 'archive' }, { kind: 'move', targetFolderId: 'a-user', targetAccountId: 'acc-a' }] as const) {
+    for (const request of [{ kind: 'trash' }, { kind: 'archive' }, { kind: 'move', targets: { 'acc-a': 'a-user' } }] as const) {
       const r = await runBatch(caller, request, [await get(store, 'a3')], ids);
       await sendAll(store); // the provider has it; no sync yet
       expect(await undoBatch(caller, r)).toEqual({ undone: 1, notUndone: 0, movingBack: 1, left: [] });
@@ -352,7 +353,7 @@ describe('batch actions (P11.06)', () => {
 
   it('a move only applies to the mailbox that owns the folder', async () => {
     const { store, caller } = await fixture();
-    const r = await runBatch(caller, { kind: 'move', targetFolderId: 'a-user', targetAccountId: 'acc-a' },
+    const r = await runBatch(caller, { kind: 'move', targets: { 'acc-a': 'a-user' } },
       [await get(store, 'a3'), await get(store, 'b1')], ids);
     expect(doneCount(r)).toBe(1);
     expect(r.failed).toEqual([{ accountId: 'acc-b', messageIds: ['b1'], reason: 'other_mailbox' }]);
@@ -364,8 +365,8 @@ describe('batch actions (P11.06)', () => {
     expect(leavesList({ kind: 'archive' }, null)).toBe(true);
     const list = (folderId: string) => ({ accountId: 'acc-a', folderId });
     expect(leavesList({ kind: 'trash' }, list('a-in'))).toBe(true);
-    expect(leavesList({ kind: 'move', targetFolderId: 'a-user' }, list('a-in'))).toBe(true);
-    expect(leavesList({ kind: 'move', targetFolderId: 'a-user' }, list('a-user'))).toBe(false);
+    expect(leavesList({ kind: 'move', targets: { 'acc-a': 'a-user' } }, list('a-in'))).toBe(true);
+    expect(leavesList({ kind: 'move', targets: { 'acc-a': 'a-user' } }, list('a-user'))).toBe(false);
     expect(leavesList({ kind: 'set_read', value: true }, null)).toBe(false);
     expect(leavesList({ kind: 'set_flagged', value: false }, list('a-in'))).toBe(false);
   });
@@ -378,38 +379,37 @@ describe('batch actions (P11.06)', () => {
 
   it('on Gmail a row stays in a label list that its message stays in', () => {
     const leaves = (r: Parameters<typeof leavesList>[0], folderId: string) => leavesList(r, { accountId: 'acc-g', folderId }, gmail);
-    const toLabel = { kind: 'move', targetFolderId: 'g-label' } as const;
-    const toInbox = { kind: 'move', targetFolderId: 'g-inbox' } as const;
+    const toLabel = { kind: 'move', targets: { 'acc-g': 'g-label' } } as const;
+    const toInbox = { kind: 'move', targets: { 'acc-g': 'g-inbox' } } as const;
     expect(['g-inbox', 'g-label', 'g-all'].map((f) => leaves({ kind: 'archive' }, f))).toEqual([true, false, false]);
     expect(['g-inbox', 'g-label', 'g-sent', 'g-all', 'g-junk'].map((f) => leaves(toLabel, f))).toEqual([true, false, false, false, true]);
     expect(['g-label', 'g-trash'].map((f) => leaves(toInbox, f))).toEqual([false, true]);
     expect(['g-inbox', 'g-label', 'g-all'].map((f) => leaves({ kind: 'trash' }, f))).toEqual([true, true, true]);
-    expect(leaves({ kind: 'move', targetFolderId: 'g-junk' }, 'g-label')).toBe(true);
+    expect(leaves({ kind: 'move', targets: { 'acc-g': 'g-junk' } }, 'g-label')).toBe(true);
     expect(leavesList({ kind: 'archive' }, null, gmail)).toBe(true);
   });
 
   it('outside Gmail an All Mail folder does not keep a row in the list, and archive is not said to go there (P20.23)', () => {
     const leaves = (r: Parameters<typeof leavesList>[0], folderId: string) => leavesList(r, { accountId: 'acc-g', folderId }, plain);
-    expect(['g-label', 'g-all', 'g-sent'].map((f) => leaves({ kind: 'move', targetFolderId: 'g-inbox' }, f))).toEqual([true, true, true]);
-    expect(leaves({ kind: 'move', targetFolderId: 'g-label' }, 'g-label')).toBe(false);
-    expect(moveTargets([at('g-label')], plain).map((f) => f.folderId)).toEqual(['g-inbox', 'g-all', 'g-trash', 'g-junk', 'g-sent']);
+    expect(['g-label', 'g-all', 'g-sent'].map((f) => leaves({ kind: 'move', targets: { 'acc-g': 'g-inbox' } }, f))).toEqual([true, true, true]);
+    expect(leaves({ kind: 'move', targets: { 'acc-g': 'g-label' } }, 'g-label')).toBe(false);
+    expect(moveTargets([at('g-label')], plain).map((f) => f.key)).toEqual(['g-inbox', 'g-all', 'g-trash', 'g-junk', 'g-sent']);
     expect(destinationFolder({ kind: 'archive' }, 'acc-g', plain)).toBeUndefined();
     expect(destinationFolder({ kind: 'archive' }, 'acc-g', gmail)?.folderId).toBe('g-all');
   });
 
   it('offers only moves that change something', () => {
-    const ids = (...m: StoredMessage[]) => moveTargets(m, gmail).map((f) => f.folderId);
+    const ids = (...m: StoredMessage[]) => moveTargets(m, gmail).map((f) => f.key);
     expect(ids(at('g-all', 'g-inbox'))).toEqual(['g-all', 'g-trash', 'g-junk', 'g-label']);
     expect(ids(at('g-all', 'g-label'))).toEqual(['g-inbox', 'g-trash', 'g-junk']);
     expect(ids(at('g-all', 'g-inbox'), at('g-all'))).toContain('g-inbox');
-    expect(ids(at('g-all'), { ...at('b-in'), accountId: 'acc-b' })).toEqual([]);
   });
 
   it('on Gmail no move goes to Starred, Drafts or Sent (P22.32)', () => {
     const own = (labels: boolean) => (['inbox', 'flagged', 'important', 'drafts', 'sent', null] as const).map((role) => (
       { accountId: 'acc-g', folderId: `g-${role ?? 'label'}`, name: role ?? 'İş', role, unread: 0, total: 0, ...(labels ? { labels: true as const } : {}) }));
-    expect(moveTargets([at('g-inbox')], own(true)).map((f) => f.folderId)).toEqual(['g-important', 'g-label']);
-    expect(moveTargets([at('g-inbox')], own(false)).map((f) => f.folderId)).toEqual(['g-flagged', 'g-important', 'g-drafts', 'g-sent', 'g-label']);
+    expect(moveTargets([at('g-inbox')], own(true)).map((f) => f.key)).toEqual(['g-important', 'g-label']);
+    expect(moveTargets([at('g-inbox')], own(false)).map((f) => f.key)).toEqual(['g-flagged', 'g-important', 'g-drafts', 'g-sent', 'g-label']);
   });
 
   it('a draft is not reported as spam (P22.32)', () => {
@@ -421,7 +421,7 @@ describe('batch actions (P11.06)', () => {
 
   it('a search result leaves only when it no longer fits the search (P22.32)', () => {
     const leaves = (r: Parameters<typeof leavesList>[0], query: Parameters<typeof leavesSearch>[1]) => leavesSearch(r, query, gmail);
-    const move = (role: string) => ({ kind: 'move', targetFolderId: `g-${role}`, targetAccountId: 'acc-g' }) as const;
+    const move = (role: string) => ({ kind: 'move', targets: { 'acc-g': `g-${role}` } }) as const;
     const all = [{ kind: 'archive' as const }, { kind: 'trash' as const }, move('junk'), move('trash'), move('label'), { kind: 'set_read' as const, value: true }];
     expect(all.map((r) => leaves(r, {}))).toEqual([false, true, true, true, false, false]);
     expect(all.map((r) => leaves(r, { accountId: 'acc-g' }))).toEqual([false, true, true, true, false, false]);
@@ -450,17 +450,208 @@ describe('batch actions (P11.06)', () => {
     expect(moved([...plain, ...b], at('g-inbox'), other)).toEqual(['b-in']);
   });
 
-  it('spam (P21.02): outside Spam it reports, all in Spam takes back, a mixed or cross-mailbox selection offers neither', () => {
+  it('spam (P21.02): outside Spam it reports, all in Spam takes back, a mixed selection offers neither', () => {
     const offers = (...m: StoredMessage[]) => {
       const r = spamRequest(m, gmail);
-      return r && [r.targetFolderId, r.spam];
+      return r && [r.request.targets?.['acc-g'], r.request.spam];
     };
     expect(offers(at('g-all', 'g-inbox'), at('g-all'))).toEqual(['g-junk', true]);
     expect(offers(at('g-junk'), at('g-junk'))).toEqual(['g-inbox', false]);
     expect(offers(at('g-junk'), at('g-all'))).toBeNull();
-    expect(offers(at('g-all'), { ...at('b-in'), accountId: 'acc-b' })).toBeNull();
     expect(offers()).toBeNull();
     expect(spamRequest([at('g-all')], gmail.filter((f) => f.role !== 'junk'))).toBeNull();
+  });
+});
+
+describe('a selection over several mailboxes (P24.04)', () => {
+  const ROLES = { inbox: 'Inbox', archive: 'Archive', junk: 'Spam', trash: 'Trash', drafts: 'Drafts', all: 'All Mail' };
+  const NAMES = {
+    accounts: [
+      { accountId: 'a', address: 'deniz@kuzeyatolye.example' }, { accountId: 'g', address: 'deniz.aksoy@posta.example' }, { accountId: 'j', address: 'iletisim@kiyidernegi.example' },
+    ],
+    roles: ROLES,
+  };
+  const at = (id: string, path: string[], role?: FolderMeta['role']): FolderMeta => ({ ...folder(id, path.at(-1) ?? '', role), path });
+
+  /** One message of each account in its inbox (`a1`, `g1`, `j1`), `more` further ones of A in `extra`. */
+  async function three(o: { hidden?: boolean } = {}) {
+    const db = await memDb();
+    const store = await LocalStore.open({ db, profile: P, keyStore: new MemoryKeyStore() });
+    await store.upsertAccount(account('a'));
+    await store.upsertAccount({ ...account('g'), provider_preset: 'gmail' });
+    await store.upsertAccount({ ...account('j'), protocol: 'jmap', provider_preset: 'fastmail' });
+    await store.upsertFolders('a', [at('a-in', ['INBOX'], 'inbox'), at('a-ar', ['Archive'], 'archive'), at('a-ju', ['Junk'], 'junk'), at('a-tr', ['Trash'], 'trash'),
+      at('a-dr', ['Drafts'], 'drafts'), at('a-fa', ['Faturalar']), at('a-ve', ['Vergi'])]);
+    await store.upsertFolders('g', [at('g-in', ['INBOX'], 'inbox'), ...(o.hidden ? [] : [at('g-all', ['[Gmail]', 'All Mail'], 'all')]), at('g-ju', ['[Gmail]', 'Spam'], 'junk'),
+      at('g-tr', ['[Gmail]', 'Trash'], 'trash'), at('g-dr', ['[Gmail]', 'Drafts'], 'drafts'), at('g-fa', ['FATURALAR'])]);
+    await store.upsertFolders('j', [at('j-in', ['Inbox'], 'inbox'), at('j-ar', ['Archive'], 'archive'), at('j-ju', ['Junk'], 'junk'), at('j-tr', ['Trash'], 'trash'), at('j-fa', ['faturalar'])]);
+    const g = o.hidden ? ['g-in'] : ['g-in', 'g-all'];
+    await store.upsertMessages('a', [message('a1', iso(3), ['a-in']), message('a2', iso(2), ['a-fa'])]);
+    await store.upsertMessages('g', [message('g1', iso(4), g)]);
+    await store.upsertMessages('j', [message('j1', iso(5), ['j-in'])]);
+    const caller: MailStoreCaller = { call: (method, ...args) => (store[method] as (...x: unknown[]) => Promise<never>).apply(store, args) };
+    const folders = await store.listMailboxFolders();
+    const read = (...ids: string[]) => Promise.all(ids.map((id) => get(store, id)));
+    const menu = (messages: StoredMessage[]) => moveTargets(messages, folders, NAMES);
+    const entry = (messages: StoredMessage[], name: string) => {
+      const found = menu(messages).filter((x) => x.name === name);
+      expect(found.map((x) => x.name)).toEqual([name]);
+      return found[0] as ReturnType<typeof menu>[number];
+    };
+    const actions = async () => (await store.listActions()).map((x) => [x.accountId, x.kind, x.targetFolderId, x.messageIds]);
+    const places = async (...ids: string[]) => (await read(...ids)).map((m) => m.folderIds);
+    return { db, store, caller, folders, read, menu, entry, actions, places };
+  }
+
+  it('1: three messages go to Faturalar, each in its own mailbox', async () => {
+    const { caller, folders, read, entry, actions, places } = await three();
+    const messages = await read('a1', 'g1', 'j1');
+    const to = entry(messages, 'Faturalar');
+    expect([to.targets, to.missing]).toEqual([{ a: 'a-fa', g: 'g-fa', j: 'j-fa' }, []]);
+    const request = { kind: 'move', targets: to.targets } as const;
+    const r = await runBatch(caller, request, messages, ids);
+    expect([doneCount(r), r.failed]).toEqual([3, []]);
+    expect(await actions()).toEqual([['a', 'move', 'a-fa', ['a1']], ['g', 'move', 'g-fa', ['g1']], ['j', 'move', 'j-fa', ['j1']]]);
+    expect(await places('a1', 'g1', 'j1')).toEqual([['a-fa'], ['g-all', 'g-fa'], ['j-fa']]);
+    // what the open message shows before the store answers
+    expect(messages.map((m) => optimisticState(m, request, folders).folderIds)).toEqual([['a-fa'], ['g-all', 'g-fa'], ['j-fa']]);
+    expect(['a', 'g', 'j'].map((id) => destinationFolder(request, id, folders)?.folderId)).toEqual(['a-fa', 'g-fa', 'j-fa']);
+  });
+
+  it('2: one Undo brings all three back, before and after they were sent', async () => {
+    for (const sent of [false, true]) {
+      const { store, caller, read, entry, places } = await three();
+      const messages = await read('a1', 'g1', 'j1');
+      const r = await runBatch(caller, { kind: 'move', targets: entry(messages, 'Faturalar').targets }, messages, ids);
+      if (sent) await sendAll(store);
+      expect(await undoBatch(caller, r)).toEqual({ undone: 3, notUndone: 0, movingBack: sent ? 3 : 0, left: [] });
+      expect(await places('a1', 'g1', 'j1')).toEqual([['a-in'], ['g-all', 'g-in'], ['j-in']]);
+    }
+  });
+
+  it('3: where All Mail is hidden the label stays, and the undo names that mailbox only', async () => {
+    const { store, caller, read, entry, places } = await three({ hidden: true });
+    const messages = await read('a1', 'g1', 'j1');
+    const r = await runBatch(caller, { kind: 'move', targets: entry(messages, 'Faturalar').targets }, messages, ids);
+    await sendAll(store);
+    expect(await undoBatch(caller, r)).toEqual({ undone: 3, notUndone: 0, movingBack: 3, left: [], labelStays: ['g'] });
+    expect(await places('a1', 'j1')).toEqual([['a-in'], ['j-in']]);
+  });
+
+  it('4: a folder that a mailbox does not have is in the menu and names that mailbox; roles come first', async () => {
+    const { read, menu, entry } = await three();
+    const messages = await read('a1', 'g1');
+    expect(entry(messages, 'Vergi')).toMatchObject({ targets: { a: 'a-ve' }, missing: ['g'] });
+    // all are in the inbox: it is not offered. Archive of Gmail is All Mail (S2); a draft is not made by a move on Gmail (P22.32)
+    expect(menu(messages).map((x) => [x.name, x.missing])).toEqual([
+      ['Archive', []], ['All Mail', ['a']], ['Spam', []], ['Trash', []], ['Faturalar', []], ['Vergi', ['g']],
+    ]);
+    expect(entry(messages, 'Archive').targets).toEqual({ a: 'a-ar', g: 'g-all' });
+    // a mailbox that is not selected neither adds nor misses anything
+    expect(entry(await read('a1', 'j1'), 'Faturalar').targets).toEqual({ a: 'a-fa', j: 'j-fa' });
+  });
+
+  it('of one mailbox the menu is its own folders, none of them off', async () => {
+    const { read, menu } = await three();
+    expect(menu(await read('a1', 'a2')).map((x) => [x.key, x.targets, x.missing])).toEqual(
+      ['a-in', 'a-dr', 'a-ar', 'a-ju', 'a-tr', 'a-fa', 'a-ve'].map((id) => [id, { a: id }, []]));
+  });
+
+  it('5: a message that is in the folder already neither moves nor counts', async () => {
+    const { folders, read, entry } = await three();
+    const messages = await read('a1', 'a2', 'g1');
+    const request = { kind: 'move', targets: entry(messages, 'Faturalar').targets } as const;
+    expect(movedBy(request, messages, folders).map((m) => m.messageId)).toEqual(['a1', 'g1']);
+    // nothing would change anywhere: no entry
+    const { store, menu, read: again } = await three();
+    await store.upsertMessages('g', [message('g1', iso(4), ['g-fa', 'g-all'], { revision: 2 })]);
+    expect(menu(await again('a2', 'g1')).map((x) => x.name)).not.toContain('Faturalar');
+  });
+
+  it('6: Report spam and Not spam use the folders of each mailbox', async () => {
+    const { caller, folders, read, places } = await three();
+    const report = spamRequest(await read('a1', 'g1'), folders);
+    expect(report).toEqual({ request: { kind: 'move', targets: { a: 'a-ju', g: 'g-ju' }, spam: true }, missing: [] });
+    if (!report) return;
+    await runBatch(caller, report.request, await read('a1', 'g1'), ids);
+    expect(await places('a1', 'g1')).toEqual([['a-ju'], ['g-ju']]);
+    const back = spamRequest(await read('a1', 'g1'), folders);
+    expect(back).toEqual({ request: { kind: 'move', targets: { a: 'a-in', g: 'g-in' }, spam: false }, missing: [] });
+    if (!back) return;
+    await runBatch(caller, back.request, await read('a1', 'g1'), ids);
+    expect(await places('a1', 'g1')).toEqual([['a-in'], ['g-all', 'g-in']]);
+  });
+
+  it('6: a mailbox without a Spam folder is named; when none has one there is nothing to offer', async () => {
+    const { folders, read } = await three();
+    const without = folders.filter((f) => f.folderId !== 'g-ju');
+    expect(spamRequest(await read('a1', 'g1'), without)).toMatchObject({ request: { targets: { a: 'a-ju' } }, missing: ['g'] });
+    expect(spamRequest(await read('a1', 'g1'), folders.filter((f) => f.role !== 'junk'))).toBeNull();
+  });
+
+  it('7: one in Spam and one outside, or a draft among them: neither', async () => {
+    const { store, folders, read } = await three();
+    await store.upsertMessages('a', [message('a-spam', iso(1), ['a-ju']), message('a-draft', iso(1), ['a-dr'])]);
+    expect(spamRequest(await read('a-spam', 'g1'), folders)).toBeNull();
+    expect(spamRequest(await read('g1', 'a-draft'), folders)).toBeNull();
+  });
+
+  it('8: 250 messages of three mailboxes are chunks of at most 100 each, one result and one Undo', async () => {
+    const { store, caller, read, entry } = await three();
+    const make = (account: string, count: number, folders: string[]) => Array.from({ length: count }, (_, i) => message(`${account}-n${i}`, iso(i), folders));
+    await store.upsertMessages('a', make('a', 120, ['a-in']));
+    await store.upsertMessages('g', make('g', 101, ['g-in', 'g-all']));
+    await store.upsertMessages('j', make('j', 29, ['j-in']));
+    const messages = await read(...[['a', 120], ['g', 101], ['j', 29]].flatMap(([x, count]) => Array.from({ length: Number(count) }, (_, i) => `${x}-n${i}`)));
+    const r = await runBatch(caller, { kind: 'move', targets: entry(messages, 'Faturalar').targets }, messages, ids);
+    expect(r.queued.map((c) => [c.accountId, c.messageIds.length])).toEqual([['a', 100], ['a', 20], ['g', 100], ['g', 1], ['j', 29]]);
+    expect([doneCount(r), r.total]).toEqual([250, 250]);
+    expect(await undoBatch(caller, r)).toEqual({ undone: 250, notUndone: 0, movingBack: 0, left: [] });
+    expect(await store.listActions()).toEqual([]);
+  });
+
+  it('9: a message named twice moves once; one that sync removed meanwhile fails alone', async () => {
+    const { store, caller, read, entry, actions } = await three();
+    const [a1, g1, j1] = await read('a1', 'g1', 'j1') as [StoredMessage, StoredMessage, StoredMessage];
+    const targets = entry([a1, g1, j1], 'Faturalar').targets;
+    await store.removeMessages(['g1']);
+    const r = await runBatch(caller, { kind: 'move', targets }, [a1, g1, j1, a1], ids);
+    expect([r.total, doneCount(r), r.failed]).toEqual([3, 2, [{ accountId: 'g', messageIds: ['g1'], reason: 'gone' }]]);
+    expect(await actions()).toEqual([['a', 'move', 'a-fa', ['a1']], ['j', 'move', 'j-fa', ['j1']]]);
+  });
+
+  it('13: where the folder was deleted a moment ago the messages fail with a reason; Undo works for the others', async () => {
+    const { db, caller, read, entry, places } = await three();
+    const messages = await read('a1', 'g1', 'j1');
+    const targets = entry(messages, 'Faturalar').targets;
+    db.exec("DELETE FROM folders WHERE folder_id = 'g-fa'"); // the sync read `folder.deleted`
+    const r = await runBatch(caller, { kind: 'move', targets }, messages, ids);
+    expect([doneCount(r), r.failed]).toEqual([2, [{ accountId: 'g', messageIds: ['g1'], reason: 'gone' }]]);
+    expect(await places('a1', 'g1', 'j1')).toEqual([['a-fa'], ['g-all', 'g-in'], ['j-fa']]);
+    expect(await undoBatch(caller, r)).toEqual({ undone: 2, notUndone: 0, movingBack: 0, left: [] });
+    expect(await places('a1', 'g1', 'j1')).toEqual([['a-in'], ['g-all', 'g-in'], ['j-in']]);
+  });
+
+  it('two folders of one mailbox with the same name stay apart, each off for the others', async () => {
+    const { store, read } = await three();
+    await store.upsertFolders('a', [at('a-p1', ['Projeler']), at('a-p2', ['PROJELER'])]);
+    await store.upsertFolders('g', [at('g-p', ['projeler'])]);
+    const rows = moveTargets(await read('a1', 'g1'), await store.listMailboxFolders(), NAMES).filter((x) => /^projeler/i.test(x.name));
+    expect(rows.map((x) => [x.targets, x.missing]).sort((x, y) => JSON.stringify(x).localeCompare(JSON.stringify(y)))).toEqual([
+      [{ a: 'a-p1' }, ['g']], [{ a: 'a-p2' }, ['g']], [{ g: 'g-p' }, ['a']],
+    ]);
+    expect(new Set(rows.map((x) => x.name)).size).toBe(3);
+  });
+
+  it('a list or search asks for the folder of its own mailbox', async () => {
+    const { folders } = await three();
+    const spam = { kind: 'move', targets: { a: 'a-ju', g: 'g-ju' }, spam: true } as const;
+    const label = { kind: 'move', targets: { a: 'a-fa', g: 'g-fa' } } as const;
+    expect([spam, label].map((r) => leavesSearch(r, {}, folders))).toEqual([true, false]);
+    expect(leavesList(label, { accountId: 'a', folderId: 'a-fa' }, folders)).toBe(false);
+    expect(leavesList(label, { accountId: 'a', folderId: 'a-in' }, folders)).toBe(true);
+    expect(leavesList(label, { accountId: 'g', folderId: 'g-fa' }, folders)).toBe(false);
+    expect(leavesList(label, null, folders)).toBe(true);
   });
 });
 

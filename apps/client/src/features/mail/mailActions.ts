@@ -11,22 +11,24 @@
 //     and an action that failed at the provider (P20.21) or whose answer was lost (P20.24) is restored too: it, or a
 //     part of it, may be done;
 //   - the mark-read preference decides whether opening a message marks it read: at once, after a short delay, or never.
-import type { MailActionKind } from '../../generated/api';
+import type { FolderRole, MailActionKind } from '../../generated/api';
+import { groupFolders } from '../../store/folderGroups';
 import type { StoredMessage } from '../../store/localStore';
 import type { MailStoreCaller } from '../../store/mailbox';
-import type { MailboxFolder } from '../../store/mailboxes';
+import { FOLDER_ROLE_ORDER, type MailboxFolder, compareNames } from '../../store/mailboxes';
 import type { SearchQuery } from '../../store/search';
 import { MAX_ACTION_MESSAGES, type PriorState, applyIntent, rolesOf } from '../../store/outboxApply';
+
+/** One folder per mailbox, by account ID. */
+export type FolderTargets = Readonly<Record<string, string>>;
 
 /** What the user asked for (one desired state; never a toggle). */
 export interface ActionRequest {
   kind: MailActionKind;
   /** set_read / set_flagged: the desired value. */
   value?: boolean;
-  /** move: the destination folder (it belongs to one mailbox). */
-  targetFolderId?: string;
-  /** move: the mailbox of the destination folder. */
-  targetAccountId?: string;
+  /** move: the destination folder of each mailbox, by account ID (P24.04). A message of any other mailbox does not move. */
+  targets?: FolderTargets;
   /** move: the user reported spam (true) or took it back (false); only the words differ from any other move. */
   spam?: boolean;
 }
@@ -100,14 +102,15 @@ function reasonOf(e: unknown): FailReason {
 /**
  * Commits a batch chunk by chunk. A chunk the store refuses (a message that sync removed meanwhile, a folder gone)
  * fails alone; when one message of a chunk is gone, the rest of the chunk is retried without it once, so the result
- * names exactly the messages that could not change. A move only applies to the mailbox that owns the folder.
+ * names exactly the messages that could not change. A move goes to the folder of each message's own mailbox; one without a
+ * target does not move.
  */
 export async function runBatch(store: MailStoreCaller, request: ActionRequest, messages: readonly StoredMessage[],
   newId: () => string = () => crypto.randomUUID()): Promise<BatchResult> {
   const chunks = splitBatch(messages);
   const result: BatchResult = { request, total: chunks.reduce((n, c) => n + c.messages.length, 0), queued: [], failed: [] };
   for (const chunk of chunks) {
-    if (request.kind === 'move' && chunk.accountId !== request.targetAccountId) {
+    if (request.kind === 'move' && request.targets?.[chunk.accountId] === undefined) {
       result.failed.push({ accountId: chunk.accountId, messageIds: chunk.messages.map((m) => m.messageId), reason: 'other_mailbox' });
       continue;
     }
@@ -120,11 +123,12 @@ async function commitChunk(store: MailStoreCaller, request: ActionRequest, accou
   newId: () => string, result: BatchResult, split: boolean): Promise<void> {
   const actionId = newId();
   const messageIds = messages.map((m) => m.messageId);
+  const targetFolderId = request.targets?.[accountId];
   try {
     await store.call('enqueueAction', {
       actionId, accountId, kind: request.kind, messageIds,
       ...(request.value === undefined ? {} : { value: request.value }),
-      ...(request.targetFolderId === undefined ? {} : { targetFolderId: request.targetFolderId }),
+      ...(targetFolderId === undefined ? {} : { targetFolderId }),
     });
     result.queued.push({ actionId, accountId, messageIds, prior: messages.map(priorOf) });
   } catch (e) {
@@ -146,8 +150,8 @@ export interface UndoResult {
   movingBack: number;
   /** The messages not undone, per mailbox. */
   left: { accountId: string; count: number }[];
-  /** Those of `movingBack` that keep the label the move gave them: it cannot be taken away (P22.33). */
-  labelStays?: number;
+  /** The mailboxes where messages of `movingBack` keep the label the move gave them: it cannot be taken away (P22.33). */
+  labelStays?: string[];
 }
 
 /**
@@ -160,18 +164,19 @@ export async function undoBatch(store: MailStoreCaller, r: BatchResult): Promise
   const moves = r.request.kind !== 'set_read' && r.request.kind !== 'set_flagged';
   let undone = 0;
   let movingBack = 0;
-  let labelled = 0;
+  const labelled = new Set<string>();
   const left = new Map<string, number>();
   for (const c of [...r.queued].reverse()) {
     let restored = 0;
+    const targetFolderId = r.request.targets?.[c.accountId];
     try {
       const { outcome, actions, labelStays } = await store.call('undoAction', {
         actionId: c.actionId, accountId: c.accountId, kind: r.request.kind, prior: c.prior,
-        ...(r.request.targetFolderId === undefined ? {} : { targetFolderId: r.request.targetFolderId }),
+        ...(targetFolderId === undefined ? {} : { targetFolderId }),
       });
       restored = outcome === 'compensated' ? new Set(actions.flatMap((a) => a.messageIds)).size : c.messageIds.length;
       if (moves && outcome === 'compensated') movingBack += restored;
-      labelled += labelStays?.length ?? 0;
+      if (labelStays && labelStays.length > 0) labelled.add(c.accountId);
     } catch {
       // nothing of this chunk was undone
     }
@@ -184,7 +189,7 @@ export async function undoBatch(store: MailStoreCaller, r: BatchResult): Promise
     notUndone: [...left.values()].reduce((n, c) => n + c, 0),
     movingBack,
     left: [...left].map(([accountId, count]) => ({ accountId, count })),
-    ...(labelled === 0 ? {} : { labelStays: labelled }),
+    ...(labelled.size === 0 ? {} : { labelStays: [...labelled] }),
   };
 }
 
@@ -200,7 +205,7 @@ export function destinationFolder(r: ActionRequest, accountId: string, folders: 
     case 'archive':
       return own.find((f) => f.role === 'archive') ?? own.find((f) => f.folderId === rolesIn(own).all);
     case 'move':
-      return own.find((f) => f.folderId === r.targetFolderId);
+      return own.find((f) => f.folderId === r.targets?.[accountId]);
     default:
       return undefined;
   }
@@ -215,16 +220,16 @@ export function destinationFolder(r: ActionRequest, accountId: string, folders: 
  */
 export function leavesList(r: ActionRequest, folder: { accountId: string; folderId: string } | null, folders: readonly MailboxFolder[] = []): boolean {
   if (r.kind === 'set_read' || r.kind === 'set_flagged') return false;
-  const folderId = folder?.folderId ?? null;
-  if (folderId !== null) {
-    const roles = rolesIn(folders.filter((f) => f.accountId === folder?.accountId));
+  if (folder !== null) {
+    const { accountId, folderId } = folder;
+    const roles = rolesIn(folders.filter((f) => f.accountId === accountId));
     if (roles.all !== null) {
       const listed = { seen: false, flagged: false, folders: roles.alone.has(folderId) ? [folderId] : [folderId, roles.all] };
-      return !applyIntent(listed, intentOf(r), roles).folders.includes(folderId);
+      return !applyIntent(listed, intentOf(r, accountId), roles).folders.includes(folderId);
     }
   }
   if (r.kind === 'archive' || r.kind === 'trash') return true;
-  return r.targetFolderId !== folderId;
+  return folder === null || r.targets?.[folder.accountId] !== folder.folderId;
 }
 
 /**
@@ -234,8 +239,8 @@ export function leavesList(r: ActionRequest, folder: { accountId: string; folder
 export function leavesSearch(r: ActionRequest, query: Pick<SearchQuery, 'accountId' | 'folderId' | 'includeJunkTrash'>, folders: readonly MailboxFolder[]): boolean {
   if (query.folderId !== undefined && query.accountId !== undefined) return leavesList(r, { accountId: query.accountId, folderId: query.folderId }, folders);
   if (query.includeJunkTrash) return false;
-  const role = folders.find((f) => f.folderId === r.targetFolderId)?.role;
-  return r.kind === 'trash' || (r.kind === 'move' && (role === 'trash' || role === 'junk'));
+  // the folders of one move have the same role in every mailbox
+  return r.kind === 'trash' || (r.kind === 'move' && folders.some((f) => (f.role === 'trash' || f.role === 'junk') && r.targets?.[f.accountId] === f.folderId));
 }
 
 /**
@@ -244,15 +249,16 @@ export function leavesSearch(r: ActionRequest, query: Pick<SearchQuery, 'account
  */
 export function leavesView(r: ActionRequest, view: 'starred' | 'sent', m: StoredMessage, folders: readonly MailboxFolder[]): boolean {
   const own = folders.filter((f) => f.accountId === m.accountId);
-  // a folder of another mailbox: the message does not move (runBatch)
-  if (r.kind === 'move' && !own.some((f) => f.folderId === r.targetFolderId)) return false;
+  // no folder of its mailbox: the message does not move (runBatch)
+  if (r.kind === 'move' && !own.some((f) => f.folderId === r.targets?.[m.accountId])) return false;
   const roles = rolesIn(own);
-  const then = applyIntent({ seen: m.flags.seen, flagged: m.flags.flagged, folders: [...m.folderIds] }, intentOf(r), roles);
+  const then = applyIntent({ seen: m.flags.seen, flagged: m.flags.flagged, folders: [...m.folderIds] }, intentOf(r, m.accountId), roles);
   if (view === 'sent') return !own.some((f) => f.role === 'sent' && then.folders.includes(f.folderId));
   return !then.flagged || then.folders.length === 0 || then.folders.some((id) => roles.alone.has(id));
 }
 
-const intentOf = (r: ActionRequest) => ({ kind: r.kind, value: r.value ?? null, targetFolderId: r.targetFolderId ?? null });
+/** What the action asks for in one mailbox. */
+const intentOf = (r: ActionRequest, accountId: string) => ({ kind: r.kind, value: r.value ?? null, targetFolderId: r.targets?.[accountId] ?? null });
 
 /**
  * The messages an archive, a delete or a move would take somewhere else (P22.17): Delete in Trash and Archive in Archive change
@@ -260,8 +266,14 @@ const intentOf = (r: ActionRequest) => ({ kind: r.kind, value: r.value ?? null, 
  * the server refuses it there (P23.06). Before the folders are known every message counts.
  */
 export function movedBy(r: ActionRequest, targets: readonly StoredMessage[], folders: readonly MailboxFolder[]): StoredMessage[] {
+  const moves = mover(folders);
+  return targets.filter((m) => moves(r, m));
+}
+
+/** Whether an archive, a delete or a move takes a message somewhere else; the folders are looked at once per mailbox. */
+function mover(folders: readonly MailboxFolder[]): (r: ActionRequest, m: StoredMessage) => boolean {
   const roles = new Map<string, ReturnType<typeof rolesIn> | null>();
-  return targets.filter((m) => {
+  return (r, m) => {
     let own = roles.get(m.accountId);
     if (own === undefined) {
       const list = folders.filter((f) => f.accountId === m.accountId);
@@ -271,11 +283,11 @@ export function movedBy(r: ActionRequest, targets: readonly StoredMessage[], fol
     if (own === null) return true;
     if (r.kind === 'archive' && own.archive === null && own.all === null) return false;
     return foldersAfter(r, m, own).join('\n') !== [...m.folderIds].sort().join('\n');
-  });
+  };
 }
 
 const foldersAfter = (r: ActionRequest, m: StoredMessage, roles: ReturnType<typeof rolesIn>): string[] =>
-  applyIntent({ seen: false, flagged: false, folders: [...m.folderIds].sort() }, intentOf(r), roles).folders;
+  applyIntent({ seen: false, flagged: false, folders: [...m.folderIds].sort() }, intentOf(r, m.accountId), roles).folders;
 
 /** A draft at the provider: nobody sent it, so it is not answered, reported as spam or waited for (P22.32). */
 export const isDraft = (m: StoredMessage, folders: readonly MailboxFolder[]): boolean =>
@@ -284,29 +296,91 @@ export const isDraft = (m: StoredMessage, folders: readonly MailboxFolder[]): bo
 /** What a label account's own state shows as folders: a star, a draft and a sent mail are not made by a move (P22.32). */
 const STATE_ROLES: readonly MailboxFolder['role'][] = ['flagged', 'drafts', 'sent'];
 
-/** The folders a move of `targets` can go to: those of their one mailbox where it would change something. */
-export function moveTargets(targets: readonly StoredMessage[], folders: readonly MailboxFolder[]): MailboxFolder[] {
-  const accountId = targets[0]?.accountId;
-  if (targets.some((m) => m.accountId !== accountId)) return [];
-  const own = folders.filter((f) => f.accountId === accountId);
-  return own.filter((f) => !(f.labels === true && STATE_ROLES.includes(f.role)) && movedBy({ kind: 'move', targetFolderId: f.folderId }, targets, own).length > 0);
+/** One entry of the Move menu: a folder in each mailbox of the messages (P24.04). */
+export interface MoveTarget {
+  /** The folder ID when the messages are of one mailbox, else the key of the row (`groupFolders`) or `role:<role>`. */
+  key: string;
+  name: string;
+  role: FolderRole | null;
+  targets: FolderTargets;
+  /** The mailboxes of the messages that do not have it; with one the entry is shown and cannot be chosen. */
+  missing: readonly string[];
+}
+
+/** The mailboxes in their order, with the address each is called by, and how the screen calls a role. */
+export interface MoveNames {
+  accounts: readonly { accountId: string; address: string }[];
+  roles: Partial<Record<FolderRole, string>>;
+}
+
+/** The boxes every mailbox may have: `groupFolders` has no row for them. */
+const MOVE_BOXES = ['inbox', 'archive', 'junk', 'trash'] as const;
+
+/**
+ * Where a move of `targets` can go, in the order of the menu. Of one mailbox: its folders where it would change something. Of
+ * several (P24.04): the rows of `groupFolders` over these mailboxes and Inbox, Archive, Spam and Trash by their role, where
+ * Archive of a label account is All Mail, as in the shared Archive. One that a mailbox does not have is in the list all the
+ * same and names it (`missing`): a move never works for a part of the selection by design.
+ */
+export function moveTargets(targets: readonly StoredMessage[], folders: readonly MailboxFolder[], names: MoveNames = { accounts: [], roles: {} }): MoveTarget[] {
+  const selected = new Set(targets.map((m) => m.accountId));
+  const own = folders.filter((f) => selected.has(f.accountId));
+  const moves = mover(own);
+  const changes = (to: FolderTargets) => targets.some((m) => moves({ kind: 'move', targets: to }, m));
+  const closed = (f: MailboxFolder) => f.labels === true && STATE_ROLES.includes(f.role);
+  if (selected.size <= 1) {
+    return own.filter((f) => !closed(f))
+      .map((f) => ({ key: f.folderId, name: f.name, role: f.role, targets: { [f.accountId]: f.folderId }, missing: [] }))
+      .filter((x) => changes(x.targets));
+  }
+  const accounts = [...names.accounts.filter((a) => selected.has(a.accountId)),
+    ...[...selected].filter((id) => !names.accounts.some((a) => a.accountId === id)).map((accountId) => ({ accountId, address: accountId }))];
+  const entry = (key: string, name: string, role: FolderRole | null, to: FolderTargets): MoveTarget =>
+    ({ key, name, role, targets: to, missing: accounts.flatMap((a) => (to[a.accountId] === undefined ? [a.accountId] : [])) });
+  const boxes = MOVE_BOXES.flatMap((role) => {
+    const first = own.find((f) => f.role === role);
+    if (!first) return [];
+    const to = accounts.flatMap(({ accountId }) => {
+      const f = role === 'archive' ? destinationFolder({ kind: 'archive' }, accountId, own) : own.find((x) => x.accountId === accountId && x.role === role);
+      return f ? [[accountId, f.folderId] as const] : [];
+    });
+    return [entry(`role:${role}`, names.roles[role] ?? first.name, role, Object.fromEntries(to))];
+  });
+  const shut = new Set(own.filter(closed).map((f) => `${f.accountId} ${f.folderId}`));
+  const rows = groupFolders(own, accounts, names.roles)
+    .filter((g) => !g.members.some((m) => shut.has(`${m.accountId} ${m.folderId}`)))
+    .map((g) => entry(g.key, g.name, g.role, Object.fromEntries(g.members.map((m) => [m.accountId, m.folderId]))));
+  const rank = (role: FolderRole | null) => (role === null ? FOLDER_ROLE_ORDER.length : FOLDER_ROLE_ORDER.indexOf(role));
+  return [...boxes, ...rows].filter((x) => x.missing.length > 0 || changes(x.targets))
+    .sort((a, b) => rank(a.role) - rank(b.role) || compareNames(a.name, b.name) || (a.key < b.key ? -1 : 1));
+}
+
+/** "Report spam" or "Not spam" for a selection. */
+export interface SpamOffer {
+  request: ActionRequest;
+  /** The mailboxes without the folder it needs: with one it is shown and cannot be chosen. */
+  missing: readonly string[];
 }
 
 /**
- * "Report spam" (P21.02): a move to the Spam folder of the targets' one mailbox, for targets outside it; "Not spam": a
- * move to its inbox, for targets that are all in Spam. Null = neither is offered, nor for a draft. Nothing tells the provider's filter.
+ * "Report spam" (P21.02): a move to the Spam folder of each message's own mailbox (P24.04), for targets outside it; "Not
+ * spam": a move to the inboxes, for targets that are all in Spam. Null = neither is offered: a mixed selection, a draft in
+ * it, or no mailbox of it has the folder. Nothing tells the provider's filter.
  */
-export function spamRequest(targets: readonly StoredMessage[], folders: readonly MailboxFolder[]): ActionRequest | null {
-  const accountId = targets[0]?.accountId;
-  if (accountId === undefined || targets.some((m) => m.accountId !== accountId || isDraft(m, folders))) return null;
-  const folderOf = (role: MailboxFolder['role']) => folders.find((f) => f.accountId === accountId && f.role === role)?.folderId;
-  const junk = folderOf('junk');
-  if (junk === undefined) return null;
-  const inJunk = targets.filter((m) => m.folderIds.includes(junk)).length;
-  if (inJunk === 0) return { kind: 'move', targetFolderId: junk, targetAccountId: accountId, spam: true };
-  const inbox = folderOf('inbox');
-  return inJunk === targets.length && inbox !== undefined
-    ? { kind: 'move', targetFolderId: inbox, targetAccountId: accountId, spam: false } : null;
+export function spamRequest(targets: readonly StoredMessage[], folders: readonly MailboxFolder[]): SpamOffer | null {
+  if (targets.length === 0 || targets.some((m) => isDraft(m, folders))) return null;
+  const junk = new Set(folders.filter((f) => f.role === 'junk').map((f) => `${f.accountId} ${f.folderId}`));
+  const inJunk = targets.filter((m) => m.folderIds.some((id) => junk.has(`${m.accountId} ${id}`))).length;
+  if (inJunk > 0 && inJunk < targets.length) return null;
+  const spam = inJunk === 0;
+  const accounts = [...new Set(targets.map((m) => m.accountId))];
+  const to = accounts.flatMap((id) => {
+    const f = folders.find((x) => x.accountId === id && x.role === (spam ? 'junk' : 'inbox'));
+    return f ? [[id, f.folderId] as const] : [];
+  });
+  if (to.length === 0) return null;
+  const found = Object.fromEntries(to);
+  return { request: { kind: 'move', targets: found, spam }, missing: accounts.filter((id) => found[id] === undefined) };
 }
 
 /** The row that opens when the open one leaves `rows` (newest first): the next older one that stays, else the newer one. */

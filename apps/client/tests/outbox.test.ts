@@ -696,6 +696,32 @@ describe('outbox and optimistic projection (P6.05)', () => {
     expect(await store.listActions(ACC)).toEqual([]);
   });
 
+  it('two devices move the same message: both show the place the server applied last (P24.04)', async () => {
+    for (const ours of ['first', 'last'] as const) {
+      const { b, store, engine, outbox, ms, work, trash, clock } = await setup();
+      const m = idOf(ms, 0);
+      // this device puts it in the folder, the other one in Trash
+      await store.enqueueAction({ accountId: ACC, kind: 'move', targetFolderId: work.folder_id, messageIds: [m] }, NOW);
+      if (ours === 'last') b.move(m, [trash.folder_id]);
+      await outbox.flush();
+      if (ours === 'first') b.move(m, [trash.folder_id]);
+      const other = await crashable();
+      const place = ours === 'last' ? work.folder_id : trash.folder_id;
+      await engine.sync(ACC);
+      await outbox.poll();
+      clock.advance(30_000);
+      await outbox.feedRead(ACC, clock.now());
+      await engine.sync(ACC);
+      await new SyncEngine({ api: b, store: other.store }).sync(ACC);
+      for (const s of [store, other.store]) {
+        const rows = (await visible(s)).filter((x) => x.id === m);
+        expect(rows.map((x) => x.folders), ours).toEqual([[place]]);
+        expect((await s.getMessage(m))?.pending).toBe(false);
+      }
+      expect(await store.listActions(ACC)).toEqual([]);
+    }
+  });
+
   it('an accepted action is not reconciled early while an earlier one on the same message is still open', async () => {
     const { b, store, engine, outbox, ms, clock } = await setup();
     const m = idOf(ms, 0);

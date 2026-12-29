@@ -5,12 +5,19 @@
 // two folders with the same role, or a folder that is already called like that, keep the provider's names. Display only:
 // the stored name and the provider's folder do not change (I-07).
 import type { Translate } from '../../i18n/I18nProvider';
+import type { FolderRole } from '../../generated/api';
 import type { MessageKey } from '../../i18n';
 import { inboxIsPrefix, ownPath } from '../../store/folderGroups';
-import { type MailboxFolder, sortFolders } from '../../store/mailboxes';
+import { FOLDER_ROLE_ORDER, type MailboxFolder, sortFolders } from '../../store/mailboxes';
 import { foldText } from '../commands/palette';
 
 const plain = (name: string) => name.replace(/^\[(?:Gmail|Google Mail)\]\/(?=.)/, '');
+
+const roleName = (role: FolderRole, t: Translate) => t(`mail.folder.role.${role}` as MessageKey);
+
+/** How the screen calls the folders with a role (`groupFolders`, `moveTargets`). */
+export const roleNames = (t: Translate): Partial<Record<FolderRole, string>> =>
+  Object.fromEntries(FOLDER_ROLE_ORDER.map((role) => [role, roleName(role, t)]));
 
 /** The folders with their names on screen, in `sortFolders` order inside each mailbox. */
 export function displayFolders(folders: readonly MailboxFolder[], t: Translate): MailboxFolder[] {
@@ -32,7 +39,7 @@ export function displayFolders(folders: readonly MailboxFolder[], t: Translate):
   const named = folders.map((f) => {
     const own = short(f);
     if (f.role !== null && roles(f, f.role) === 1) {
-      const localized = t(`mail.folder.role.${f.role}` as MessageKey);
+      const localized = roleName(f.role, t);
       const taken = names(f, foldText(localized)) - (foldText(own) === foldText(localized) ? 1 : 0);
       if (taken === 0) return { ...f, name: localized };
     }

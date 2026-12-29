@@ -212,7 +212,7 @@ describe('spam (P21.02b)', () => {
     ]);
   }, TIMEOUT);
 
-  it('no button without a Spam folder or across mailboxes', async () => {
+  it('no button without a Spam folder; over two mailboxes it is there (P24.04)', async () => {
     const none = await start({ junk: false });
     await none.open('m-b');
     await none.shown(`${IN_READER} [data-action="archive"]`);
@@ -227,6 +227,6 @@ describe('spam (P21.02b)', () => {
     await two.shown(`${IN_LIST} [data-action="spam"]`);
     await two.press('[data-select="n-a"]');
     await two.shown(`${IN_LIST} [data-action="snooze"]`);
-    expect(two.has(`${IN_LIST} [data-action="spam"]`)).toBe(false);
+    expect(two.el.querySelector<HTMLButtonElement>(`${IN_LIST} [data-action="spam"]`)?.disabled).toBe(false);
   }, TIMEOUT);
 });

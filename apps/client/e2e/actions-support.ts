@@ -10,6 +10,7 @@
 //     the scenario once more on a fresh page (withSecondOpinion, e2e/perf-gate.ts: a load spike of the shared host only
 //     adds time); it fails when the fresh run is over budget too. Any other failure fails at once;
 //   * undo cancels the pending action: the outbox no longer holds it and the message is back;
+//   * a move over three mailboxes (P24.04) is one action per mailbox, each to its own folder, within the same 50 ms;
 //   * a batch across mailboxes is one action per mailbox; a message removed by sync meanwhile fails alone and the
 //     notice says how many changed and why the rest did not (partial success);
 //   * opening a message renders from the local cache without asking the backend; an uncached body shows a skeleton,
@@ -42,14 +43,15 @@ const h = <T,>(page: Page, fn: (x: Harness) => T | Promise<T>) =>
 const outbox = async (page: Page) => (await h(page, (x) => x.actions())).map((a) => [a.kind, a.accountId, a.messageIds, a.value ?? a.targetFolderId, a.state]);
 const rowIds = (page: Page) => page.locator('.inbox-row').evaluateAll((els) => els.map((e) => e.getAttribute('data-message-id')));
 
-async function open(page: Page, url: string): Promise<string[]> {
+const TWO = ['b1', 'a1', 'a2', 'a3', 'a4', 'b2'];
+async function open(page: Page, url: string, rows = TWO): Promise<string[]> {
   const errors: string[] = [];
   page.on('pageerror', (e) => errors.push(e.message));
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.goto(url);
   await expect(page.locator('#app-root')).toHaveAttribute('data-seeded', 'true', { timeout: 20_000 });
   await page.locator('.tree-item[data-view="all"]').click();
-  await expect.poll(() => rowIds(page)).toEqual(['b1', 'a1', 'a2', 'a3', 'a4', 'b2']);
+  await expect.poll(() => rowIds(page)).toEqual(rows);
   return errors;
 }
 
@@ -164,8 +166,12 @@ export const SCENARIOS: { name: string; timed?: true; run: (page: Page, url: Har
   const errors = await open(page, url('?markRead=manual'));
   for (const id of ['b1', 'a3', 'a4']) await select(page, id);
   await expect(page.locator(`${LIST_BAR} [data-count="selected"]`)).toHaveText('Selected: 3');
-  // two mailboxes selected: no move menu (a folder belongs to one mailbox)
-  await expect(page.locator(`${LIST_BAR} [data-action="move"]`)).toHaveCount(0);
+  // two mailboxes selected (P24.04): a folder that only one of them has is in the menu, off, and says so
+  await page.locator(`${LIST_BAR} [data-action="move"]`).click();
+  const only = page.locator('.menu-search [role="option"]', { hasText: 'Projeler/2026' });
+  await expect(only).toHaveAttribute('aria-disabled', 'true');
+  await expect(only.locator('small')).toHaveText('Not in fastmail');
+  await page.keyboard.press('Escape');
   // sync removed a4 at the provider while it was still on screen
   await h(page, (x) => x.removeMessages(['a4']));
   await page.locator(`${LIST_BAR} [data-action="archive"]`).click();
@@ -182,6 +188,28 @@ export const SCENARIOS: { name: string; timed?: true; run: (page: Page, url: Har
   await expect(notice.locator('[role="status"]')).toHaveText('Undone');
   await expect.poll(() => outbox(page)).toEqual([]);
   await expect.poll(() => rowIds(page)).toEqual(['b1', 'a1', 'a2', 'a3', 'b2']);
+  expect(errors).toEqual([]);
+} },
+
+{
+  name: 'a move over three mailboxes: the rows leave within 50 ms, each message to its own folder, one Undo (P24.04)',
+  timed: true,
+  run: async (page: Page, url: HarnessUrl) => {
+  const errors = await open(page, url('?markRead=manual&three'), ['b1', 'c1', 'a1', 'a2', 'a3', 'a4', 'b2']);
+  await withinBudget(async () => {
+    for (const id of ['b1', 'c1', 'a1']) await select(page, id);
+    await page.locator(`${LIST_BAR} [data-action="move"]`).click();
+    await expect(page.locator('.menu-search [role="option"]', { hasText: /^faturalar$/i })).toBeInViewport({ ratio: 1 });
+  }, () => feedback(page, { click: `[data-folder-target='path:["faturalar"]']` }, '.inbox-row:is([data-message-id="b1"], [data-message-id="c1"], [data-message-id="a1"])', true));
+  const notice = page.locator('.mail-notice');
+  await expect(notice.locator('[role="status"]')).toHaveText('Moved: 3 messages');
+  await expect.poll(() => outbox(page)).toEqual([
+    ['move', 'acc-a', ['a1'], 'a-fa', 'QUEUED'], ['move', 'acc-b', ['b1'], 'b-fa', 'QUEUED'], ['move', 'acc-c', ['c1'], 'c-fa', 'QUEUED'],
+  ]);
+  await notice.locator('[data-action="undo"]').click();
+  await expect(notice.locator('[role="status"]')).toHaveText('Undone');
+  await expect.poll(() => outbox(page)).toEqual([]);
+  await expect.poll(() => rowIds(page)).toEqual(['b1', 'c1', 'a1', 'a2', 'a3', 'a4', 'b2']);
   expect(errors).toEqual([]);
 } },
 

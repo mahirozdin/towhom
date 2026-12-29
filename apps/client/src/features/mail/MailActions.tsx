@@ -10,17 +10,18 @@ import { arrowLeft, x } from '../../design/icons/entry';
 import {
   alarmClock, archive, chevronDown, chevronUp, clock, code, ellipsis, folderInput, forward, list, mail, mailOpen, mailX, octagonAlert, reply, replyAll, star, trash2,
 } from '../../design/icons/mail';
-import { type Translate, useT } from '../../i18n/I18nProvider';
+import { type Translate, useLocale, useT } from '../../i18n/I18nProvider';
 import type { StoredMessage } from '../../store/localStore';
 import type { MailboxFolder } from '../../store/mailboxes';
 import type { CommandId } from '../commands/shortcuts';
+import { roleNames } from './folderNames';
 import { FolderList, MoveMenu, type MoveMenuControl } from './MoveMenu';
 import { ReminderMenu, type ReminderMenuControl } from '../reminders/Reminders';
 import type { MessageTools } from './messageTools';
 import { useLeaveAfter } from '../shell/useLeaveAfter';
 import {
-  type ActionRequest, type BatchResult, type UndoResult, actionLabel,
-  destinationFolder, doneCount, failedCount, isDraft, moveTargets, movedBy, spamRequest,
+  type ActionRequest, type BatchResult, type MoveTarget, type UndoResult, actionLabel,
+  type MoveNames, destinationFolder, doneCount, failedCount, isDraft, moveTargets, movedBy, spamRequest,
 } from './mailActions';
 
 /** How much of the reader's bar has room (p22-design.md, P22.04a): what does not stand in it comes first in its More menu. */
@@ -119,7 +120,7 @@ export function ActionBar({ message, size, folders, onAction, move, reminders, t
     size === 'short' ? steps.map((s) => item(s.action, s.label, s.icon, () => s.run?.(), { ...s.keys, disabled: s.run === null })) : [],
     [
       ...(can && reminders && !isDraft(message, folders) ? [item('follow-up', t('reminders.action.followup'), clock, () => reminders.start('followup'))] : []),
-      ...(can && spam ? [item(spam.spam ? 'spam' : 'not-spam', t(spam.spam ? 'mail.actions.spam' : 'mail.actions.notSpam'), octagonAlert, () => act(spam))] : []),
+      ...(can && spam ? [item(spam.request.spam ? 'spam' : 'not-spam', t(spam.request.spam ? 'mail.actions.spam' : 'mail.actions.notSpam'), octagonAlert, () => act(spam.request))] : []),
       ...(offered?.unsubscribe ?? []),
     ],
     offered?.view ?? [],
@@ -135,8 +136,7 @@ export function ActionBar({ message, size, folders, onAction, move, reminders, t
           <>
             <LeaveButton kind="archive" targets={targets} folders={folders} onAction={act} keys={withKeys('mail.archive')} />
             <LeaveButton kind="trash" targets={targets} folders={folders} onAction={act} keys={withKeys('mail.trash')} />
-            <MoveMenu folders={moveTo} control={move} keys={keysOf('mail.move')}
-              onMove={(f) => act({ kind: 'move', targetFolderId: f.folderId, targetAccountId: message.accountId })} />
+            <MoveMenu folders={moveTo} control={move} keys={keysOf('mail.move')} notIn={() => ''} onMove={(to) => act({ kind: 'move', targets: to.targets })} />
             {reminders ? (
               <span className="menu-layer">
                 <IconButton ref={snooze} icon={alarmClock} data-action="snooze" label={t('reminders.action.snooze')} {...withKeys('mail.snooze')}
@@ -177,6 +177,8 @@ export interface BulkBarProps {
   /** The ticked messages. */
   targets: readonly StoredMessage[];
   folders: readonly MailboxFolder[];
+  /** The mailboxes in their order, by address: a folder that one of them does not have says so (P24.04). */
+  accounts: MoveNames['accounts'];
   onAction(request: ActionRequest): void;
   /** From 1280 px "Move to" has its own button; below that it is the first item of More. */
   wide: boolean;
@@ -192,24 +194,25 @@ export interface BulkBarProps {
 }
 
 /** The bar over ticked rows; it stands in place of the list head (P22.03). */
-export function BulkBar({ targets, folders, wide, narrow, onAction, onClear, onSnooze, reminders, move, keysOf }: BulkBarProps) {
+export function BulkBar({ targets, folders, accounts, wide, narrow, onAction, onClear, onSnooze, reminders, move, keysOf }: BulkBarProps) {
   const t = useT();
+  const locale = useLocale();
   const more = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
-  const accounts = new Set(targets.map((m) => m.accountId));
-  const single = accounts.size === 1 ? [...accounts][0] : undefined;
   const allSeen = targets.every((m) => m.flags.seen);
   const allFlagged = targets.every((m) => m.flags.flagged);
-  const moveTo = moveTargets(targets, folders);
+  const moveTo = moveTargets(targets, folders, { accounts, roles: roleNames(t) });
   const spam = spamRequest(targets, folders);
-  const onMove = (f: MailboxFolder) => {
-    if (single !== undefined) onAction({ kind: 'move', targetFolderId: f.folderId, targetAccountId: single });
-  };
+  const onMove = (to: MoveTarget) => onAction({ kind: 'move', targets: to.targets });
+  const notIn = (ids: readonly string[]) => t('mail.actions.notIn', {
+    accounts: new Intl.ListFormat(locale, { type: 'conjunction' }).format(ids.map((id) => accounts.find((a) => a.accountId === id)?.address ?? id)),
+  });
   const withKeys = keysProps(keysOf);
   const entries = [
     ...(!wide && moveTo.length > 0 ? [item('move', t('mail.actions.move'), folderInput, () => move.onOpen(true), withKeys('mail.move'))] : []),
     item(allFlagged ? 'unstar' : 'star', allFlagged ? t('mail.actions.unstar') : t('mail.actions.star'), star, () => onAction({ kind: 'set_flagged', value: !allFlagged }), withKeys('mail.star')),
-    ...(spam ? [item(spam.spam ? 'spam' : 'not-spam', spam.spam ? t('mail.actions.spam') : t('mail.actions.notSpam'), octagonAlert, () => onAction(spam))] : []),
+    ...(spam ? [item(spam.request.spam ? 'spam' : 'not-spam', t(spam.request.spam ? 'mail.actions.spam' : 'mail.actions.notSpam'), octagonAlert, () => onAction(spam.request),
+      spam.missing.length === 0 ? {} : { disabled: true, detail: notIn(spam.missing) })] : []),
     ...(onSnooze ? [item('snooze', t('reminders.action.snooze'), alarmClock, onSnooze, withKeys('mail.snooze'))] : []),
   ];
   const count = t('mail.actions.selected', { count: targets.length });
@@ -223,11 +226,11 @@ export function BulkBar({ targets, folders, wide, narrow, onAction, onClear, onS
       <LeaveButton kind="trash" targets={targets} folders={folders} onAction={onAction} keys={withKeys('mail.trash')} />
       <IconButton icon={allSeen ? mail : mailOpen} data-action={allSeen ? 'unread' : 'read'} label={allSeen ? t('mail.actions.unread') : t('mail.actions.read')} tooltip="end"
         onClick={() => onAction({ kind: 'set_read', value: !allSeen })} />
-      {wide ? <MoveMenu folders={moveTo} control={move} keys={keysOf('mail.move')} onMove={onMove} /> : null}
+      {wide ? <MoveMenu folders={moveTo} control={move} keys={keysOf('mail.move')} onMove={onMove} notIn={notIn} /> : null}
       <span className="menu-layer">
         <IconButton ref={more} icon={ellipsis} data-action="more" label={t('mail.actions.more')} tooltip="end" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)} />
         <Menu open={open} onClose={() => setOpen(false)} opener={more} label={t('mail.actions.more')} entries={entries} placement="end" />
-        {wide ? null : <FolderList open={move.open && moveTo.length > 0} opener={more} folders={moveTo} onClose={() => move.onOpen(false)} onMove={onMove} />}
+        {wide ? null : <FolderList open={move.open && moveTo.length > 0} opener={more} folders={moveTo} onClose={() => move.onOpen(false)} onMove={onMove} notIn={notIn} />}
         {reminders && reminders.kind !== null ? <ReminderMenu control={reminders} opener={more} /> : null}
       </span>
     </div>
@@ -262,8 +265,11 @@ export function ActionNoticeBar({ notice, folders, onUndo, onDismiss, closeAfter
   if (notice.phase === 'saving') text = t('mail.actions.summary', { label, count: notice.total });
   else if (notice.phase === 'undoing') text = t('mail.actions.undoing');
   else if (notice.phase === 'undone') {
-    const { undone, notUndone, movingBack, left, labelStays = 0 } = notice.undo;
-    const label = labelStays > 0 ? folders.find((f) => f.folderId === request.targetFolderId)?.name : undefined;
+    const { undone, notUndone, movingBack, left, labelStays = [] } = notice.undo;
+    // folders of several mailboxes that read the same are named once (P24.04)
+    const names = (accountIds: readonly string[]) => new Set(accountIds.flatMap((id) => destinationFolder(request, id, folders)?.name ?? []));
+    const rest = new Map<string, number>();
+    for (const { accountId, count } of left) for (const folder of names([accountId])) rest.set(folder, (rest.get(folder) ?? 0) + count);
     // a message the provider may still have in Trash is never called "Undone" (P20.09)
     text = [
       movingBack > 0
@@ -271,12 +277,8 @@ export function ActionNoticeBar({ notice, folders, onUndo, onDismiss, closeAfter
           : t('mail.actions.undoMoving', { count: undone })
         : notUndone === 0 ? t('mail.actions.undone')
         : undone === 0 ? t('mail.actions.undoFailed') : t('mail.actions.undoPartial', { done: undone, total: undone + notUndone }),
-      ...left.flatMap(({ accountId, count }) => {
-        const folder = destinationFolder(request, accountId, folders)?.name;
-        if (folder === undefined) return [];
-        return [t('mail.actions.undoLeft', { count, folder })];
-      }),
-      ...(label === undefined ? [] : [t('mail.actions.undoLabelStays', { folder: label })]),
+      ...[...rest].map(([folder, count]) => t('mail.actions.undoLeft', { count, folder })),
+      ...[...names(labelStays)].map((folder) => t('mail.actions.undoLabelStays', { folder })),
     ].join(' ');
   }
   else {
@@ -288,7 +290,7 @@ export function ActionNoticeBar({ notice, folders, onUndo, onDismiss, closeAfter
         reason: t(`mail.actions.reason.${r.failed[0]?.reason ?? 'error'}`),
       });
   }
-  const partial = (notice.phase === 'done' && failedCount(notice.result) > 0) || (notice.phase === 'undone' && notice.undo.notUndone + (notice.undo.labelStays ?? 0) > 0);
+  const partial = (notice.phase === 'done' && failedCount(notice.result) > 0) || (notice.phase === 'undone' && notice.undo.notUndone + (notice.undo.labelStays?.length ?? 0) > 0);
   const canUndo = notice.phase === 'saving' || (notice.phase === 'done' && notice.result.queued.length > 0);
   // What did not work stays until the user has seen it (P22.02).
   const settled = (notice.phase === 'done' || notice.phase === 'undone') && !partial;

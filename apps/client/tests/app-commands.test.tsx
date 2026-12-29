@@ -817,17 +817,22 @@ describe('Move to a folder (P22.02c)', () => {
     ]);
   }, TIMEOUT);
 
-  it('messages of two mailboxes have no Move', async () => {
+  it('messages of two mailboxes: V and the palette open the menu; what one of them does not have is off (P24.04)', async () => {
     const app = await start({ folders: OWN, second: true });
     await app.shown(row('n-a'));
     await app.press('[data-select="m-a"]');
     await app.press('[data-select="n-a"]');
-    expect(app.has('.mail-list [data-action="move"]')).toBe(false);
-    expect(await app.key('v')).toBe(false);
     await app.key('k', { ctrlKey: true });
-    await app.shown(PALETTE);
-    expect(app.has(`${PALETTE} [data-command="mail.archive"]`)).toBe(true);
-    expect(app.has(`${PALETTE} [data-command="mail.move"]`)).toBe(false);
+    await app.shown(`${PALETTE} [data-command="mail.move"]`);
+    await app.key('Escape', { code: 'Escape' });
+    expect(await app.key('v')).toBe(true);
+    await app.shown(`.mail-list ${MENU}`);
+    const off = [...app.el.querySelectorAll(`${MENU} [role="option"]`)].map((x) => [x.querySelector('.menu-text')?.firstChild?.textContent, x.getAttribute('aria-disabled')]);
+    expect(off.slice(0, 2)).toEqual([['Archive', 'true'], ['Trash', 'true']]); // the roles come first
+    expect(new Map(off.slice(2) as [string, string][])).toEqual(new Map(['Faturalar', 'İstanbul', 'İş', 'Teklifler'].map((name) => [name, 'true'])));
+    await app.key('Enter', { code: 'Enter' });
+    await app.settle();
+    expect(app.asked()).toEqual([]);
   }, TIMEOUT);
 });
 

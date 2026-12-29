@@ -3,7 +3,7 @@
 // store Worker (an in-memory "public computer" profile), seeded through the Worker protocol: a Gmail-like mailbox and a
 // Fastmail one. Bodies of a1/a2 are cached; the body source (the backend stream in production) answers after 400 ms
 // and records each call, so a test can tell a cache-first open from a fetch. Nothing sends the outbox: actions stay on
-// the device (as offline), where undo cancels them. Query parameters: `locale=tr`, `markRead=open|delay|manual`,
+// the device (as offline), where undo cancels them. Query parameters: `three` (a third mailbox), `locale=tr`, `markRead=open|delay|manual`,
 // `theme=dark`, `density=compact`.
 import { StrictMode, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -58,6 +58,15 @@ async function seed(): Promise<void> {
     msg('a1', 50, ['a-in']), msg('a2', 40, ['a-in'], true), msg('a3', 30, ['a-in']), msg('a4', 20, ['a-in']),
   ]);
   await store.call('upsertMessages', 'acc-b', [msg('b1', 60, ['b-in']), msg('b2', 5, ['b-in'], true)]);
+  if (new URLSearchParams(globalThis.location.search).has('three')) {
+    // P24.04: a third mailbox, and one folder of the same name in all of them
+    await store.call('upsertAccount', { ...acct('acc-c', 'fastmail'), protocol: 'jmap' });
+    await store.call('upsertFolders', 'acc-c', [fold('c-in', 'Inbox', 'inbox')]);
+    await store.call('upsertMessages', 'acc-c', [msg('c1', 55, ['c-in'])]);
+    for (const [account, name] of [['a', 'Faturalar'], ['b', 'FATURALAR'], ['c', 'faturalar']] as const) {
+      await store.call('upsertFolders', `acc-${account}`, [{ ...fold(`${account}-fa`, name), path: [name] }]);
+    }
+  }
   for (const [id, sender, subject, snippet] of ENVELOPES) await store.call('putEnvelope', id, { sender, subject, snippet });
   await store.call('putBody', 'a1', { kind: 'text', text: 'Cached body of a1' }, at(51));
   await store.call('putBody', 'a2', { kind: 'text', text: 'Cached body of a2' }, at(41));

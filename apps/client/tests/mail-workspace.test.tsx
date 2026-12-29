@@ -200,11 +200,11 @@ describe('undo notice (P20.09)', () => {
     box('acc-a', 'a-in', 'Inbox', 'inbox'), box('acc-a', 'a-tr', 'Trash', 'trash'), box('acc-a', 'a-all', 'All Mail', 'all'),
     box('acc-a', 'a-user', 'Projects', null), box('acc-b', 'b-ar', 'Old mail', 'archive'), box('acc-b', 'b-all', 'Everything', 'all'),
   ];
-  const text = (request: ActionRequest, undo: UndoResult, locale: Locale = 'en') => {
+  const text = (request: ActionRequest, undo: UndoResult, locale: Locale = 'en', folders = FOLDERS) => {
     const html = renderToStaticMarkup(
       <I18nProvider locale={locale}>
         <ActionNoticeBar notice={{ phase: 'undone', result: { request, total: undo.undone + undo.notUndone, queued: [], failed: [] }, undo }}
-          folders={FOLDERS} onUndo={() => undefined} onDismiss={() => undefined} />
+          folders={folders} onUndo={() => undefined} onDismiss={() => undefined} />
       </I18nProvider>,
     );
     return /<p role="status"[^>]*>(.*?)<\/p>/.exec(html)?.[1];
@@ -239,8 +239,17 @@ describe('undo notice (P20.09)', () => {
   it('archive names Archive, else All Mail, per mailbox; a move names the chosen folder', () => {
     expect(text({ kind: 'archive' }, { undone: 0, notUndone: 3, movingBack: 0, left: [left(2), left(1, 'acc-b')] }))
       .toBe('Could not be undone. 2 messages are in All Mail. 1 message is in Old mail.');
-    expect(text({ kind: 'move', targetFolderId: 'a-user', targetAccountId: 'acc-a' }, { undone: 0, notUndone: 1, movingBack: 0, left: [left(1)] }))
+    expect(text({ kind: 'move', targets: { 'acc-a': 'a-user' } }, { undone: 0, notUndone: 1, movingBack: 0, left: [left(1)] }))
       .toBe('Could not be undone. 1 message is in Projects.');
+  });
+
+  it('a move over two mailboxes: the same name once with the sum, and the label that stays by the folder of its mailbox (P24.04)', () => {
+    const request = { kind: 'move' as const, targets: { 'acc-a': 'a-user', 'acc-b': 'b-user' } };
+    const both = [...FOLDERS, box('acc-b', 'b-user', 'Projects', null)];
+    expect(text(request, { undone: 0, notUndone: 3, movingBack: 0, left: [left(2), left(1, 'acc-b')] }, 'en', both))
+      .toBe('Could not be undone. 3 messages are in Projects.');
+    expect(text(request, { undone: 3, notUndone: 0, movingBack: 3, left: [], labelStays: ['acc-a'] }, 'en', both))
+      .toBe('3 messages are being moved back. The label Projects cannot be removed and stays.');
   });
 
   it('names no folder when none is known or the action moved nothing', () => {

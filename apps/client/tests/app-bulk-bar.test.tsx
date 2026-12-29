@@ -4,10 +4,11 @@
 //   * it stands in place of the list head and says how many rows are ticked;
 //   * each bulk action is there exactly once, in the bar or in its More menu: archive, delete, star, read, spam, move, snooze;
 //   * Move from the menu moves every ticked message; an action the selection does not allow is absent;
+//   * over several mailboxes (P24.04) Move and Report spam are there; what one mailbox does not have is off and names it;
 //   * Escape clears the ticks, but not while a menu or a field has it.
 import { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ACC, ACC2, cleanUpApps, mailbox, openApp, type Mail, type Net } from './app-support';
+import { ACC, ACC2, cleanUpApps, mailbox, openApp, threeMailboxes, type Mail, type Net } from './app-support';
 import { folder } from './store-support';
 
 cleanUpApps();
@@ -68,12 +69,14 @@ describe('the bulk bar (P22.03a)', () => {
     expect(app.el.querySelector('.mail-list .pane-header')).not.toBeNull();
   }, TIMEOUT);
 
-  it('rows of two mailboxes offer neither Move nor spam', async () => {
+  it('rows of two mailboxes offer Move, and Report spam off where one has no Spam folder (P24.04)', async () => {
     const app = await start(1440, true);
     await app.until(() => app.el.querySelector('[data-select="n-a"]') !== null);
     await app.press('[data-select="n-a"]');
     await app.press(`${BAR} [data-action="more"]`);
-    expect(app.names(`${BAR} [data-action]`)).toEqual(['archive', 'trash', 'read', 'star', 'snooze']);
+    expect(app.names(`${BAR} [data-action]`)).toEqual(['archive', 'trash', 'read', 'move', 'star', 'spam', 'snooze']);
+    const spam = app.el.querySelector<HTMLButtonElement>(`${BAR} [data-action="spam"]`);
+    expect([spam?.disabled, spam?.querySelector('.menu-detail')?.textContent?.trim()]).toEqual([true, 'Not in generic 2']);
   }, TIMEOUT);
 
   it('Escape closes the menu first, then clears the ticks; the focus stays in the list', async () => {
@@ -98,5 +101,90 @@ describe('the bulk bar (P22.03a)', () => {
     expect([state('m-a'), state('m-b'), state('m-c')]).toEqual([['true', 'true'], ['true', 'false'], ['false', 'false']]);
     expect(app.el.querySelector('.inbox')?.getAttribute('data-selecting')).toBe('true');
     await app.settle(); // the open message is marked read
+  }, TIMEOUT);
+});
+
+describe('a selection over three mailboxes (P24.04)', () => {
+  const FATURALAR = 'path:["faturalar"]';
+  async function three(px: number, ...ticked: string[]) {
+    window.innerWidth = px;
+    const net: Net = { online: true };
+    const { places } = threeMailboxes(net);
+    const app = await openApp(net);
+    await app.until(() => app.el.querySelectorAll('.inbox-row').length === 3);
+    await app.settle();
+    for (const id of ticked) await app.press(`[data-select="${id}"]`);
+    const key = (name: string) => act(async () => {
+      document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: name, code: name, bubbles: true, cancelable: true }));
+    });
+    const options = () => [...app.el.querySelectorAll<HTMLElement>('.menu-search [role="option"]')];
+    const search = async (text: string) => {
+      await app.type('.menu-search input', text);
+      return options().map((o) => o.dataset['folderTarget']);
+    };
+    const asked = () => app.seen.filter((s) => s.method === 'POST' && s.path === '/v1/actions');
+    return Object.assign(app, { places, key, options, search, asked });
+  }
+
+  it('"Vergi" is only in one of them: it is there, off, and says where it is missing; Enter and a click do nothing', async () => {
+    const app = await three(1440, 'a1', 'g1');
+    await app.onTicked('move');
+    expect(await app.search('vergi')).toHaveLength(1);
+    const [vergi] = app.options();
+    expect([vergi?.getAttribute('aria-disabled'), vergi?.getAttribute('aria-selected'), vergi?.querySelector('small')?.textContent])
+      .toEqual(['true', 'false', 'Not in deniz.aksoy@posta.example']);
+    expect(app.el.querySelector('.menu-search input')?.hasAttribute('aria-activedescendant')).toBe(false);
+    await app.key('Enter');
+    await act(async () => vergi?.click());
+    await app.settle();
+    expect(app.options()).toHaveLength(1); // still open
+    expect(app.asked()).toEqual([]);
+    expect(app.el.querySelectorAll('.inbox-row')).toHaveLength(3);
+  }, TIMEOUT);
+
+  it('typing finds a folder without case and with the Turkish i, over three mailboxes', async () => {
+    const app = await three(1440, 'a1', 'g1', 'j1');
+    await app.onTicked('move');
+    expect(await app.search('FATURA')).toEqual([FATURALAR]);
+    expect(await app.search('fatura')).toEqual([FATURALAR]);
+    expect((await app.search('ISIK')).length).toBe(1);
+    expect(app.options()[0]?.textContent).toBe('IşıkNot in deniz.aksoy@posta.example and iletisim@kiyidernegi.example');
+    await app.search('fatura');
+    await app.key('Enter');
+    await app.until(() => app.asked().length === 3);
+    expect(app.places().map((x) => x?.filter((f) => f.endsWith('-fa')))).toEqual([['a-fa'], ['g-fa'], ['j-fa']]);
+  }, TIMEOUT);
+
+  it('Report spam puts each message in the Spam folder of its own mailbox', async () => {
+    const app = await three(1440, 'a1', 'g1');
+    await app.onTicked('spam');
+    await app.until(() => app.asked().length === 2);
+    await app.settle();
+    expect(app.places().slice(0, 2)).toEqual([['a-ju'], ['g-ju']]);
+    expect([...app.el.querySelectorAll<HTMLElement>('.inbox-row')].map((x) => x.dataset['messageId'])).toEqual(['j1']);
+  }, TIMEOUT);
+
+  it.each([1440, 1024, 390])('at %d px every icon has a name and shows it to the pointer and to the keyboard; Move is there once', async (px) => {
+    const app = await three(px, 'a1', 'g1', 'j1');
+    const buttons = [...app.el.querySelectorAll<HTMLButtonElement>(`${BAR} .btn-icon`)];
+    expect(buttons.length).toBeGreaterThanOrEqual(5);
+    const tooltip = () => app.el.querySelector(`${BAR} .tooltip`)?.firstChild?.textContent;
+    for (const b of buttons) {
+      const name = b.getAttribute('aria-label');
+      expect(name).toBeTruthy();
+      await act(async () => b.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })));
+      await app.until(() => tooltip() !== undefined);
+      expect(tooltip(), `${name} under the pointer`).toBe(name);
+      await act(async () => b.dispatchEvent(new MouseEvent('mouseout', { bubbles: true })));
+      expect(tooltip()).toBeUndefined();
+      await act(async () => b.focus());
+      await app.until(() => tooltip() !== undefined);
+      expect(tooltip(), `${name} with the focus`).toBe(name);
+      await act(async () => b.blur());
+    }
+    const moves = () => app.el.querySelectorAll(`${BAR} [data-action="move"]`).length;
+    const inBar = moves();
+    await app.press(`${BAR} [data-action="more"]`);
+    expect([inBar, moves()]).toEqual(px === 1440 ? [1, 1] : [0, 1]);
   }, TIMEOUT);
 });

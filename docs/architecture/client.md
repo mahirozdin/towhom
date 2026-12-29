@@ -1,6 +1,6 @@
 # Client architecture — one codebase, six surfaces
 
-> Last updated: 2026-12-29 — P24.03, P24.01, P23.17, P22.43, P22.41, P22.37, P22.35, P22.32, P22.31, P22.30, P22.29, P22.25, P22.19, P22.17, P22.13, P22.12, P22.08, P22.07, P22.06, P22.04, P22.03, P22.02, P22.01, P21.18, P21.14, P20.18, P21.12, P21.10, P21.09, P21.03, P21.08, P21.05
+> Last updated: 2026-12-29 — P24.04, P24.03, P24.01, P23.17, P22.43, P22.41, P22.37, P22.35, P22.32, P22.31, P22.30, P22.29, P22.25, P22.19, P22.17, P22.13, P22.12, P22.08, P22.07, P22.06, P22.04, P22.03, P22.02, P22.01, P21.18, P21.14, P20.18, P21.12, P21.10, P21.09, P21.03, P21.08, P21.05
 > Source: blueprint §6.1–§6.6 · Owner of: ToWhom's single TypeScript/React client, its shells, surface matrix, client rules, local storage/offline, HTML mail rendering and notifications.
 
 Related: [system overview](overview.md) · [sync](sync.md) · [data model (client SQLite schema)](data-model.md) · [threat model](../security/threat-model.md) · [performance budget](../benchmarks/performance-budget.md)
@@ -162,7 +162,7 @@ The mobile shell choice (Capacitor) and the local store on mobile web views rema
   `groupFolders` (`src/store/folderGroups.ts`, P24.03) makes one row of the provider folders of several mailboxes that have the same role or the same whole path
   ([merge key](../development/folders/p24-shared-boxes.md#merge-key)): at most one folder per mailbox, and a folder whose path is not known stands alone. `listMessages` and
   `MessagePager` take such a row as `{ folders }`: the page of each mailbox, of these the newest; no folder is an empty page. A folder with at most 2,000 messages
-  is then read as a set, because a walk that finds little reads the whole mailbox. Nothing on the screen uses the rows yet (P24.04, P24.07).
+  is then read as a set, because a walk that finds little reads the whole mailbox. The Move menu uses the rows (P24.04); the sidebar does not yet (P24.07).
   Read-only: selecting a view or folder never writes provider state (I-07). The app shell does not mount the workspace
   yet (it still shows the per-account `MailScreen` until a session exists, P6.11).
 - **Search (P11.07, UX-05):** `MailWorkspace` with `search` on: `MailSearch.tsx` (form, filters, coverage line),
@@ -203,10 +203,10 @@ The mobile shell choice (Capacitor) and the local store on mobile web views rema
 - **Optimistic actions (P11.06):** `MailWorkspace` with `actions` on (`src/features/mail/mailActions.ts` logic,
   `MailActions.tsx` action bar, notice and mark-read setting): a selection checkbox per row (`InboxList` `selection`)
   and an action bar on the selection or the open message — Archive, Delete (to the provider Trash), Star, Read/Unread,
-  Move (folders of the targets' mailbox only). An optimistic layer over the pager hides the rows or flips the flags in the
+  Move (`ActionRequest.targets`: one folder per mailbox, P24.04; `moveTargets` builds the menu over `groupFolders`). An optimistic layer over the pager hides the rows or flips the flags in the
   same event (the reader closes and the notice appears in a transition), then `runBatch` commits per mailbox in chunks
   of ≤ 100 (`MAX_ACTION_MESSAGES`) through `enqueueAction`; a chunk the store refuses is retried message by message, so
-  the notice names exactly how many did not change and why (gone, other mailbox, not saved). The layer entries go once
+  the notice names exactly how many did not change and why (gone, no folder in that mailbox, not saved). The layer entries go once
   the pager re-read the store's projection. Undo goes through `undoAction` ([sync](sync.md#client-outbox-p605)); one pressed before
   the action is saved waits for it (`useMailNotices.ts`, P22.12) and runs before the outbox is told to send. A save
   or an undo waits for every earlier unfinished one that shares a message (`inTurn`, P22.13). A snooze or a follow-up is the

@@ -359,7 +359,7 @@ const SCREENS: [string, () => ReactNode, ((el: HTMLElement) => Promise<void>)?][
   ['search form', () => <SearchForm accounts={ACCOUNTS} labels={LABELS} folders={FOLDERS} active={false} onSearch={vi.fn()} onClear={vi.fn()} onClose={vi.fn()} />, (el) => click(el, '[data-action="search-filters"]')],
   ['action bar on a selection with its notice', () => (
     <>
-      <BulkBar targets={[msg(1, 'Birinci'), msg(2, 'İkinci')]} folders={FOLDERS} wide={false} narrow move={{ open: false, onOpen: vi.fn() }} keysOf={() => 'E'}
+      <BulkBar targets={[msg(1, 'Birinci'), msg(2, 'İkinci')]} folders={FOLDERS} accounts={[]} wide={false} narrow move={{ open: false, onOpen: vi.fn() }} keysOf={() => 'E'}
         onClear={vi.fn()} onSnooze={vi.fn()} onAction={vi.fn()} />
       <ActionNoticeBar notice={{ phase: 'saving', request: { kind: 'archive' }, total: 2 }} folders={FOLDERS} onUndo={vi.fn()} onDismiss={vi.fn()} closeAfterMs={0} />
     </>), (el) => click(el, '[data-action="more"]')],

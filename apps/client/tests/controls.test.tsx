@@ -90,7 +90,7 @@ function Page({ layer, drop = false }: { layer(o: { open: boolean; close(): void
 const picked = vi.fn();
 const ENTRIES: MenuEntry[] = [
   { key: 'read', label: 'Mark as read', onSelect: () => picked('read') },
-  { key: 'move', label: 'Move', disabled: true, onSelect: () => picked('move') },
+  { key: 'move', label: 'Move', disabled: true, detail: 'Not in a@example.org', onSelect: () => picked('move') },
   'separator',
   { key: 'spam', label: 'Report spam', hint: 'Moves it', keys: '!', onSelect: () => picked('spam') },
   { key: 'mute', label: 'İzle', checked: true, onSelect: () => picked('mute') },
@@ -102,6 +102,7 @@ describe('Menu', () => {
     await mount(menuPage());
     await click('#opener');
     expect($('[role="menu"]').getAttribute('aria-label')).toBe('More');
+    expect($('[data-menu-item="move"]').textContent).toBe('Move Not in a@example.org'); // off, and it says why (P24.04)
     expect(focused().textContent).toBe('Mark as read');
     await key('ArrowDown');
     expect(focused().textContent).toContain('Report spam');
@@ -199,6 +200,31 @@ describe('SearchMenu', () => {
     await key('Escape');
     expect(document.querySelector('[role="listbox"]')).toBeNull();
     expect(focused().id).toBe('opener');
+  });
+
+  it('an option that is off is found and says why, but neither the arrows, Enter nor a click take it (P24.04)', async () => {
+    const some = FOLDERS.map((f, i) => (i === 0 || i === 2 ? { ...f, disabled: true, hint: 'Not in a@example.org' } : f));
+    await mount(<Page layer={(o) => <SearchMenu {...o} onClose={o.close} label="Move" placeholder="Find" empty="None" options={some} onSelect={(f) => picked(f)} />} />);
+    await click('#opener');
+    const active = () => document.getElementById(focused().getAttribute('aria-activedescendant') ?? '')?.textContent;
+    expect([...document.querySelectorAll('[role="option"]')].map((x) => x.getAttribute('aria-disabled'))).toEqual(['true', null, 'true', null]);
+    expect(active()).toBe('Teklifler');
+    await key('ArrowDown');
+    expect(active()).toBe('Şirket / Raporlar');
+    await key('ArrowDown');
+    expect(active()).toBe('Teklifler');
+    picked.mockClear();
+    await type('istan');
+    expect(options()).toEqual(['İstanbulNot in a@example.org']);
+    expect(focused().hasAttribute('aria-activedescendant')).toBe(false);
+    await key('ArrowDown');
+    await key('Enter');
+    await click('[role="option"]');
+    expect(picked).not.toHaveBeenCalled();
+    expect(focused().getAttribute('role')).toBe('combobox');
+    await type('');
+    await key('Enter');
+    expect(picked.mock.calls).toEqual([['f1']]);
   });
 
   it('says that nothing matches, and Enter then chooses nothing', async () => {

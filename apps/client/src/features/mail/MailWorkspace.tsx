@@ -723,6 +723,8 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
   }, []);
 
   const labels = useMemo(() => mailboxLabels(accounts ?? [], t, addresses), [accounts, t, addresses]);
+  /** The mailboxes in their order, by address (P24.04). */
+  const named = useMemo(() => (accounts ?? []).map((a) => ({ accountId: a.accountId, address: labels.get(a.accountId) ?? a.providerPreset })), [accounts, labels]);
   // P22.03: the mailboxes whose folders show in the tree: the first one until the user chose, then the stored choice.
   const [chosenOpen, setChosenOpen] = useState<readonly string[] | null>(null);
   useEffect(() => {
@@ -1747,7 +1749,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
           {bulk.length > 0 ? (
             <header>
               <h1 id="workspace-list-title" className="visually-hidden" tabIndex={-1} ref={listHeading}>{title}</h1>
-              <BulkBar targets={bulk} folders={folders} wide={width >= WIDE_BAR_PX} narrow={layout !== 'one' && width < WIDE_BAR_PX}
+              <BulkBar targets={bulk} folders={folders} accounts={named} wide={width >= WIDE_BAR_PX} narrow={layout !== 'one' && width < WIDE_BAR_PX}
                 move={moveMenu('list')} keysOf={cmd.keysOf} onClear={clearSelection} onAction={(r) => act(r, bulk)}
                 onSnooze={handlers['mail.snooze']} reminders={rem.menu('list', bulk)} />
             </header>

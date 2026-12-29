@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // A menu that is narrowed by typing: a combobox over a listbox. The focus stays in the field; the arrow keys move the
-// active option and Enter takes it.
+// active option and Enter takes it. An option that is off is found and read, but neither the arrows nor Enter reach it (P24.04).
 import { type KeyboardEvent, type RefObject, useId, useLayoutEffect, useRef, useState } from 'react';
 import { filterByText } from '../../i18n/match';
 import { useBack } from '../back';
@@ -14,6 +14,8 @@ export interface SearchOption {
   keywords?: readonly string[];
   hint?: string;
   icon?: IconShape;
+  /** It is in the list and cannot be chosen; its hint says why. */
+  disabled?: boolean;
   /** Hooks for tests, on the option. */
   data?: Readonly<Record<`data-${string}`, string>>;
 }
@@ -44,7 +46,10 @@ function SearchPanel({ onClose, opener, label, placeholder, empty, options, onSe
   const [query, setQuery] = useState('');
   const [active, setActive] = useState(0);
   const shown = filterByText(options, query);
-  const index = Math.min(active, shown.length - 1);
+  /** The options that can be chosen, by their place in the list. */
+  const on = shown.flatMap((o, i) => (o.disabled ? [] : [i]));
+  const at = Math.min(active, on.length - 1);
+  const index = on[at] ?? -1;
   const optionId = (i: number) => `${id}-option-${i}`;
   useFocusReturn(panel, opener);
   usePressOutside(panel, opener, onClose);
@@ -52,7 +57,7 @@ function SearchPanel({ onClose, opener, label, placeholder, empty, options, onSe
   useLayoutEffect(() => field.current?.focus(), []);
 
   const choose = (option: SearchOption | undefined) => {
-    if (!option) return;
+    if (!option || option.disabled) return;
     onClose();
     onSelect(option.key);
   };
@@ -60,13 +65,14 @@ function SearchPanel({ onClose, opener, label, placeholder, empty, options, onSe
     if (e.nativeEvent.isComposing) return; // the keys belong to the input method
     const go = (to: number) => {
       e.preventDefault();
-      if (shown.length === 0) return;
-      const next = (to + shown.length) % shown.length;
+      const next = (to + on.length) % on.length;
+      const option = on[next];
+      if (option === undefined) return;
       setActive(next);
-      document.getElementById(optionId(next))?.scrollIntoView?.({ block: 'nearest' });
+      document.getElementById(optionId(option))?.scrollIntoView?.({ block: 'nearest' });
     };
-    if (e.key === 'ArrowDown') go(index + 1);
-    else if (e.key === 'ArrowUp') go(index - 1);
+    if (e.key === 'ArrowDown') go(at + 1);
+    else if (e.key === 'ArrowUp') go(at - 1);
     else if (e.key === 'Enter') {
       e.preventDefault();
       choose(shown[index]);
@@ -92,7 +98,7 @@ function SearchPanel({ onClose, opener, label, placeholder, empty, options, onSe
       <ul id={`${id}-list`} role="listbox" aria-label={label}>
         {shown.map((o, i) => (
           // the mouse picks here; the keyboard drives the list from the field (aria-activedescendant)
-          <li key={o.key} id={optionId(i)} role="option" aria-selected={i === index} className="menu-item" data-option={o.key} {...o.data}
+          <li key={o.key} id={optionId(i)} role="option" aria-selected={i === index} className="menu-item" data-option={o.key} {...(o.disabled ? { 'aria-disabled': true } : {})} {...o.data}
             onMouseDown={(e) => e.preventDefault()} onClick={() => choose(o)}>
             {o.icon ? <Icon of={o.icon} /> : null}
             <span className="menu-text" dir="auto" title={o.label}>{o.label}{o.hint ? <small>{o.hint}</small> : null}</span>
