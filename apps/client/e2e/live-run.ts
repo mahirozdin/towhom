@@ -86,10 +86,13 @@ type Audit = 'prepare' | 'snapshot' | 'list' | 'count' | 'clean' | 'compare';
 /** Exit code and output. A refusal of the provider ends the run: every surface stops, and the audit asks no more either. */
 export function audit(command: Audit, ...args: string[]): { code: number; out: string } {
   if (refused()) throw new Error(REFUSED);
-  const r = spawnSync('python3', [join(LIVE, LOCAL ? 'local_audit.py' : 'gmail_audit.py'), command, ...args], {
-    encoding: 'utf8', timeout: 300_000,
+  const ask = (timeout: number) => spawnSync('python3', [join(LIVE, LOCAL ? 'local_audit.py' : 'gmail_audit.py'), command, ...args], {
+    encoding: 'utf8', timeout,
     env: LOCAL ? { ...process.env, LOCAL_IMAP_PORT: mailPort(), E2E_MAIL_PASSWORD: mailPassword() } : process.env,
   });
+  // Gmail once left a look into the mailbox without an answer for 5 minutes; a look changes nothing, so it is asked again.
+  let r = ask(command === 'list' || command === 'count' ? 60_000 : 300_000);
+  if (r.status === null && (command === 'list' || command === 'count')) r = ask(300_000);
   if (r.status === 3) refuse();
   if (r.status === null || r.status > 1 || (r.status === 1 && command !== 'clean' && command !== 'compare')) throw new Error(`audit ${command}: exit ${r.status} ${r.stderr}`);
   return { code: r.status, out: r.stdout };

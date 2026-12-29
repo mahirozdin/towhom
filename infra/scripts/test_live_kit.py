@@ -579,10 +579,10 @@ class FakeGmail:
             return 'OK', [b'']
         assert command == 'FETCH'
         assert 'BODY[' not in args[1], 'a read must not mark the message'
-        first, _, last = args[0].partition(':')
+        spans = [(int(a), int(b or a)) for a, _, b in (part.partition(':') for part in args[0].split(','))]
         out = []
         for n, uid in enumerate(self.within(self.opened), 1):
-            if not int(first) <= uid <= int(last or first):
+            if not any(a <= uid <= b for a, b in spans):
                 continue
             m = self.messages[uid]
             self.reads[uid] = self.reads.get(uid, 0) + ('HEADER' in args[1])
@@ -657,8 +657,11 @@ def test_clean_moves_our_messages_and_nothing_else():
     for u in ours:
         at = box.commands.index(f'UID MOVE {u} {NAME["Trash"]}')
         assert box.commands[at - 1].startswith(f'UID FETCH {u} '), box.commands[at - 1]
+    box.commands.clear()
     code, out = run_audit(box, 'list')
     assert code == 0 and {x.split()[0] for x in out.splitlines()} == {'Trash'}, out
+    fetches = [c for c in box.commands if c.startswith('UID FETCH')]
+    assert 1 <= len(fetches) <= len([c for c in box.commands if c.startswith('UID SEARCH')]), box.commands  # one per folder
     source = text(os.path.join(LIVE, 'gmail_audit.py'))
     for word in ("'EXPUNGE'", '\\\\Deleted', "'STORE'", '.expunge', '.store(', 'conn.append', "'append'"):
         assert word not in source, word

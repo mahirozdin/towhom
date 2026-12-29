@@ -215,6 +215,11 @@ class Mailbox:
                 if int(m['UID']) in wanted:
                     yield m
 
+    def read(self, uids, items):
+        """Only the messages `uids`, many with one command."""
+        for i in range(0, len(uids), 100):
+            yield from fetched(self.ask('uid', 'FETCH', ','.join(map(str, uids[i:i + 100])), items))
+
     def header(self, uid):
         """The header the tag rule needs, read now; None when the message is gone."""
         found = [m for m in self.fetch([uid], '(UID BODY.PEEK[HEADER.FIELDS (SUBJECT FROM)])') if 'HEADER' in m]
@@ -335,13 +340,13 @@ def do_list(box, args, state):
         if role not in folders:
             continue
         box.open(folders[role])
-        for uid in box.tagged():
-            for m in box.fetch([uid], '(UID FLAGS BODY.PEEK[HEADER.FIELDS (SUBJECT MESSAGE-ID)])'):
-                header = email.message_from_bytes(m.get('HEADER', b''))
-                if want not in (subject_of(header) or '').casefold():
-                    continue
-                digest = hashlib.sha256(str(header.get('Message-ID', '')).strip().encode('utf-8', 'replace')).hexdigest()[:12]
-                print(f'{role} [{" ".join(sorted(f.decode("ascii", "replace") for f in m.get("FLAGS", [])))}] {digest}')
+        # one command for all: a step looks often, and Gmail answers each command after about 0.3 s
+        for m in box.read(box.search('SUBJECT', '"ToWhom test"'), '(UID FLAGS BODY.PEEK[HEADER.FIELDS (SUBJECT FROM MESSAGE-ID)])'):
+            header = email.message_from_bytes(m.get('HEADER', b''))
+            if not is_ours(m.get('HEADER', b''), box.own) or want not in (subject_of(header) or '').casefold():
+                continue
+            digest = hashlib.sha256(str(header.get('Message-ID', '')).strip().encode('utf-8', 'replace')).hexdigest()[:12]
+            print(f'{role} [{" ".join(sorted(f.decode("ascii", "replace") for f in m.get("FLAGS", [])))}] {digest}')
     return 0
 
 
