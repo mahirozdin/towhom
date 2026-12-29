@@ -7,7 +7,8 @@
 // `contrast=standard|more|system`, `motion=full|reduced|system`, `transparency=…` and `textScale=0.85…2`; P21.05 adds `drafts=1`
 // (the Library entry Drafts over two drafts); P21.06 adds `sends=1` (the outgoing bar over a held, a failed and an uncertain send); P22.03 adds `reminders=1` (a snoozed and a
 // followed message, two scheduled sends); P21.08 adds `long=1` (200 more messages in Projeler/2026;
-// `deliver(n)` puts n newer ones on top, as a sync does), and `density(name)` switches the density in place; P17.07 adds `commands=1` (the command layer: shortcuts, palette) for the keyboard-only journey of e2e/a11y.spec.ts.
+// `deliver(n)` puts n newer ones on top, as a sync does), and `density(name)` switches the density in place; P24.07 adds `labels=1` (40 folders
+// more, some with awkward names, and the third mailbox) and `textScale(n)`; P17.07 adds `commands=1` (the command layer: shortcuts, palette) for the keyboard-only journey of e2e/a11y.spec.ts.
 import { StrictMode, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { MailWorkspace } from '../../src/features/mail/MailWorkspace';
@@ -53,14 +54,16 @@ const ENVELOPES: [string, string, string, string][] = [
   ['c1', 'Disabled <x@example.net>', 'From a disabled mailbox', ''],
 ];
 
+const withLabels = new URLSearchParams(globalThis.location.search).get('labels') === '1';
 async function seed(): Promise<void> {
   await store.open({ instanceId: globalThis.location.origin, organizationId: 'org-e2e-workspace' }, { persistent: false });
   await store.call('upsertAccount', acct('acc-a', 'gmail'));
   await store.call('upsertAccount', acct('acc-b', 'fastmail', withLong ? 'connected' : 'auth_required'));
-  await store.call('upsertAccount', acct('acc-c', 'gmail', 'disabled'));
+  await store.call('upsertAccount', acct('acc-c', 'gmail', withLabels ? 'pending' : 'disabled'));
   await store.call('upsertFolders', 'acc-a', [
     fold('a-in', 'Gelen Kutusu', 'inbox'), fold('a-imp', 'Important', 'important'), fold('a-sent', 'Gönderilmiş', 'sent'),
     fold('a-ar', 'Arşiv', 'archive'), fold('a-junk', 'Spam', 'junk'), fold('a-tr', 'Çöp Kutusu', 'trash'), fold('a-user', 'Projeler/2026'),
+    ...(withLabels ? [...Array.from({ length: 40 }, (_, i) => fold(`a-l${i}`, `Etiket ${i + 1}`)), fold('a-tag', '<b>kalın</b>'), fold('a-rtl', 'مجلد العمل'), fold('a-long', 'Uzun'.repeat(75))] : []),
   ]);
   await store.call('upsertFolders', 'acc-b', [fold('b-in', 'INBOX', 'inbox')]);
   await store.call('upsertFolders', 'acc-c', [fold('c-in', 'INBOX', 'inbox')]);
@@ -149,6 +152,7 @@ Object.assign(globalThis, {
     actions: () => store.call('listActions'),
     deliver: (n: number) => addLong(n).then(() => synced()),
     density: (density: 'compact' | 'comfortable') => saveAppearance(null, { density }),
+    textScale: (textScale: number) => saveAppearance(null, { textScale }),
   },
 });
 

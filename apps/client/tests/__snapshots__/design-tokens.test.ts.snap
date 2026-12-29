@@ -66,6 +66,7 @@ exports[`stylesheet > matches the snapshot 1`] = `
   --color-info: #1D6B52;
   --color-scrim: rgba(40,38,33,.36);
   --shadow-pop: 0 2px 4px rgba(40,38,33,.06), 0 16px 40px rgba(40,38,33,.18);
+  --shade-scroll: rgba(40,38,33,.13);
   --frame-line: var(--color-border);
   --check: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23FFFFFF' stroke-width='3.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 6 9 17l-5-5'/%3E%3C/svg%3E");
   --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%235F5C55' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
@@ -128,6 +129,7 @@ exports[`stylesheet > matches the snapshot 1`] = `
   --color-info: #1D6B52;
   --color-scrim: rgba(40,38,33,.36);
   --shadow-pop: 0 2px 4px rgba(40,38,33,.06), 0 16px 40px rgba(40,38,33,.18);
+  --shade-scroll: rgba(40,38,33,.13);
   --frame-line: var(--color-border);
   --check: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23FFFFFF' stroke-width='3.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 6 9 17l-5-5'/%3E%3C/svg%3E");
   --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%235F5C55' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
@@ -182,6 +184,7 @@ exports[`stylesheet > matches the snapshot 1`] = `
     --color-info: #1D6B52;
     --color-scrim: rgba(40,38,33,.36);
     --shadow-pop: 0 2px 4px rgba(40,38,33,.06), 0 16px 40px rgba(40,38,33,.18);
+    --shade-scroll: rgba(40,38,33,.13);
     --frame-line: var(--color-border);
     --check: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23FFFFFF' stroke-width='3.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 6 9 17l-5-5'/%3E%3C/svg%3E");
     --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%235F5C55' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
@@ -237,6 +240,7 @@ exports[`stylesheet > matches the snapshot 1`] = `
     --color-info: #1D6B52;
     --color-scrim: rgba(40,38,33,.36);
     --shadow-pop: 0 2px 4px rgba(40,38,33,.06), 0 16px 40px rgba(40,38,33,.18);
+    --shade-scroll: rgba(40,38,33,.13);
     --frame-line: var(--color-border);
     --check: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23FFFFFF' stroke-width='3.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 6 9 17l-5-5'/%3E%3C/svg%3E");
     --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%235F5C55' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
@@ -292,6 +296,7 @@ exports[`stylesheet > matches the snapshot 1`] = `
     --color-info: #1D6B52;
     --color-scrim: rgba(40,38,33,.36);
     --shadow-pop: 0 2px 4px rgba(40,38,33,.06), 0 16px 40px rgba(40,38,33,.18);
+    --shade-scroll: rgba(40,38,33,.13);
     --frame-line: var(--color-border);
     --check: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23FFFFFF' stroke-width='3.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 6 9 17l-5-5'/%3E%3C/svg%3E");
     --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%235F5C55' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
@@ -346,6 +351,7 @@ exports[`stylesheet > matches the snapshot 1`] = `
   --color-info: #0F4A37;
   --color-scrim: rgba(0,0,0,.6);
   --shadow-pop: 0 2px 4px rgba(40,38,33,.06), 0 16px 40px rgba(40,38,33,.18);
+  --shade-scroll: rgba(40,38,33,.13);
   --frame-line: var(--color-border);
   --check: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23FFFFFF' stroke-width='3.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 6 9 17l-5-5'/%3E%3C/svg%3E");
   --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2333312C' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
@@ -400,6 +406,7 @@ exports[`stylesheet > matches the snapshot 1`] = `
     --color-info: #0F4A37;
     --color-scrim: rgba(0,0,0,.6);
     --shadow-pop: 0 2px 4px rgba(40,38,33,.06), 0 16px 40px rgba(40,38,33,.18);
+    --shade-scroll: rgba(40,38,33,.13);
     --frame-line: var(--color-border);
     --check: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23FFFFFF' stroke-width='3.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 6 9 17l-5-5'/%3E%3C/svg%3E");
     --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2333312C' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
@@ -455,6 +462,7 @@ exports[`stylesheet > matches the snapshot 1`] = `
     --color-info: #0F4A37;
     --color-scrim: rgba(0,0,0,.6);
     --shadow-pop: 0 2px 4px rgba(40,38,33,.06), 0 16px 40px rgba(40,38,33,.18);
+    --shade-scroll: rgba(40,38,33,.13);
     --frame-line: var(--color-border);
     --check: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23FFFFFF' stroke-width='3.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 6 9 17l-5-5'/%3E%3C/svg%3E");
     --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2333312C' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
@@ -510,6 +518,7 @@ exports[`stylesheet > matches the snapshot 1`] = `
     --color-info: #0F4A37;
     --color-scrim: rgba(0,0,0,.6);
     --shadow-pop: 0 2px 4px rgba(40,38,33,.06), 0 16px 40px rgba(40,38,33,.18);
+    --shade-scroll: rgba(40,38,33,.13);
     --frame-line: var(--color-border);
     --check: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23FFFFFF' stroke-width='3.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 6 9 17l-5-5'/%3E%3C/svg%3E");
     --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2333312C' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
@@ -564,6 +573,7 @@ exports[`stylesheet > matches the snapshot 1`] = `
   --color-info: #86D1B3;
   --color-scrim: rgba(0,0,0,.6);
   --shadow-pop: 0 0 0 1px #45423C, 0 16px 40px rgba(0,0,0,.5);
+  --shade-scroll: rgba(0,0,0,.6);
   --frame-line: transparent;
   --check: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23FFFFFF' stroke-width='3.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 6 9 17l-5-5'/%3E%3C/svg%3E");
   --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23B4AFA5' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
@@ -618,6 +628,7 @@ exports[`stylesheet > matches the snapshot 1`] = `
     --color-info: #86D1B3;
     --color-scrim: rgba(0,0,0,.6);
     --shadow-pop: 0 0 0 1px #45423C, 0 16px 40px rgba(0,0,0,.5);
+    --shade-scroll: rgba(0,0,0,.6);
     --frame-line: transparent;
     --check: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23FFFFFF' stroke-width='3.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 6 9 17l-5-5'/%3E%3C/svg%3E");
     --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23B4AFA5' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
@@ -673,6 +684,7 @@ exports[`stylesheet > matches the snapshot 1`] = `
     --color-info: #86D1B3;
     --color-scrim: rgba(0,0,0,.6);
     --shadow-pop: 0 0 0 1px #45423C, 0 16px 40px rgba(0,0,0,.5);
+    --shade-scroll: rgba(0,0,0,.6);
     --frame-line: transparent;
     --check: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23FFFFFF' stroke-width='3.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 6 9 17l-5-5'/%3E%3C/svg%3E");
     --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23B4AFA5' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
@@ -728,6 +740,7 @@ exports[`stylesheet > matches the snapshot 1`] = `
     --color-info: #86D1B3;
     --color-scrim: rgba(0,0,0,.6);
     --shadow-pop: 0 0 0 1px #45423C, 0 16px 40px rgba(0,0,0,.5);
+    --shade-scroll: rgba(0,0,0,.6);
     --frame-line: transparent;
     --check: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23FFFFFF' stroke-width='3.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 6 9 17l-5-5'/%3E%3C/svg%3E");
     --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23B4AFA5' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
@@ -782,6 +795,7 @@ exports[`stylesheet > matches the snapshot 1`] = `
   --color-info: #9BE3C8;
   --color-scrim: rgba(0,0,0,.75);
   --shadow-pop: 0 0 0 1px #45423C, 0 16px 40px rgba(0,0,0,.5);
+  --shade-scroll: rgba(0,0,0,.6);
   --frame-line: transparent;
   --check: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000000' stroke-width='3.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 6 9 17l-5-5'/%3E%3C/svg%3E");
   --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23DEDBD4' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
@@ -836,6 +850,7 @@ exports[`stylesheet > matches the snapshot 1`] = `
     --color-info: #9BE3C8;
     --color-scrim: rgba(0,0,0,.75);
     --shadow-pop: 0 0 0 1px #45423C, 0 16px 40px rgba(0,0,0,.5);
+    --shade-scroll: rgba(0,0,0,.6);
     --frame-line: transparent;
     --check: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000000' stroke-width='3.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 6 9 17l-5-5'/%3E%3C/svg%3E");
     --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23DEDBD4' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
@@ -891,6 +906,7 @@ exports[`stylesheet > matches the snapshot 1`] = `
     --color-info: #9BE3C8;
     --color-scrim: rgba(0,0,0,.75);
     --shadow-pop: 0 0 0 1px #45423C, 0 16px 40px rgba(0,0,0,.5);
+    --shade-scroll: rgba(0,0,0,.6);
     --frame-line: transparent;
     --check: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000000' stroke-width='3.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 6 9 17l-5-5'/%3E%3C/svg%3E");
     --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23DEDBD4' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
@@ -946,6 +962,7 @@ exports[`stylesheet > matches the snapshot 1`] = `
     --color-info: #9BE3C8;
     --color-scrim: rgba(0,0,0,.75);
     --shadow-pop: 0 0 0 1px #45423C, 0 16px 40px rgba(0,0,0,.5);
+    --shade-scroll: rgba(0,0,0,.6);
     --frame-line: transparent;
     --check: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000000' stroke-width='3.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 6 9 17l-5-5'/%3E%3C/svg%3E");
     --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23DEDBD4' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");

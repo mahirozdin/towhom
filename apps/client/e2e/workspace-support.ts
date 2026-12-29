@@ -4,8 +4,9 @@
 // The scenarios run in Chromium, Firefox and WebKit (workspace.spec.ts) and in the Electron shell
 // (workspace-electron.spec.ts), all four in verify:smoke (playwright.surfaces.config.ts, P11.18).
 // Expected:
-//   * the sidebar keeps Views (computed, marked "View") apart from each mailbox's provider folders, under the mailbox's
-//     identity; a Gmail folder called "Important" is a provider folder, not the Important view;
+//   * the sidebar keeps Views (computed, marked "View") apart from the provider folders and has one row per mailbox (P24.07);
+//     a Gmail folder called "Important" is a provider folder, not the Important view;
+//   * with many folders the whole tree scrolls as one, a shade says that more is below, and no name is cut in height;
 //   * All Inbox = every provider-inbox message of the active mailboxes; a folder lists what the provider holds there;
 //   * the list header says what kind of list it is and, for a folder, which mailbox;
 //   * ≥ 1024 px three panes (sidebar collapsible), 640–1023 px two panes with the sidebar as a drawer (P22.02), < 640 px a one-pane stack with
@@ -55,17 +56,16 @@ export const SCENARIOS: Scenario[] = [
       await expect(page.locator('.mail-list')).toBeVisible();
       await expect(page.locator('.mail-detail')).toBeVisible();
 
-      // the tree: views apart from provider folders; each mailbox under its identity; the disabled one absent
+      // the tree: views, provider folders without those a view shows, one row per mailbox; the disabled one absent
       await expect(page.locator('[data-section="views"] .tree-name')).toHaveText(['All Inbox', 'Starred', 'Sent', 'Archive', 'Spam', 'Trash']);
       await expect(page.locator('[data-section="focus"] .tree-name')).toHaveText(['Important', 'Needs review']);
       await expect(page.locator('[data-section="focus"] [data-badge="view"]')).toHaveText(['View', 'View']);
-      await expect(page.locator('[data-section="mailbox"] .tree-mailbox-name')).toHaveText(['gmail', 'fastmail']);
-      await expect(page.locator('[data-section="mailbox"][data-account="acc-b"] .tree-state')).toHaveText('Needs sign-in');
-      await expect(page.locator('[data-section="mailbox"][data-account="acc-a"] .tree-name')).toHaveText([
-        'Inbox', 'Important', 'Sent', 'Archive', 'Spam', 'Trash', 'Projeler/2026',
-      ]);
-      await expect(page.locator('[data-section="mailbox"][data-account="acc-a"] .tree-item').first()).toHaveAttribute('data-kind', 'folder');
-      await expect(page.locator('[data-section="mailbox"][data-account="acc-c"]')).toHaveCount(0);
+      await expect(page.locator('[data-section="accounts"] .tree-mailbox-name')).toHaveText(['gmail', 'fastmail']);
+      await expect(page.locator('[data-section="accounts"] [data-account="acc-a"] .tree-state')).toHaveText('Connected');
+      await expect(page.locator('[data-section="accounts"] [data-account="acc-b"] .tree-state')).toHaveText('Needs sign-in');
+      await expect(page.locator('[data-section="provider-folders"] .tree-name')).toHaveText(['Important', 'Projeler/2026']);
+      await expect(page.locator('[data-section="provider-folders"] .tree-item').first()).toHaveAttribute('data-kind', 'group');
+      await expect(page.locator('[data-account="acc-c"]')).toHaveCount(0);
       await expect(page.locator('.tree-item[data-view="important"] [data-count]')).toHaveText('2');
       await expect(page.locator('.tree-item[data-view="all"] [data-count]')).toHaveText('4');
 
@@ -84,19 +84,19 @@ export const SCENARIOS: Scenario[] = [
 
       // provider folders: what the provider holds, with the mailbox in the header
       await page.locator('.tree-item[data-folder-id="a-imp"]').click();
-      await expect(ws).toHaveAttribute('data-selection', 'folder:a-imp');
+      await expect(ws).toHaveAttribute('data-selection', 'group:role:important');
       await expect.poll(() => rowIds(page)).toEqual(['a1']);
       await expect(page.locator('#workspace-list-title')).toHaveText('Important');
       await expect(page.locator('.pane-kind')).toHaveText('Provider folder · gmail');
-      await expect(page.locator('.pane-kind')).toHaveAttribute('data-kind', 'folder');
+      await expect(page.locator('.pane-kind')).toHaveAttribute('data-kind', 'group');
       await expect(page.locator('.tree-item[data-folder-id="a-imp"]')).toHaveAttribute('aria-current', 'page');
       await expect(page.locator('.tree-item[data-view="important"]')).not.toHaveAttribute('aria-current', 'page');
-      await page.locator('.tree-item[data-folder-id="a-ar"]').click();
+      await page.locator('.tree-item[data-view="archive"]').click();
       await expect.poll(() => rowIds(page)).toEqual(['a5']);
-      await page.locator('.tree-item[data-folder-id="a-junk"]').click();
+      await page.locator('.tree-item[data-view="junk"]').click();
       await expect.poll(() => rowIds(page)).toEqual(['a6']);
-      await page.locator('.tree-item[data-folder-id="a-tr"]').click();
-      await expect(page.locator('.inbox-empty h2')).toHaveText('This folder is empty at your provider.');
+      await page.locator('.tree-item[data-view="trash"]').click();
+      await expect(page.locator('.inbox-empty h2')).toHaveText('Trash is empty.');
 
       // collapse: list + reader only
       await page.locator('[data-action="toggle-sidebar"]').click();
@@ -107,6 +107,54 @@ export const SCENARIOS: Scenario[] = [
       await expect(page.locator('.workspace-sidebar')).toBeVisible();
 
       expect(await actions(page)).toEqual([]);
+      expect(errors).toEqual([]);
+    },
+  },
+  {
+    name: 'many folders: one scroll with a shade while more is below; names are one line at text size 2 (P24.07)',
+    run: async (page, url) => {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      const errors = await open(page, url('?labels=1'));
+      const scroll = page.locator('.sidebar-scroll');
+      await expect(page.locator('[data-section="provider-folders"] .tree-item')).toHaveCount(45);
+      await expect(page.locator('[data-section="accounts"] .account-row')).toHaveCount(3);
+      const scrollers = () => page.locator('.workspace-sidebar').evaluate((el) => [el, ...el.querySelectorAll('*')]
+        .filter((x) => x.scrollHeight > x.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(x).overflowY)).map((x) => x.className));
+      expect(await scrollers()).toEqual(['sidebar-scroll']);
+      /** The colours of the lower edge, beside the rows: its last line, then upwards. */
+      const edge = async () => {
+        const box = await scroll.boundingBox();
+        const shot = (await page.screenshot({ clip: { x: (box?.x ?? 0) + 3, y: (box?.y ?? 0) + (box?.height ?? 0) - 20, width: 1, height: 20 } })).toString('base64');
+        return page.evaluate(async (data) => {
+          const image = await createImageBitmap(new Blob([Uint8Array.from(atob(data), (c) => c.charCodeAt(0))], { type: 'image/png' }));
+          const c = new OffscreenCanvas(1, 20).getContext('2d') as OffscreenCanvasRenderingContext2D;
+          c.drawImage(image, 0, 0);
+          return [19, 17, 2].map((y) => [...c.getImageData(0, y, 1, 1).data.slice(0, 3)].join());
+        }, shot);
+      };
+      const ground = '239,239,236'; // --color-app
+      const [line, shade, above] = await edge();
+      expect(line).not.toBe(ground);
+      expect(shade).not.toBe(ground);
+      expect(above).toBe(ground);
+      await scroll.evaluate((el) => { el.scrollTop = el.scrollHeight; });
+      await expect(page.locator('.account-row').last()).toBeInViewport({ ratio: 1 });
+      expect(await edge()).toEqual([ground, ground, ground]);
+
+      // plain text on one line, cut at the end and not in height, whatever the size of the text
+      await page.evaluate(() => (globalThis as unknown as { __towhomE2E: { textScale(n: number): void } }).__towhomE2E.textScale(2));
+      const cut = await page.locator('.mailbox-tree').evaluate((tree) => [...tree.querySelectorAll<HTMLElement>('.tree-name, .tree-mailbox-name, .tree-fold > span')]
+        .filter((x) => x.closest('button, .account-row') !== null)
+        .filter((x) => {
+          const own = x.getBoundingClientRect();
+          const row = (x.closest('button, .account-row') as HTMLElement).getBoundingClientRect();
+          return (x.scrollHeight > x.clientHeight + 1 && getComputedStyle(x).overflowY !== 'visible') || own.top < row.top - 0.5 || own.bottom > row.bottom + 0.5;
+        }).map((x) => x.textContent.slice(0, 20)));
+      expect(cut).toEqual([]);
+      const long = page.locator('.tree-item[data-folder-id="a-long"]');
+      expect((await long.locator('.tree-name').evaluate((x) => x.getClientRects().length))).toBe(1);
+      expect(await long.getAttribute('title')).toContain('Uzun'.repeat(75));
+      await expect(page.locator('.tree-item[data-folder-id="a-tag"] .tree-name')).toHaveText('<b>kalın</b>');
       expect(errors).toEqual([]);
     },
   },
@@ -158,9 +206,9 @@ export const SCENARIOS: Scenario[] = [
       await expect(page.locator('[data-section="focus"] .tree-heading')).toHaveText('Odak');
       await expect(page.locator('.tree-item[data-view="all"] .tree-name')).toHaveText('Tüm Gelen Kutusu');
       await expect(page.locator('.tree-item[aria-current="page"]')).toBeFocused();
-      await page.locator('.tree-item[data-folder-id="a-sent"]').click();
+      await page.locator('.tree-item[data-folder-id="a-user"]').click();
       await expect(ws).toHaveAttribute('data-stage', 'list');
-      await expect.poll(() => rowIds(page)).toEqual(['a8']);
+      await expect.poll(() => rowIds(page)).toEqual(['a7']);
       await expect(page.locator('.pane-kind')).toHaveText('Sağlayıcı klasörü · gmail');
       expect(errors).toEqual([]);
     },

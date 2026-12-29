@@ -19,6 +19,9 @@ const SHADOW_POP: Record<Theme, string> = {
   dark: '0 0 0 1px #45423C, 0 16px 40px rgba(0,0,0,.5)',
 };
 
+/** The shade at an edge under which a scrolled list goes on (P24.07). */
+const SHADE_SCROLL: Record<Theme, string> = { light: 'rgba(40,38,33,.13)', dark: 'rgba(0,0,0,.6)' };
+
 /** A stroked path as a CSS image: a background cannot use `currentColor`, so its colour is part of the palette. */
 const image = (path: string, color: string, width: number) =>
   `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='${encodeURIComponent(color)}' stroke-width='${width}' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='${path}'/%3E%3C/svg%3E")`;
@@ -30,6 +33,7 @@ function colorDecls(theme: Theme, contrast: Contrast): string[] {
     ...Object.entries(p).map(([k, v]) => `--color-${kebab(k)}: ${v};`),
     `--color-scrim: ${SCRIM[theme][contrast]};`,
     `--shadow-pop: ${SHADOW_POP[theme]};`,
+    `--shade-scroll: ${SHADE_SCROLL[theme]};`,
     // HTML mail is white in both themes; only on a white page does its frame need an edge
     `--frame-line: ${theme === 'dark' ? 'transparent' : 'var(--color-border)'};`,
     `--check: ${image('M20 6 9 17l-5-5', p.onAccent, 3.5)};`,

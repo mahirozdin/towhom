@@ -233,7 +233,7 @@ describe('stylesheet', () => {
       const onAccent = /--color-on-accent: (#\w+);/.exec(b)?.[1] ?? 'none';
       expect(decodeURIComponent(check)).toContain(`stroke='${onAccent}'`);
       expect(b).toContain(`--frame-line: ${b.startsWith('dark') ? 'transparent' : 'var(--color-border)'};`);
-      for (const name of ['--color-scrim', '--shadow-pop', '--chevron', '--account-6', '--tint-6', '--on-tint-6']) expect(b).toContain(`${name}: `);
+      for (const name of ['--color-scrim', '--shadow-pop', '--shade-scroll', '--chevron', '--account-6', '--tint-6', '--on-tint-6']) expect(b).toContain(`${name}: `);
     }
   });
 

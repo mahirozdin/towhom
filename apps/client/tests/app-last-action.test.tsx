@@ -223,9 +223,9 @@ describe('Undo after a snooze or a follow-up (P22.17)', () => {
 });
 
 describe('an action that would change nothing (P22.17)', () => {
-  it.each([['f-trash', 't-a', 'trash', '#'], ['f-archive', 'r-a', 'archive', 'e']])('in %s it is off, and neither it nor its key does anything', async (box, id, action, k) => {
+  it.each([['trash', 't-a', 'trash', '#'], ['archive', 'r-a', 'archive', 'e']])('in %s it is off, and neither it nor its key does anything', async (box, id, action, k) => {
     const app = await start();
-    await app.press(`[data-folder-id="${box}"]`);
+    await app.press(`[data-section="views"] [data-view="${box}"]`);
     await app.shown(row(id));
     await app.key('j');
     await app.shown(reading(id));

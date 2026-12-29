@@ -37,7 +37,7 @@
 | P21 | DONE | Live MVP: wiring | — |
 | P22 | IN_PROGRESS | Live MVP: design, direction B | P22.27 |
 | P23 | IN_PROGRESS | Live MVP: live acceptance | P23.08 |
-| P24 | IN_PROGRESS | Folders: shared boxes, sidebar | P24.07 |
+| P24 | IN_PROGRESS | Folders: shared boxes, sidebar | P24.08 |
 | P25 | NOT_STARTED | Folders: folders and filters | P25.01 |
 | P26 | NOT_STARTED | Folders: Primary, strip, moving | P26.01 |
 | P27 | NOT_STARTED | Folders: extras, Gmail tabs | P27.01 (⏸M25) |
@@ -695,7 +695,7 @@ Full specification per task: [p24-shared-boxes.md](docs/development/folders/p24-
 - [x] ⛓P24.03 **P24.04 — Move, Spam and Undo over several accounts.** Each message goes to the folder of its own account; one Undo. [Spec](docs/development/folders/p24-shared-boxes.md#p2404--move-spam-and-undo-over-several-accounts).
 - [x] ⛓P24.01,P24.03,P24.04 **P24.05 — Which row leaves the list.** One rule per message; an archived IMAP message leaves Spam and its folder at once. [Spec](docs/development/folders/p24-shared-boxes.md#p2405--which-row-leaves-the-list).
 - [x] ⛓P24.01,P24.05 **P24.06 — The three shared rows in the app.** Archive, Spam and Trash open the mail of every account, with empty texts. [Spec](docs/development/folders/p24-shared-boxes.md#p2406--the-three-shared-rows-in-the-app).
-- [ ] ⛓P24.03,P24.06 **P24.07 — The new sidebar.** Boxes, folders in your accounts, then accounts with their connection state only. [Spec](docs/development/folders/p24-shared-boxes.md#p2407--the-new-sidebar).
+- [x] ⛓P24.03,P24.06 **P24.07 — The new sidebar.** Boxes, folders in your accounts, then accounts with their connection state only. [Spec](docs/development/folders/p24-shared-boxes.md#p2407--the-new-sidebar).
 - [ ] ⛓P24.07 **P24.08 — Boxes on the phone, baselines, live kit.** Visible way out of Boxes, 44 px targets, pictures and live steps follow the new sidebar. [Spec](docs/development/folders/p24-shared-boxes.md#p2408--boxes-on-the-phone-baselines-live-kit).
 
 ### Kabul kriterleri

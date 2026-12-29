@@ -139,15 +139,14 @@ const FOLDERS: MailboxFolder[] = [
 ];
 
 describe('mailbox tree — virtual views vs provider folders (UX-02)', () => {
-  it('builds a views section and one section per active mailbox, with All Inbox unread = sum of inbox unread', () => {
+  it('builds a views section, the provider folders that no view shows, and one entry per active mailbox, with All Inbox unread = sum of inbox unread', () => {
     const tree = buildMailboxTree(ACCOUNTS, FOLDERS, { importantUnread: 1, review: 4 }, new Map([['acc-a', 'gmail 1'], ['acc-b', 'gmail 2']]), true);
     expect(tree.views.map((v) => [v.view, v.count])).toEqual([['all', 5], ['starred', 0], ['sent', 0], ['archive', 0], ['junk', 0], ['trash', 0]]);
     expect(tree.focus.map((v) => [v.view, v.count])).toEqual([['important', 1], ['review', 4]]);
-    expect(tree.mailboxes.map((m) => [m.accountId, m.label, m.folders.map((x) => x.folderId)])).toEqual([
-      ['acc-a', 'gmail 1', ['a-in', 'a-imp', 'a-user']],
-      ['acc-b', 'gmail 2', ['b-in']],
+    expect(tree.groups.map((g) => [g.name, g.members.map((m) => m.folderId), g.unread])).toEqual([['Important', ['a-imp'], 1], ['Projeler/2026', ['a-user'], 0]]);
+    expect(tree.accounts).toEqual([
+      { accountId: 'acc-a', label: 'gmail 1', connectionState: 'connected' }, { accountId: 'acc-b', label: 'gmail 2', connectionState: 'auth_required' },
     ]);
-    expect(tree.mailboxes[1]?.connectionState).toBe('auth_required');
   });
 
   const render = (locale: Locale, selected: MailboxSelection) => renderToStaticMarkup(
@@ -163,23 +162,23 @@ describe('mailbox tree — virtual views vs provider folders (UX-02)', () => {
     expect(html).toContain('Focus');
     expect(html).toContain('never move or change mail at your provider');
     expect(html.match(/data-kind="view"/g)).toHaveLength(8);
-    expect(html.match(/data-kind="folder"/g)).toHaveLength(4);
-    expect(html).toMatch(/<button[^>]*data-kind="folder"[^>]*data-folder-id="a-imp"[^>]*>.*?Important.*?Provider folder/);
+    expect(html.match(/data-kind="group"/g)).toHaveLength(2);
+    expect(html).toMatch(/<button[^>]*data-kind="group"[^>]*data-folder-id="a-imp"[^>]*>.*?Important.*?Provider folder/);
     expect(html).toMatch(/<button[^>]*data-kind="view"[^>]*data-view="important"[^>]*aria-current="page"/);
-    expect(html).not.toContain('aria-current="page" data-kind="folder"');
+    expect(html).not.toMatch(/data-kind="group"[^>]*aria-current/);
     // a zero count is not shown; a non-zero one is announced
     expect(html).not.toContain('data-count="review"');
     expect(html).toContain('>1 unread<');
   });
 
   it('shows each mailbox under its own identity and a mailbox that is not syncing', () => {
-    const html = render('en', { kind: 'folder', accountId: 'acc-b', folderId: 'b-in' });
-    expect(html).toMatch(/<section[^>]*data-section="mailbox"[^>]*data-account="acc-a"[^>]*aria-labelledby="[^"]+"/);
+    const html = render('en', { kind: 'group', key: 'role:important' });
+    expect(html).toMatch(/<section[^>]*data-section="accounts"[^>]*aria-labelledby="[^"]+".*data-account="acc-a"/);
     expect(html).toContain('gmail 1');
     expect(html).toContain('gmail 2');
     expect(html).toMatch(/data-account="acc-b"[^>]*data-state="auth_required"/);
     expect(html).toContain('Needs sign-in');
-    expect(html).toMatch(/<button[^>]*data-folder-id="b-in"[^>]*aria-current="page"/);
+    expect(html).toMatch(/<button[^>]*data-folder-id="a-imp"[^>]*aria-current="page"/);
     expect(html).not.toContain('z-in');
   });
 

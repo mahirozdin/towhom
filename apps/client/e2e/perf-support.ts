@@ -84,7 +84,7 @@ export async function openHarness(page: Page, url: string): Promise<{ errors: st
   await page.goto(url);
   await expect(page.locator('#app-root')).toHaveAttribute('data-seeded', 'true', { timeout: 900_000 });
   await expect(page.locator('.inbox-row').first()).toBeVisible();
-  await expect(page.locator('[data-folder-id="ar"]')).toBeVisible({ timeout: 60_000 });
+  await expect(page.locator('[data-section="accounts"] [data-account]').first()).toBeVisible({ timeout: 60_000 });
   const seedMs = await page.evaluate(() => (globalThis as unknown as { __towhomE2E: { timings: { seedMs: number } } }).__towhomE2E.timings.seedMs);
   return { errors, seedMs };
 }
@@ -160,9 +160,10 @@ export function pageBench(cfg: BenchConfig): Promise<Samples & { starred: number
       searchComplex: [] as number[], frame: [] as number[], starred: [] as number[], searchHits: [] as number[], calibration: [] as number[] };
     calibrate(out.calibration);
 
-    // list: archive folder (newest p9) ↔ All Inbox / Important / provider inbox (newest p0), so every switch changes rows
-    const targets: [string, string][] = [['[data-folder-id="ar"]', 'p9'], ['[data-view="all"]', 'p0'], ['[data-folder-id="ar"]', 'p9'],
-      ['[data-view="important"]', 'p0'], ['[data-folder-id="ar"]', 'p9'], ['[data-folder-id="in"]', 'p0']];
+    // list: Archive (newest p9) ↔ All Inbox / Important (newest p0), so every switch changes rows. Inbox and Archive of one
+    // mailbox have no row since P24.07
+    const targets: [string, string][] = [['[data-view="archive"]', 'p9'], ['[data-view="all"]', 'p0'], ['[data-view="archive"]', 'p9'],
+      ['[data-view="important"]', 'p0'], ['[data-view="archive"]', 'p9'], ['[data-view="all"]', 'p0']];
     for (let i = 0; i < cfg.listRuns + WARMUP; i++) {
       const [sel, newest] = targets[i % targets.length] as [string, string];
       const btn = $<HTMLButtonElement>(sel);

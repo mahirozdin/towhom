@@ -30,7 +30,7 @@ this page holds measurements, never targets.
 
 | Metric | What is timed | Samples | [TARGET] p95 |
 |---|---|---:|---:|
-| `list` | click a view or folder (archive ↔ All Inbox / Important / provider inbox) → its newest rows in the DOM | 20 | 50 ms |
+| `list` | click a view (Archive ↔ All Inbox / Important; until P24.07 the archive and inbox folders of the mailbox) → its newest rows in the DOM | 20 | 50 ms |
 | `openCached` | click a row whose body is cached → its body frame loaded | 24 | 100 ms |
 | `openHtml` | click a row without a cached body → HTML fetched (instant), cached, sanitized, laid out in the sandboxed frame | 24 | 100 ms |
 | `searchSimple` | submit one word (EN/TR, with folding) over the 100k index, top 50 → results + coverage line | 20 | 100 ms |

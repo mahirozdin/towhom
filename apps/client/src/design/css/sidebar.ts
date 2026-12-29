@@ -1,26 +1,37 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// The mailbox tree, the foot of the sidebar and the state of the sync (P22.03).
+// The mailbox tree, the foot of the sidebar and the state of the sync (P22.03, P24.07).
 export const sidebarCss = `
-.mailbox-tree { padding: 0 0.75rem 0.5rem; }
-.tree-section + :is(.tree-section, .tree-heading) { margin-block-start: 1rem; }
-.tree-section[data-section="mailbox"] + .tree-section[data-section="mailbox"], .tree-heading + .tree-section { margin-block-start: 0; }
-.tree-heading { padding: 0 0.75rem; font-size: var(--font-size-xs); font-weight: var(--font-weight-semibold); line-height: 1.75rem; color: var(--color-text-muted); }
-:is(.tree-item, .tree-mailbox) { display: flex; align-items: center; gap: 0.75rem; inline-size: 100%; min-block-size: 2.125rem; padding: 0 0.75rem; border-radius: 0.625rem; }
-:is(.tree-item, .tree-mailbox):focus-visible { outline-offset: -2px; }
+/* While something is below, a line and a shade lie over the last rows. They stick to the lower edge; at the end the ground of the tree covers them. */
+.mailbox-tree { position: relative; padding: 0 0.75rem 1rem; }
+.sidebar-scroll::after { content: ""; position: sticky; inset-block-end: 0; z-index: 1; display: block; block-size: 0.875rem; margin-block-start: -0.875rem; border-block-end: 1px solid var(--color-border); background: linear-gradient(to top, var(--shade-scroll), transparent); pointer-events: none; }
+.mailbox-tree::after { content: ""; position: absolute; inset: auto 0 0; z-index: 2; block-size: 0.875rem; background: var(--color-app); pointer-events: none; }
+.tree-section + .tree-section { margin-block-start: 1rem; }
+.tree-section + .tree-section[data-section="accounts"] { margin-block-start: 0.5rem; }
+.tree-heading { padding: 0 0.75rem; font-size: var(--font-size-xs); font-weight: var(--font-weight-semibold); line-height: calc(1.75rem * var(--text-scale)); color: var(--color-text-muted); }
+.tree-fold { display: flex; align-items: center; gap: 0.5rem; inline-size: 100%; border-radius: 0.625rem; }
+.tree-fold > span { flex: 1; min-inline-size: 0; }
+.tree-item { display: flex; align-items: center; gap: 0.75rem; inline-size: 100%; min-block-size: 2.125rem; padding: 0 0.75rem; border-radius: 0.625rem; }
+:is(.tree-item, .tree-fold, .account-row):focus-visible { outline-offset: -2px; }
 .tree-item > .icon { color: var(--color-text-muted); }
-:is(.tree-item, .tree-mailbox):hover { background: color-mix(in srgb, var(--color-text) 6%, transparent); }
+:is(.tree-item, .tree-fold, button.account-row):hover { background: color-mix(in srgb, var(--color-text) 6%, transparent); }
 .tree-item[aria-current="page"] { background: var(--color-bg); font-weight: var(--font-weight-semibold); }
 .tree-item[aria-current="page"] > .icon { color: var(--color-accent-text); }
 .tree-item[data-tone="danger"], .tree-item[data-tone="danger"] > :is(.icon, .tree-count) { color: var(--color-danger); font-weight: var(--font-weight-semibold); }
-.tree-name { flex: 1; min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* cut at the end only: the letters of another script may be taller than the line */
+:is(.tree-name, .tree-mailbox-name) { min-inline-size: 0; overflow: hidden; overflow: clip visible; text-overflow: ellipsis; white-space: nowrap; }
 .tree-count { font-size: var(--font-size-xs); font-variant-numeric: tabular-nums; color: var(--color-text-muted); }
 [aria-current="page"]:not([data-tone]) > .tree-count { color: var(--color-text); font-weight: var(--font-weight-semibold); }
-.tree-mailbox { gap: 0.5rem; font-size: var(--font-size-sm); font-weight: var(--font-weight-medium); }
-.tree-mailbox > .icon { inline-size: 0.875rem; block-size: 0.875rem; color: var(--color-text-muted); }
-.tree-mailbox > .account-dot { margin-inline: 0.25rem 0.375rem; }
-.tree-mailbox-name { flex: 1; min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.tree-state { display: inline-flex; color: var(--color-warning); }
-.tree-items[data-level="2"] .tree-item { padding-inline-start: 2.375rem; }
+.tree-group { position: relative; }
+.tree-group > .tree-item { scroll-margin-block: 3rem 1rem; }
+.tree-tip { inset-inline: 0.75rem; white-space: normal; overflow-wrap: anywhere; pointer-events: none; }
+.account-row { display: flex; align-items: center; gap: 0.5rem; inline-size: 100%; min-block-size: 1.75rem; padding: 0 0.6875rem 0 0.75rem; border-radius: 0.625rem; font-size: var(--font-size-sm); }
+li:not([data-state="connected"]) > .account-row { min-block-size: 2.625rem; padding-block: 0.125rem; }
+.account-row > .account-dot { margin-inline: 0.3125rem 0.4375rem; }
+.account-text { display: grid; grid-template-columns: minmax(0, 1fr); flex: 1; min-inline-size: 0; line-height: 1.35; }
+.tree-name { flex: 1; }
+.tree-state { display: flex; gap: 0.3125rem; font-size: var(--font-size-xs); font-weight: var(--font-weight-semibold); color: var(--color-warning); }
+.tree-state > .icon { margin-block-start: 0.0625rem; }
+[data-state="pending"] .tree-state { font-weight: var(--font-weight-regular); color: var(--color-text-muted); }
 
 .mailbox-reconnect { display: grid; justify-items: start; gap: 0.5rem; padding: 0.25rem 0.75rem 0.5rem 2.375rem; font-size: var(--font-size-sm); overflow-wrap: anywhere; }
 [dir="rtl"] .mailbox-reconnect { padding-inline: 2.375rem 0.75rem; }

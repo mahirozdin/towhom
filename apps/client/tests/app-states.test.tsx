@@ -98,7 +98,7 @@ describe('nothing in the list (P22.08b)', () => {
       ['[data-view="starred"]', 'No starred messages.'], ['[data-view="sent"]', 'No sent messages.'], ['[data-library="drafts"]', 'No drafts on this device.'],
       ['[data-view="archive"]', 'No archived messages.'], ['[data-view="junk"]', 'No spam.'], ['[data-view="trash"]', 'Trash is empty.'],
       ['[data-library="snoozed"]', 'Nothing is snoozed.'], ['[data-library="scheduled"]', 'No scheduled messages.'], ['[data-folder-id="f-user"]', 'This folder is empty at your provider.'],
-      ['[data-folder-id="f-inbox"]', 'Your inbox is empty'],
+      ['[data-view="all"]', 'Your inbox is empty'],
     ] as const) {
       await app.tap(selector);
       await app.shown('.mail-list .pane-empty');

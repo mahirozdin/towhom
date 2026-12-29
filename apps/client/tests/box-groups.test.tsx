@@ -175,7 +175,9 @@ describe('box groups — the tree (P10.11)', () => {
       ['category_social', 0], ['category_support', 0], ['category_legal', 0],
     ]);
     expect(tree.library).toEqual(['boxes']);
-    expect(tree.mailboxes.map((m) => m.folders.map((f) => f.folderId))).toEqual([['in', 'sent']]);
+    // both are shown by the boxes over all mailboxes
+    expect(tree.groups).toEqual([]);
+    expect(tree.accounts.map((a) => a.accountId)).toEqual([ACC]);
     expect(buildMailboxTree(ACCOUNTS, FOLDERS, { ...COUNTS, categories: null }, new Map(), true).smart).toEqual([]);
     expect(buildMailboxTree(ACCOUNTS, FOLDERS, COUNTS, new Map(), true).library).toEqual([]);
   });

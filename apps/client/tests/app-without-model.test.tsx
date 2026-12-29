@@ -112,7 +112,7 @@ describe('a server without a decision model and without AI (P21.11, ADR-0030)', 
   it("the provider's own Important folder is only a provider folder", async () => {
     const app = await open({}, [folder(INBOX, 'INBOX', 'inbox'), folder('f-imp', 'Important', 'important')]);
     const named = [...app.el.querySelectorAll('.tree-item')].filter((x) => x.querySelector('.tree-name')?.textContent === 'Important');
-    expect(named.map((x) => x.getAttribute('data-kind'))).toEqual(['folder']);
+    expect(named.map((x) => x.getAttribute('data-kind'))).toEqual(['group']);
   }, TIMEOUT);
 
   it('leaving Drafts or a folder comes back to All Inbox', async () => {

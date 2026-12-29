@@ -489,7 +489,7 @@ export async function openApp(net: Net, o: SignInOptions = {}) {
   const b = await signedIn(store, seen, net, c, o);
   await b.until(() => b.el.querySelector(SCREEN) !== null);
   /** The accounts of the mail tree, in order. */
-  const tree = () => [...b.el.querySelectorAll('[data-section="mailbox"]')].map((x) => x.getAttribute('data-account'));
+  const tree = () => [...b.el.querySelectorAll('[data-section="accounts"] [data-account]')].map((x) => x.getAttribute('data-account'));
   return { ...b, store, seen, net, c, tree };
 }
 

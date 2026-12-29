@@ -1,6 +1,6 @@
 # P22 — Design, direction B: task specifications
 
-> Last updated: 2026-12-27 — P22.21, P22.08, P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P22.00
+> Last updated: 2026-12-29 — P24.07, P22.21, P22.08, P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P22.00
 > Source: owner decision of 2026-12-24 (direction B, "airy and warm"); [live run of 2026-12-24](../../quality/live-gmail-2026-12-24.md) (L14–L16); code reading at `c33a74d` · Owner of: the design specification (tokens, measures, states) and the task specifications P22.01–P22.08
 
 P22 changes appearance, layout and the application shell. The behaviour comes from [P21](p21-wiring.md), whose [shared
@@ -789,6 +789,8 @@ CSS: the tree and foot of §3, all of §4, the search part of §7.
   | `focus` | "Focus" | only with a decision model: Important, Needs review, Action Required, Awaiting Reply, Possibly missed |
   | `smart`, `library` | as today | as today, but Drafts is no longer in `library` |
   | `mailbox`, one per account | "Accounts" above the first | provider folders |
+
+  Since 2026-12-29 (P24.07) the table of [P24](../folders/p24-shared-boxes.md#sidebar) replaces this one, with the choice of open accounts below.
 
 - **b.** Views keep `data-view`; entries that are not a view have `data-library` = `unsent`, `snoozed`, `drafts`,
   `scheduled`, `followups`, `boxes`.

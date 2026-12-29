@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-29 — P24.06, P24.05, P24.04, P24.02, P24.00, P22.47, P22.46, P22.44, P22.43, P22.41, P22.40, P22.38, P23.06, P22.37, P22.36, P22.35, P22.34, P22.33, P22.32, P22.31, P22.30, P22.22, P20.26, P22.21, P22.20, P22.19, P22.18, P22.17, P22.16, P22.15, P22.13, P22.12, P22.10, P20.25, P22.08, P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
+> Last updated: 2026-12-29 — P24.07, P24.06, P24.05, P24.04, P24.02, P24.00, P22.47, P22.46, P22.44, P22.43, P22.41, P22.40, P22.38, P23.06, P22.37, P22.36, P22.35, P22.34, P22.33, P22.32, P22.31, P22.30, P22.22, P20.26, P22.21, P22.20, P22.19, P22.18, P22.17, P22.16, P22.15, P22.13, P22.12, P22.10, P20.25, P22.08, P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -326,8 +326,8 @@ and no section is on two pages. "Sign out" is at the end of the menu.
   (sign out here, sign in there; each server keeps its own local data, ADR-0002); that automatic sorting is off, where it is; the
   P15.06 plan panel with the mailbox count.
 
-**Default sender (P22.07,** `apps/client/src/composer/sendFrom.ts`**):** a new message starts from the mailbox of the folder on
-screen, else of the account filter, else the default chosen in Settings (`compose.default_account`, a setting of this device;
+**Default sender (P22.07,** `apps/client/src/composer/sendFrom.ts`**):** a new message starts from the mailbox of the account
+filter, else of the provider folder on screen when only one mailbox has it (P24.07), else the default chosen in Settings (`compose.default_account`, a setting of this device;
 "The account used last" = none), else of the open message, else the one that sent last, else the first. A default whose mailbox
 is gone counts as none.
 
@@ -504,22 +504,25 @@ message leaves only that view and stays in Important. Semantics: [smart boxes �
 `MailboxTree.tsx` ([client](../architecture/client.md#client-rules)). The tree (P22.03) starts with the boxes over every mailbox:
 Not sent (while there is one), **All Inbox**, **Starred**, Snoozed, Drafts, **Sent**, Scheduled, Follow-ups (while there is
 one), **Archive**, **Spam**, **Trash** (P24.06) and the Screener's; **Focus** follows with the views of a decision model, then Smart and Library. What ToWhom computes is
-marked "View" for screen readers, with the note that it never changes mail at the provider. Under **Accounts** each active
-mailbox is a button with its colour, address and state that opens the provider's folders
-(system roles first: inbox, starred, important, drafts, sent, archive, all mail, spam,
-trash; then the rest by name), each a "Provider folder" — a Gmail folder called "Important" stays a folder. The first
-mailbox is open at the start; the user's choice is kept on the device, and a closed mailbox shows its unread mail. Counts of
+marked "View" for screen readers, with the note that it never changes mail at the provider. **Folders in your accounts** (P24.07) holds the
+provider folders that no box shows: the provider's Drafts ("Drafts in your accounts"), Important, All Mail, then the others by name, each a
+"Provider folder" — a Gmail folder called "Important" stays a folder. Folders of the same role or path in several mailboxes are one row
+([merge key](../development/folders/p24-shared-boxes.md#merge-key)) with the sum of their unread mail; with several mailboxes its title, and a tooltip for the
+keyboard focus, say in which it is. The heading folds the list; the choice is kept on the device, and without an entry the section is
+absent. An open row stays while one of its folders is left, else All Inbox opens. At the end **Accounts** has one row per active mailbox: colour, address and
+the state of its connection in words, for the eye only when it is not connected. It has no folders and no number, and opens the details of the sync.
+While more is below, a line and a shade lie over the lower edge of the tree. Counts of
 mail are unread messages, counts of the other lists their entries; Starred and Sent have none. Above 99 a count reads "99+", and screen readers
 get the exact number. Archive, Spam and Trash hold the mail of every active mailbox by the role of its folder (on Gmail, Archive is All Mail without
 inbox, Sent, Drafts, Spam and Trash); their rows are always there, their counts ignore the account filter, and none of them is an inbox for notifications
-(`apps/client/tests/app-shared-boxes.test.tsx`). Until P24.07 the same folders also stand under each account. Starred holds flagged mail of
+(`apps/client/tests/app-shared-boxes.test.tsx`). Starred holds flagged mail of
 every folder except Spam and Trash, Sent what is in a folder of that role; a row leaves them when its message no longer
 belongs there: archive keeps it in Starred, and in Sent only on Gmail (P24.05, `leavesShown`, `apps/client/tests/{app-tree,app-starred,app-list-head}.test.tsx`). The list
-head has the title (the `h1`), the account filter in a list over several mailboxes, and New message while the sidebar's own
+head has the title (the `h1`), the account filter in a list over several mailboxes (in a row of provider folders with the mailboxes that have it; one that has none does not narrow it), and New message while the sidebar's own
 button is out of sight. All Inbox =
 every provider-inbox message of the active mailboxes, any decision; a folder lists what the provider holds there, and
-folder unread/total counts follow pending (optimistic) actions. The list header names the kind of list and, for a folder,
-its mailbox. Layout by width: ≥ 1024 px three panes with a collapsible sidebar (the choice is kept on the device, P22.17; collapsed, the account filter shows only its icon; its text gives way before the heading does, P22.37), 640–1023 px list and reader with the
+folder unread/total counts follow pending (optimistic) actions. The list header names the kind of list and, for provider folders,
+their mailboxes. Layout by width: ≥ 1024 px three panes with a collapsible sidebar (the choice is kept on the device, P22.17; collapsed, the account filter shows only its icon; its text gives way before the heading does, P22.37), 640–1023 px list and reader with the
 sidebar as a drawer over both (P22.02: the panes behind it are inert; `Escape`, a press beside it or choosing a box closes
 it and gives the focus back), < 640 px one pane at a time ([Phone](#phone)). Styles (`src/design/css/`) use only tokens and logical properties, so dark, compact and RTL need no
 extra rules; Chromium visual baselines cover light, dark, compact, RTL, two and one pane (`apps/client/e2e/workspace-visual.spec.ts`), and twelve screens of the shipped app in light and dark at 1440 and 390 px (`design-visual.spec.ts`, P22.08).
@@ -534,7 +537,8 @@ offline; while it is not known the provider preset stands in, numbered when two 
 Archive, All Mail, Starred, Important. Any other folder has its path joined by `/` (P24.02: `İş/Fatura`, whatever the
 provider's delimiter is; the provider's name while the path is not known) without a leading `[Gmail]/` or `[Google Mail]/`, and
 without `INBOX/` when every other folder of the mailbox stands under INBOX. When two folders of one mailbox would read the same (two with the role "sent", or a label called "Sent"), they keep
-the provider's names or the whole path. This is display only, in every place that names a folder (`features/mail/folderNames.ts`); the stored
+the provider's names or the whole path. In the tree a row that reads like another one or like a shared box also has the addresses of its
+mailboxes: `Arşiv · deniz@kuzeyatolye.example` (P24.07). This is display only, in every place that names a folder (`features/mail/folderNames.ts`); the stored
 name and the provider do not change (I-07). The consent page asks the server for the addresses of the chosen organization's
 mailboxes and does not wait for them; two that would read the same show the end of the account ID. Locked by
 `apps/client/tests/app-account-labels.test.tsx`.

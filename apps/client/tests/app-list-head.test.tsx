@@ -25,7 +25,7 @@ const mail = (id: string, minute: number, folders: string[]): Mail => ({
 async function start(px: number, two = true) {
   window.innerWidth = px;
   const net: Net = { online: true, accounts: two ? [ACC, ACC2] : [ACC] };
-  mailbox(net, ACC, { folders: [folder('f-inbox', 'INBOX', 'inbox')], mails: [mail('m-a', 30, ['f-inbox'])] });
+  mailbox(net, ACC, { folders: [folder('f-inbox', 'INBOX', 'inbox'), folder('f-user', 'Projeler')], mails: [mail('m-a', 30, ['f-inbox'])] });
   if (two) mailbox(net, ACC2, { folders: [folder('g-inbox', 'INBOX', 'inbox')], mails: [mail('n-a', 20, ['g-inbox'])] });
   const app = await openApp(net);
   await app.until(() => app.el.querySelectorAll('.inbox-row').length === (two ? 2 : 1));
@@ -70,7 +70,7 @@ describe('the list head (P22.03b)', () => {
     });
     await app.until(() => app.rows().length === 1);
     expect(app.rows()).toEqual(['n-a']);
-    await app.press('[data-folder-id="f-inbox"]');
+    await app.press('[data-folder-id="f-user"]');
     expect(app.has(FILTER)).toBe(false);
     await app.press('[data-library="drafts"]');
     expect(app.has(FILTER)).toBe(false);

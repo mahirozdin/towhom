@@ -106,13 +106,15 @@ export class DesignBackend {
       const inbox = b.addFolder('INBOX', 'inbox').folder_id;
       for (const [name, role] of [['Taslaklar', 'drafts'], ['Gönderilmiş', 'sent'], ['Tüm Postalar', 'archive'], ['İstenmeyen', 'junk'], ['Çöp Kutusu', 'trash']] as const) b.addFolder(name, role);
       b.addFolder('Faturalar');
-      b.addFolder(long ? LONG_WORD : 'Müşteriler');
+      const own = b.addFolder(long ? LONG_WORD : 'Müşteriler').folder_id;
       const mails = new Map<string, Mail>();
       for (const [n, m] of of.mails.entries()) {
         // a draft names what it answers by a UUID, as the backend's IDs are
         const id = `01900000-0000-7000-8000-${String((i + 1) * 100_000 + n).padStart(12, '0')}`;
         const meta: MessageMeta = {
-          message_id: id, thread_id: m.thread ?? `t-${id}`, received_at: new Date(NOW.getTime() - m.ago * 60_000).toISOString().replace('.000Z', 'Z'), size: 2048, revision: 1, folder_ids: [inbox],
+          message_id: id, thread_id: m.thread ?? `t-${id}`, received_at: new Date(NOW.getTime() - m.ago * 60_000).toISOString().replace('.000Z', 'Z'), size: 2048, revision: 1,
+          // a provider folder with the long name has a count too (P24.07)
+          folder_ids: long && m.unread === true ? [inbox, own] : [inbox],
           flags: { seen: m.unread !== true, flagged: m.star === true, answered: false, draft: false },
         };
         b.messages.set(id, meta);
@@ -226,10 +228,10 @@ export async function openDesign(page: Page, fake: DesignBackend, look: Record<s
 export async function settled(page: Page, fake: DesignBackend): Promise<void> {
   await expect.poll(() => {
     const unread = Object.fromEntries(fake.boxes.flatMap(({ b }) => [...b.messages.values()].map((m) => [m.message_id, !m.flags.seen])));
-    const boxes = fake.boxes.map(({ b }) => {
+    const inboxes = fake.boxes.reduce((n, { b }) => {
       const inbox = [...b.folders.values()].find((f) => f.role === 'inbox')?.folder_id ?? '';
-      return { account: b.accountId, unread: [...b.messages.values()].filter((m) => !m.flags.seen && m.folder_ids.includes(inbox)).length };
-    });
+      return n + [...b.messages.values()].filter((m) => !m.flags.seen && m.folder_ids.includes(inbox)).length;
+    }, 0);
     return page.evaluate((server) => {
       const open: string[] = [];
       // the mail behind the settings stands still until it shows again
@@ -239,16 +241,10 @@ export async function settled(page: Page, fake: DesignBackend): Promise<void> {
       for (const { dataset: d } of all('.inbox-row[data-message-id]')) {
         if (d['pending'] === 'true' || d['unread'] !== String(server.unread[d['messageId'] ?? ''])) open.push(`row ${d['messageId'] ?? ''}`);
       }
-      for (const el of all('.tree-item[data-view="all"]')) if (count(el) !== server.boxes.reduce((n, x) => n + x.unread, 0)) open.push('the count of all inboxes');
-      for (const { account, unread: n } of server.boxes) {
-        for (const el of all(`.tree-section[data-account="${account}"]`)) {
-          const shown = el.querySelector('.tree-mailbox[aria-expanded="true"]') ? el.querySelector('[data-role="inbox"]') : el.querySelector('.tree-mailbox');
-          if (count(shown) !== n) open.push(`the count of ${account}`);
-        }
-      }
+      for (const el of all('.tree-item[data-view="all"]')) if (count(el) !== server.inboxes) open.push('the count of all inboxes');
       for (const el of all('[data-sync-status]')) if (['loading', 'syncing'].includes(el.dataset['syncStatus'] ?? '')) open.push('a sync');
       return open;
-    }, { unread, boxes });
+    }, { unread, inboxes });
   }, { timeout: 20_000 }).toEqual([]);
 }
 

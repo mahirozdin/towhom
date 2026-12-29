@@ -90,8 +90,8 @@ describe('one-click unsubscribe (P21.12d)', () => {
 
   it('is withheld in Spam', async () => {
     const app = await start();
-    await app.shown('[data-folder-id="junk"]');
-    await app.press('[data-folder-id="junk"]');
+    await app.shown('[data-view="junk"]');
+    await app.press('[data-view="junk"]');
     await app.open('m-junk');
     await app.shown('[data-unsubscribe="withheld"]');
     await app.press('.reader-bar [data-action="more"]');

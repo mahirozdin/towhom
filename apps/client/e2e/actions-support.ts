@@ -155,7 +155,7 @@ export const SCENARIOS: { name: string; timed?: true; run: (page: Page, url: Har
   await expect.poll(() => rowIds(page)).toEqual(['b1', 'a1', 'a2', 'a3']);
   await expect(page.locator('.inbox-row[data-message-id="a3"]')).toHaveAttribute('data-flagged', 'true');
   await expect(page.locator('.inbox-row[data-message-id="a2"]')).toHaveAttribute('data-unread', 'true');
-  await page.locator('[data-section="mailbox"][data-account="acc-a"] .tree-item', { hasText: 'Projeler/2026' }).click();
+  await page.locator('[data-section="provider-folders"] .tree-item', { hasText: 'Projeler/2026' }).click();
   await expect.poll(() => rowIds(page)).toEqual(['a4']);
   expect(errors).toEqual([]);
 } },

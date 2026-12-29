@@ -93,8 +93,8 @@ async function openMessageWith(page: Page, text: string): Promise<void> {
  * (POST /v1/accounts/{id}/envelopes after each sync), never "(no subject)".
  */
 async function readAndSend(page: Page, surface: 'web' | 'electron', before: number): Promise<void> {
-  // the provider's own INBOX (the computed views sort by the decision model; the folder lists everything)
-  const inbox = page.getByRole('button', { name: /^Inbox Provider folder/ });
+  // All Inbox: every message of the provider's INBOX, whatever the decision model says; that folder has no row of its own (P24.07)
+  const inbox = page.locator('.tree-item[data-view="all"]');
   await expect(inbox).toBeVisible({ timeout: 120_000 });
   await inbox.click();
   const rows = page.locator('.inbox-row');
@@ -281,11 +281,11 @@ test('web: a changed mailbox password is refused once, shown, and replaced in th
   await expect(page.locator('[data-session="signed-in"]')).toBeVisible({ timeout: 60_000 });
 
   await withCalls(calls, async () => {
-    const mailbox = page.locator('section[data-section="mailbox"]');
+    const mailbox = page.locator('[data-section="accounts"] [data-account]');
     await expect(mailbox).toHaveCount(1, { timeout: 120_000 });
     await expect(mailbox).toHaveAttribute('data-state', 'connected', { timeout: 120_000 });
     const accountId = await mailbox.getAttribute('data-account');
-    await page.getByRole('button', { name: /^Inbox Provider folder/ }).click();
+    await page.locator('.tree-item[data-view="all"]').click();
     const rows = page.locator('.inbox-row');
     const seeded = rows.filter({ hasText: SEED_SUBJECT });
     await expect(seeded).toHaveCount(1, { timeout: 120_000 });
@@ -305,7 +305,7 @@ test('web: a changed mailbox password is refused once, shown, and replaced in th
     const scheduled = page.locator('.reminder-item[data-operation-id][data-status="scheduled"]');
     await expect(scheduled).toHaveCount(1, { timeout: 120_000 });
     const operationId = await scheduled.getAttribute('data-operation-id');
-    await page.getByRole('button', { name: /^Inbox Provider folder/ }).click();
+    await page.locator('.tree-item[data-view="all"]').click();
 
     // the password changes at the provider
     expect(serverLogins('auth.success').length, 'the mail server logs sign-ins').toBeGreaterThan(0);
@@ -335,7 +335,7 @@ test('web: a changed mailbox password is refused once, shown, and replaced in th
     await expect(mailbox).toHaveAttribute('data-account', accountId as string);
     await page.locator('[data-library="scheduled"]').click();
     await expect(scheduled).toHaveAttribute('data-operation-id', operationId as string);
-    await page.getByRole('button', { name: /^Inbox Provider folder/ }).click();
+    await page.locator('.tree-item[data-view="all"]').click();
     const later = `Yeni parola ${TOKEN}`;
     provision('seed', 993, MAIL_CA, later, `sonra-${TOKEN}`);
     await expect(rows).toHaveCount(before + 1, { timeout: 180_000 });

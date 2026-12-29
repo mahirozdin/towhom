@@ -20,7 +20,7 @@ const TIMEOUT = 40_000;
 const ROW = 76;
 const id = (i: number) => `01900000-0000-7000-8000-${String(i).padStart(12, '0')}`;
 const mail = (i: number): Mail => ({
-  id: id(i), receivedAt: new Date(Date.parse('2026-12-20T09:00:00Z') - i * 60_000).toISOString(), folders: ['f-inbox'], seen: true,
+  id: id(i), receivedAt: new Date(Date.parse('2026-12-20T09:00:00Z') - i * 60_000).toISOString(), folders: ['f-inbox', 'f-user'], seen: true,
   from: { name: 'Ayşe Yılmaz', address: 'ayse@example.com' }, subject: `Konu ${i}`, snippet: 'Merhaba',
 });
 const row = (i: number) => `.inbox-row[data-message-id="${id(i)}"]`;
@@ -34,7 +34,7 @@ async function start(o: { width?: number; mails?: number } = {}) {
   resize(o.width ?? 390);
   const net: Net = { online: true };
   mailbox(net, ACC, {
-    folders: [folder('f-inbox', 'INBOX', 'inbox'), folder('f-archive', 'Arşiv', 'archive'), folder('f-drafts', 'Taslaklar', 'drafts')],
+    folders: [folder('f-inbox', 'INBOX', 'inbox'), folder('f-archive', 'Arşiv', 'archive'), folder('f-drafts', 'Taslaklar', 'drafts'), folder('f-user', 'Projeler')],
     mails: Array.from({ length: o.mails ?? 4 }, (_, i) => mail(i)),
   });
   net.routes?.push({ method: 'GET', path: /\/body\?/, answer: () => ({ kind: 'text', content: 'Merhaba', simplified: false, remote_images: 0, inline: [] }) });
@@ -87,7 +87,7 @@ describe('Back returns to the same row and place (P22.08a)', () => {
     // another box starts at its top
     await app.tap('.list-bar [data-action="boxes"]');
     expect(app.stage()).toBe('nav');
-    await app.tap('.tree-item[data-role="inbox"]');
+    await app.tap('.tree-item[data-folder-id="f-user"]');
     expect(app.list().scrollTop).toBe(0);
   }, TIMEOUT);
 

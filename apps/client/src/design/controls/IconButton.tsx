@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { type ComponentPropsWithRef, useEffect, useId, useRef, useState } from 'react';
+import { type ComponentPropsWithRef, useId } from 'react';
 import { Icon, type IconShape } from '../Icon';
 import { loaderCircle } from '../icons/entry';
+import { useTooltip } from './tooltip';
 
-const TOOLTIP_DELAY_MS = 500;
 const TOOLTIP = { start: 'tooltip', end: 'tooltip tooltip-end', up: 'tooltip tooltip-up', 'up-end': 'tooltip tooltip-end tooltip-up' } as const;
 
 export interface IconButtonProps extends Omit<ComponentPropsWithRef<'button'>, 'children' | 'aria-label' | 'aria-pressed' | 'type'> {
@@ -22,31 +22,9 @@ export interface IconButtonProps extends Omit<ComponentPropsWithRef<'button'>, '
 
 export function IconButton({ icon, label, keys, pressed, busy = false, tooltip = 'start', className, onClick, ...rest }: IconButtonProps) {
   const id = useId();
-  const [shown, setShown] = useState(false);
-  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
-  const hide = () => {
-    clearTimeout(timer.current);
-    setShown(false);
-  };
-  const soon = () => {
-    clearTimeout(timer.current);
-    timer.current = setTimeout(() => setShown(true), TOOLTIP_DELAY_MS);
-  };
-  useEffect(() => () => clearTimeout(timer.current), []);
-  useEffect(() => {
-    if (!shown) return undefined;
-    // on the page: the pointer may rest on this button while the focus is elsewhere
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setShown(false);
-    };
-    document.addEventListener('keydown', onKey, true);
-    return () => document.removeEventListener('keydown', onKey, true);
-  }, [shown]);
+  const { shown, soon, hide, onFocus } = useTooltip();
   return (
-    <span className="tooltip-anchor" onMouseEnter={soon} onMouseLeave={hide} onFocus={(e) => {
-      // a finger or a restored focus after it asks for no explanation (P22.46)
-      if (e.target.matches(':focus-visible')) soon();
-    }} onBlur={hide}>
+    <span className="tooltip-anchor" onMouseEnter={soon} onMouseLeave={hide} onFocus={onFocus} onBlur={hide}>
       <button {...rest} type="button" className={className ? `btn-icon ${className}` : 'btn-icon'} aria-label={label}
         {...(pressed === undefined ? {} : { 'aria-pressed': pressed })} {...(busy ? { 'aria-busy': true, 'aria-disabled': true } : {})}
         {...(shown && keys ? { 'aria-describedby': `${id}-keys` } : {})}

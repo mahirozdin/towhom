@@ -410,7 +410,7 @@ const REFUSED = [en, tr].map((texts) => texts['onboarding.connect.problem.refuse
 
 /** The app shows that the provider refuses the account: in the form, on the page after it, or in the mail. */
 export const providerRefused = (page: LivePage): Promise<boolean> => page.evaluate((refused) =>
-  document.querySelector('[data-connection="auth_required"], section[data-section="mailbox"][data-state="auth_required"]') !== null
+  document.querySelector('[data-connection="auth_required"], [data-section="accounts"] [data-state="auth_required"]') !== null
   || [...document.querySelectorAll('.onboarding [role="alert"]')].some((el) => refused.some((text) => el.textContent?.includes(text))), REFUSED);
 
 /** The text of every frame in the page; a frame that cannot be read makes all of them hidden. */

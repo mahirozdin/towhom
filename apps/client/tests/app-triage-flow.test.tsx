@@ -151,11 +151,11 @@ describe('the next message after one leaves (P21.02b)', () => {
     await other.reads('m-a');
   }, TIMEOUT);
 
-  it.each([['Spam', 'f-junk', true], ['Spam, offline', 'f-junk', false], ['its folder', 'f-user', true], ['its folder, offline', 'f-user', false]] as const)(
-    'archived from %s it leaves at once and for good, and Undo puts it back (P24.05)', async (_n, folderId, online) => {
+  it.each([['Spam', 'f-junk', '[data-view="junk"]', true], ['Spam, offline', 'f-junk', '[data-view="junk"]', false], ['its folder', 'f-user', '[data-folder-id="f-user"]', true], ['its folder, offline', 'f-user', '[data-folder-id="f-user"]', false]] as const)(
+    'archived from %s it leaves at once and for good, and Undo puts it back (P24.05)', async (_n, folderId, entry, online) => {
       const app = await start({ mails: ABC.map((m) => ({ ...m, folders: [folderId] })) });
       const rows = () => [...app.el.querySelectorAll('.inbox-row')].map((x) => x.getAttribute('data-message-id'));
-      await app.show(`[data-folder-id="${folderId}"]`);
+      await app.show(entry);
       expect(rows()).toEqual(['m-a', 'm-b', 'm-c']);
       await app.open('m-b');
       app.net.online = online;
@@ -220,7 +220,7 @@ describe('spam (P21.02b)', () => {
     await app.onOpen('spam');
     await app.notice('Moved to Spam: 1 message');
     await app.reads('m-c');
-    await app.show('.tree-item[data-folder-id="f-junk"]');
+    await app.show('.tree-item[data-view="junk"]');
     await app.open('m-b');
     await app.press(`${IN_READER} [data-action="more"]`);
     await app.shown(`${IN_READER} [data-action="not-spam"]`);

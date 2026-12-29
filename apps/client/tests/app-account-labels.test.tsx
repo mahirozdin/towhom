@@ -57,10 +57,10 @@ function world() {
 
 const texts = (app: Pick<MountedApp, 'el'>, selector: string) => [...app.el.querySelectorAll(selector)].map((x) => x.textContent);
 const names = (app: Pick<MountedApp, 'el'>) => texts(app, '.tree-mailbox-name');
-const folderNames = (app: Pick<MountedApp, 'el'>, acc: string) => texts(app, `[data-account="${acc}"] .tree-name`);
+const folderNames = (app: Pick<MountedApp, 'el'>) => texts(app, '[data-section="provider-folders"] .tree-name');
 const both = [OWN[ACC], OWN[ACC2]];
 const ready = async (app: Pick<MountedApp, 'el' | 'until' | 'settle'>) => {
-  await app.until(() => app.el.querySelectorAll('.inbox-row').length === 2 && app.el.querySelectorAll('[data-section="mailbox"] .tree-item').length === 9);
+  await app.until(() => app.el.querySelectorAll('.inbox-row').length === 2 && app.el.querySelectorAll('[data-section="provider-folders"] .tree-item').length === 3);
   await app.settle();
 };
 
@@ -174,13 +174,12 @@ describe('system folders are named in the language of the user (P21.12a)', () =>
   ])('%s', async (language, expected) => {
     const app = await openApp(world().net, { language });
     await ready(app);
-    expect(folderNames(app, ACC)).toEqual(expected);
-    // two folders with the role "sent": which one is meant only the provider's names say
-    expect(folderNames(app, ACC2).slice(1).sort()).toEqual(['Sent Items', 'Sent Mail']);
+    // Inbox, Starred and Sent are boxes over all mailboxes (P24.07)
+    expect(folderNames(app)).toEqual(expected.slice(3));
     // list title, search filter and Move menu
-    await app.press('[data-account] [data-folder-id="sent"]');
-    expect(app.el.querySelector('#workspace-list-title')?.textContent).toBe(expected[2]);
-    await app.press('[data-folder-id="in"]');
+    await app.press('[data-folder-id="all"]');
+    expect(app.el.querySelector('#workspace-list-title')?.textContent).toBe(expected[3]);
+    await app.press('[data-view="all"]');
     await app.until(() => app.el.querySelector('[data-select="m-1"]') !== null);
     await app.press('[data-select="m-1"]');
     await app.onTicked('move');
@@ -194,6 +193,13 @@ describe('system folders are named in the language of the user (P21.12a)', () =>
       s.dispatchEvent(new Event('change', { bubbles: true }));
     });
     expect(texts(app, 'select[name="folderId"] option').slice(1)).toEqual(expected);
+    // two folders with the role "sent": which one is meant only the provider's names say
+    await act(async () => {
+      const x = app.el.querySelector('select[name="accountId"]') as HTMLSelectElement;
+      x.value = ACC2;
+      x.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    expect(texts(app, 'select[name="folderId"] option').slice(2).sort()).toEqual(['Sent Items', 'Sent Mail']);
     expect(app.el.textContent).not.toContain('[Gmail]');
     // the stored names are the provider's
     const stored = await (app.store as unknown as { call(m: string): Promise<MailboxFolder[]> }).call('listMailboxFolders');
@@ -239,6 +245,6 @@ it('two folders called "Fatura" show their parents in the tree (P24.02)', async 
     boxes[0]?.feed.folders.set(id, { ...folder(id, path[path.length - 1] ?? ''), path: [...path] });
   }
   const app = await openApp(net, { language: 'tr' });
-  await app.until(() => folderNames(app, ACC).length === 9);
-  expect(folderNames(app, ACC).slice(4)).toEqual(['Faturalar', 'İş', 'İş/Fatura', 'Kişisel/Fatura', 'Notlar']);
+  await app.until(() => folderNames(app).length === 6);
+  expect(folderNames(app).slice(1)).toEqual(['Faturalar', 'İş', 'İş/Fatura', 'Kişisel/Fatura', 'Notlar']);
 }, TIMEOUT);

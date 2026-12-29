@@ -22,7 +22,7 @@ for (const [name, width, height, query] of VISUAL) {
     await page.setViewportSize({ width, height });
     await open(page, `${HARNESS}${query}`);
     await expect(page.locator('.workspace')).toHaveAttribute('data-layout', name.split('-')[0] ?? '');
-    if (name.startsWith('three')) await expect(page.locator('[data-section="mailbox"]')).toHaveCount(2);
+    if (name.startsWith('three')) await expect(page.locator('[data-section="accounts"] [data-account]')).toHaveCount(2);
     await expect(page.locator('.tree-item[data-view="important"] [data-count], .pane-kind').first()).toBeVisible();
     await expect(page).toHaveScreenshot(`${name}.png`, { animations: 'disabled', caret: 'hide' });
   });

@@ -117,11 +117,11 @@ describe('where the list stands (P21.08b)', () => {
 
 describe('the list of the shipped app (P21.08b)', () => {
   const mail = (i: number): Mail => ({
-    id: id(i), receivedAt: at(i), folders: ['f-inbox'], from: { name: 'Ayşe', address: 'ayse@example.com' }, subject: `Konu ${i}`, snippet: '', seen: true,
+    id: id(i), receivedAt: at(i), folders: ['f-inbox', 'f-user'], from: { name: 'Ayşe', address: 'ayse@example.com' }, subject: `Konu ${i}`, snippet: '', seen: true,
   });
   async function start(n: number) {
     const net: Net = { online: true };
-    const box = mailbox(net, ACC, { folders: [folder('f-inbox', 'INBOX', 'inbox'), folder('f-archive', 'Arşiv', 'archive')], mails: Array.from({ length: n }, (_, i) => mail(i)) });
+    const box = mailbox(net, ACC, { folders: [folder('f-inbox', 'INBOX', 'inbox'), folder('f-archive', 'Arşiv', 'archive'), folder('f-user', 'Projeler')], mails: Array.from({ length: n }, (_, i) => mail(i)) });
     const app = await openApp(net);
     await app.until(() => app.el.querySelector('.tree-item[data-view="all"]') !== null);
     await app.press('.tree-item[data-view="all"]');
@@ -170,7 +170,7 @@ describe('the list of the shipped app (P21.08b)', () => {
   it('another selection starts at the top', async () => {
     const app = await start(60);
     await app.scroll(20 * ROW_HEIGHT);
-    await app.press('[data-folder-id="f-inbox"]');
+    await app.press('[data-folder-id="f-user"]');
     await app.until(() => app.place(id(59)) !== null);
     expect(app.list().scrollTop).toBe(0);
     expect(app.place(id(59))).toBe(0);

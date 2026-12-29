@@ -27,6 +27,7 @@ export const narrowCss = `
   .sidebar-head { padding-inline-start: 1.25rem; }
   .sidebar-compose { padding-inline: 0.75rem; }
   .mailbox-tree { padding-inline: 0.5rem; }
+  .account-row { gap: 0.375rem; font-size: var(--font-size-xs); }
   .pane-header { padding-inline-start: 1rem; }
   .inbox-account { max-inline-size: 6.5rem; }
   .reminder-hint, .reminders > .reminder-error { padding-inline: 1rem; }
@@ -49,7 +50,8 @@ export const narrowCss = `
 .workspace[data-layout="one"] .composer-notices .notice > .btn-link { flex: 0 1 auto; max-inline-size: none; margin-block: 0; margin-inline: 1.875rem auto; text-align: start; }
 .workspace[data-layout="one"] .composer-notices .notice > .icon + div { flex: 1 1 calc(100% - 1.875rem); }
 .workspace[data-layout="one"] .mail-actions-bulk { gap: 0; padding-inline: 0.25rem; }
-.workspace[data-layout="one"] :is(.tree-item, .tree-mailbox) { min-block-size: 3rem; font-size: var(--font-size-md); }
+.workspace[data-layout="one"] :is(.tree-item, .tree-fold, .account-row) { min-block-size: 3rem; }
+.workspace[data-layout="one"] .tree-item { font-size: var(--font-size-md); }
 .workspace[data-layout="one"] .filter-chip { min-block-size: 2.75rem; }
 :root:not([data-density="compact"]) .workspace[data-layout="one"] .inbox-row { grid-template-rows: calc(1.375rem * var(--text-scale)) calc(1.25rem * var(--text-scale)) minmax(calc(1.1875rem * var(--text-scale)), auto); }
 :root:not([data-density="compact"]) .workspace[data-layout="one"] .inbox-sender { font-size: var(--font-size-md); line-height: calc(1.375rem * var(--text-scale)); }

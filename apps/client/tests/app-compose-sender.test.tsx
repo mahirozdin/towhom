@@ -36,7 +36,7 @@ function world() {
     mail('m-1', 30, 'f-1'),
     mail('m-file', 10, 'f-1', { attachments: [{ part_id: '2', filename: 'rapor.pdf', content_type: 'application/pdf', size: 3, inline: false }] }),
   ] });
-  mailbox(net, ACC2, { folders: [folder('f-2', 'INBOX', 'inbox')], mails: [mail('m-2', 20, 'f-2')] });
+  mailbox(net, ACC2, { folders: [folder('f-2', 'INBOX', 'inbox'), folder('g-user', 'Projeler')], mails: [mail('m-2', 20, 'f-2')] });
   const copies = new Map<string, string>();
   const names = new Map<string, string>();
   const senders = { down: false };
@@ -154,7 +154,7 @@ afterEach(() => vi.restoreAllMocks());
 describe('the mailbox a new message starts from (P21.07a)', () => {
   it('the mailbox of the folder: From shows its address and the draft carries its account', async () => {
     const app = await start();
-    await app.tap(`[data-section="mailbox"][data-account="${ACC2}"] .tree-item`);
+    await app.tap('[data-kind="group"][data-folder-id="g-user"]');
     await app.tap('[data-action="compose"]');
     expect(await app.from()).toBe('ikinci@example.org');
     await app.type('#composer-body', 'Merhaba');

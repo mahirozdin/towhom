@@ -1,6 +1,6 @@
 # P24 — Shared boxes and the sidebar: task specifications
 
-> Last updated: 2026-12-29 — P24.06, P24.05, P24.00
+> Last updated: 2026-12-29 — P24.07, P24.06, P24.05, P24.00
 > Source: owner decisions of 2026-12-29 ([KR46–KR51](../../reference/decisions.md#owner-decisions-after-the-blueprint)); [folders](../../product/folders.md); [ADR-0019](../../adr/0019-virtual-boxes-never-mutate-provider.md), [ADR-0031](../../adr/0031-gmail-one-message-one-row.md), [ADR-0037](../../adr/0037-user-folders-and-filters.md); code reading at `5ab2953c` · Owner of: the task specifications P24.01–P24.08, the meaning of shared Archive, Spam and Trash, the merge key of provider folders, the order of the sidebar in P24
 
 After P24 the user no longer walks through accounts: Archive, Spam and Trash are one row each, provider folders of the same name are one

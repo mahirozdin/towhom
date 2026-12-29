@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Mail workspace (P11.02, UX-02; docs/product/ux.md design system): one component tree for every surface.
-//   - sidebar: the mailbox tree (virtual views vs provider folders, each mailbox under its identity);
-//   - list: the selected view (Important, Needs review, All Inbox; account filter) or provider folder, with the kind of
-//     list and, for a folder, its mailbox in the header;
+//   - sidebar: the mailbox tree (virtual views vs provider folders, and one row per mailbox);
+//   - list: the selected view (Important, Needs review, All Inbox) or row of provider folders (P24.07), both with the account
+//     filter, with the kind of list and, for folders, their mailboxes in the header;
 //   - reader / composer.
 // Width decides the layout (layout.ts): three panes with a collapsible sidebar, two panes with the sidebar as a drawer
 // over them (P22.02: the panes behind it are inert, the focus goes in and comes back), or a one-pane navigation stack with Back buttons (no gesture needed). Everything here reads the local store; the only writes are
@@ -40,7 +40,7 @@
 // Follow-ups lists (P22.03: entries of the tree, shown in the list pane; features/reminders). View state only (I-07).
 // P22.17: J, K and O also work in the lists of entries (`stepEntry`). Where a row is a message J opens it, as in the lists of
 // mail; a draft, a scheduled or an unsent message only takes the focus.
-// P21.07: a new message starts from the mailbox of the folder, of the filter, of the open message, or the one that sent
+// P21.07: a new message starts from the mailbox of the filter, of a folder only one has, of the open message, or the one that sent
 // last (kept on this device); the composer can move its draft to another mailbox.
 // P12.10: with `reminders` the composer offers Send later (suggestions from the working hours) and a scheduled send
 // shows in the list Scheduled, first as waiting for sync while it is still on this device.
@@ -77,7 +77,8 @@ import {
 import type { TaskCorrector } from '../../sync/taskCorrection';
 import { ActionWindowFilter, TaskCorrectionButton, type TaskCorrectionNotice, TaskCorrectionNoticeBar } from './ActionViews';
 import type { StoredMessage } from '../../store/localStore';
-import type { MailboxFolder } from '../../store/mailboxes';
+import type { FolderGroup } from '../../store/folderGroups';
+import type { FolderRef, MailboxFolder } from '../../store/mailboxes';
 import { type BodySource, type MailStoreCaller, MessagePager, type PagerState } from '../../store/mailbox';
 import { AiSearch } from '../ai/AiSearch';
 import { MessageAi } from '../ai/MessageAi';
@@ -102,7 +103,7 @@ import {
   type ActionRequest, MARK_READ_SETTING, type MarkReadPreference, isDraft, leavesSearch, leavesShown, markReadDelay,
   markReadPreference, moveTargets, movedBy, nextOpen, optimisticState, runBatch,
 } from './mailActions';
-import { displayFolders } from './folderNames';
+import { displayFolders, roleNames } from './folderNames';
 import { NothingFound } from './listStates';
 import { folderIcon } from './MoveMenu';
 import { WhyImportant, mailboxLabels } from './ImportantInbox';
@@ -260,8 +261,8 @@ const Tree = memo(MailboxTree);
 const Reader = memo(MessageReader);
 
 const NO_COUNTS: InboxCounts | BoxCounts = { importantUnread: 0, review: 0 };
-/** Device setting: the mailboxes whose folders show in the tree (P22.03). */
-const OPEN_ACCOUNTS_SETTING = 'tree.open_accounts';
+/** Device setting: "Folders in your accounts" is open in the tree (P24.07). */
+const FOLDERS_OPEN_SETTING = 'tree.provider_folders';
 /** Device setting: the sidebar of the three panes is collapsed (P22.17). */
 const COLLAPSED_SETTING = 'sidebar.collapsed';
 /** The lists of entries whose rows open something, and those whose rows are received messages. */
@@ -315,6 +316,8 @@ interface Away {
 /** Where the workspace stood when the app lock took it off the screen (P22.47, `Shell.stood`). */
 interface Stood {
   selection: MailboxSelection;
+  /** The row of provider folders it is, shown until the folders are read again. */
+  group: FolderGroup | null;
   filter: string | null;
   open: StoredMessage | null;
   stage: PaneStage;
@@ -341,7 +344,9 @@ function focusInPlace(heading: HTMLElement | null): void {
 }
 
 /** A list by the name `data-selection` has for it. */
-const listName = (s: MailboxSelection): string => (s.kind === 'view' ? `view:${s.view}` : `folder:${s.folderId}`);
+const listName = (s: MailboxSelection): string => (s.kind === 'view' ? `view:${s.view}` : `group:${s.key}`);
+/** The entry of the open list in the tree, unless it is folded away. */
+const CURRENT_ENTRY = '.tree-items:not([hidden]) .tree-item[aria-current="page"]';
 
 function composerField(): ComposerField | null {
   const el = document.activeElement;
@@ -498,6 +503,12 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
   }, [layout]);
   const untuck = useCallback(() => setCompose((c) => (c.min ? { ...c, min: false } : c)), []);
 
+  const labels = useMemo(() => mailboxLabels(accounts ?? [], t, addresses), [accounts, t, addresses]);
+  /** The mailboxes in their order, by address (P24.04). */
+  const named = useMemo(() => (accounts ?? []).map((a) => ({ accountId: a.accountId, address: labels.get(a.accountId) ?? a.providerPreset })), [accounts, labels]);
+  const libraryEntries = library?.entries;
+  const tree = useMemo(() => buildMailboxTree(accounts ?? [], folders, counts, labels, classification, actionViews !== undefined, libraryEntries ?? [], { ...roleNames(t), drafts: t('mail.tree.providerDrafts') }),
+    [accounts, folders, counts, labels, classification, actionViews, libraryEntries, t]);
   // A selection or filter whose mailbox is no longer active (disabled, removed) falls back.
   const known = (id: string) => accounts === null || accounts.some((a) => a.accountId === id);
   // a Screener view falls back once the Screener is off (the store then counts no screener mail)
@@ -506,8 +517,17 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
   const smartGone = selection.kind === 'view' && categoryOf(selection.view) !== null && !('categories' in counts && counts.categories !== null);
   // P21.11: the server stopped sorting mail while such a view was open
   const modelGone = selection.kind === 'view' && !classification && needsModel(selection.view);
-  const current: MailboxSelection = (selection.kind === 'folder' && !known(selection.accountId)) || screenerGone || smartGone || modelGone ? start : selection;
-  const active = filter !== null && !known(filter) ? null : filter;
+  // P24.07: a row of provider folders is there as long as one of its folders is; before the folders are read, as it was left
+  const chosenGroup = selection.kind !== 'group' ? null : tree.groups.find((g) => g.key === selection.key) ?? (accounts === null ? before?.group ?? null : null);
+  const current: MailboxSelection = selection.kind === 'group' && chosenGroup === null ? ALL_INBOX : screenerGone || smartGone || modelGone ? start : selection;
+  /** The row of provider folders in the list pane; null = a view. */
+  const group = current.kind === 'group' ? chosenGroup : null;
+  const wantedFilter = filter !== null && !known(filter) ? null : filter;
+  // a mailbox without such a folder does not empty the row: the filter waits for the next list
+  const active = group && !group.members.some((m) => m.accountId === wantedFilter) ? null : wantedFilter;
+  const shownFolders = group?.members.filter((m) => active === null || m.accountId === active) ?? [];
+  /** The same as text: the numbers of the row change with every sync, its folders seldom. */
+  const foldersKey = JSON.stringify(shownFolders);
 
   const windowed = current.kind === 'view' && (isActionView(current.view) || current.view === 'possibly_missed') ? current.view : null;
   const since = windowed ? dateWindow.since : undefined;
@@ -515,9 +535,9 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     ? new MessagePager(store, {
       inbox: { view: current.view, ...(active === null ? {} : { accountId: active }), ...(since === undefined ? {} : { since }) },
     })
-    : new MessagePager(store, { accountId: current.accountId, folderId: current.folderId }),
+    : new MessagePager(store, { folders: JSON.parse(foldersKey) as FolderRef[] }),
   // `current` is the selection state or a constant (`start`): its identity changes only on a new selection.
-  [store, current, active, since]);
+  [store, current, active, since, foldersKey]);
   const pagerState = useSyncExternalStore(pager.subscribe, pager.snapshot);
   /** The list in the list pane that is not made of received mail; null = the selected view or folder (P22.03). */
   const [chosenEntry, setEntry] = useState<ListEntry | null>(null);
@@ -660,7 +680,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     if (stage === 'list') {
       if (!document.activeElement?.closest('.entry-list')) listHeading.current?.focus(); // else it is on its row already
     } else if (stage === 'reader') readerHeading.current?.focus();
-    else treePane.current?.querySelector<HTMLElement>('.tree-item[aria-current="page"]')?.focus();
+    else treePane.current?.querySelector<HTMLElement>(CURRENT_ENTRY)?.focus();
   }, [stage, layout, navigated]);
   // P22.02: the drawer takes the focus to the current box and gives it back to its button.
   const drawerOpen = layout === 'two' && drawer;
@@ -668,7 +688,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     if (!drawerOpen) return undefined;
     const pane = treePane.current;
     const root = workspaceRoot.current;
-    (pane?.querySelector<HTMLElement>('.tree-item[aria-current="page"]') ?? pane?.querySelector<HTMLElement>('.tree-item'))?.focus();
+    (pane?.querySelector<HTMLElement>(CURRENT_ENTRY) ?? pane?.querySelector<HTMLElement>('.tree-item'))?.focus();
     return () => {
       const now = document.activeElement;
       if (now === null || now === document.body || pane?.contains(now)) root?.querySelector<HTMLElement>('[data-action="toggle-sidebar"]')?.focus();
@@ -724,32 +744,21 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     setStage(next);
   }, []);
 
-  const labels = useMemo(() => mailboxLabels(accounts ?? [], t, addresses), [accounts, t, addresses]);
-  /** The mailboxes in their order, by address (P24.04). */
-  const named = useMemo(() => (accounts ?? []).map((a) => ({ accountId: a.accountId, address: labels.get(a.accountId) ?? a.providerPreset })), [accounts, labels]);
-  // P22.03: the mailboxes whose folders show in the tree: the first one until the user chose, then the stored choice.
-  const [chosenOpen, setChosenOpen] = useState<readonly string[] | null>(null);
+  const [chosenFolders, setChosenFolders] = useState<boolean | null>(null);
   useEffect(() => {
     let live = true;
-    store.call('getSetting', OPEN_ACCOUNTS_SETTING).then((v) => {
-      if (live && Array.isArray(v)) setChosenOpen((now) => now ?? v.filter((x): x is string => typeof x === 'string'));
+    store.call('getSetting', FOLDERS_OPEN_SETTING).then((v) => {
+      if (live && typeof v === 'boolean') setChosenFolders((now) => now ?? v);
     }, () => undefined);
     return () => {
       live = false;
     };
   }, [store]);
-  const firstAccount = accounts?.[0]?.accountId;
-  const openAccounts = useMemo<ReadonlySet<string>>(() => new Set(chosenOpen ?? (firstAccount === undefined ? [] : [firstAccount])), [chosenOpen, firstAccount]);
-  const showAccounts = useCallback((ids: readonly string[]) => {
-    setChosenOpen(ids);
-    void store.call('setSetting', OPEN_ACCOUNTS_SETTING, ids).catch(() => undefined);
-  }, [store]);
-  const toggleAccount = useCallback((id: string) => {
-    showAccounts(openAccounts.has(id) ? [...openAccounts].filter((x) => x !== id) : [...openAccounts, id]);
-  }, [openAccounts, showAccounts]);
-  const libraryEntries = library?.entries;
-  const tree = useMemo(() => buildMailboxTree(accounts ?? [], folders, counts, labels, classification, actionViews !== undefined, libraryEntries ?? []),
-    [accounts, folders, counts, labels, classification, actionViews, libraryEntries]);
+  const foldersOpen = chosenFolders ?? true;
+  const toggleFolders = useCallback(() => {
+    setChosenFolders(!foldersOpen);
+    void store.call('setSetting', FOLDERS_OPEN_SETTING, !foldersOpen).catch(() => undefined);
+  }, [store, foldersOpen]);
   const panes = visiblePanes(layout, stage, layout === 'three' ? !collapsed : drawer);
   // P20.08: the open message's snippet and attachments are wanted before those of the rows around it.
   const openId = open?.messageId;
@@ -790,7 +799,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     };
   }, [store]);
   const sendFrom = newMessageSender({
-    place: current.kind === 'folder' ? current.accountId : active, chosen: defaultSender, open: open?.accountId, last: lastSender, accounts: accounts?.map((a) => a.accountId) ?? null,
+    place: active ?? (group?.members.length === 1 ? group.members[0]?.accountId : undefined) ?? null, chosen: defaultSender, open: open?.accountId, last: lastSender, accounts: accounts?.map((a) => a.accountId) ?? null,
   });
   const mailboxes = useMemo(() => (accounts ?? []).map((a) => ({ accountId: a.accountId, label: labels.get(a.accountId) ?? a.providerPreset })), [accounts, labels]);
 
@@ -805,7 +814,6 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     entryRow.current = null;
     // on a phone the same box is the way back to its list, at the place where it stood; elsewhere it is read anew, from its top
     setSelection((now) => (layout === 'one' && listName(now) === listName(s) ? now : s));
-    if (s.kind === 'folder' && !openAccounts.has(s.accountId)) showAccounts([...openAccounts, s.accountId]);
     chooseWindow(s.kind === 'view' ? defaultWindow(s.view) : null);
     setTaskNotice(null);
     setSelected(new Set());
@@ -814,7 +822,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     tuck();
     setDrawer(false);
     go('list');
-  }, [go, layout, tuck, chooseWindow, isSearch, endSearch, openAccounts, showAccounts]);
+  }, [go, layout, tuck, chooseWindow, isSearch, endSearch]);
   // P21.05: the drafts of this device, read again whenever one was saved, queued or deleted
   const [draftTurn, setDraftTurn] = useState(0);
   /** How often they changed, and the change `localDrafts` was read after. */
@@ -987,10 +995,10 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
   });
   useEffect(() => takeInbox.current(), [inboxTurn]);
   // P22.47: the app lock takes the workspace away with its state. This cleanup runs while the composer still has its handle and its field.
-  const standing = useRef<() => Stood>(() => ({ selection, filter, open, stage: chosenStage, away: { focus: null, composer: null } }));
+  const standing = useRef<() => Stood>(() => ({ selection, group, filter, open, stage: chosenStage, away: { focus: null, composer: null } }));
   useLayoutEffect(() => {
     standing.current = () => ({
-      selection, filter, open, stage: chosenStage,
+      selection, group, filter, open, stage: chosenStage,
       away: { focus: null, composer: away.current ? away.current.composer
         : composing ? { compose: { ...compose, sendAt: composer.current?.sendAt() ?? null }, changed: composer.current?.changed() ?? false, field: composerField() } : null },
     });
@@ -1133,8 +1141,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
   }, [go, tuck]);
   // P21.09: whose inbox the user sees now, and what a clicked notification opens (the focus goes with it).
   const inboxShown = !panes.list || searchOpen || entry !== null ? null
-    : current.kind === 'view' ? (current.view === 'all' ? active ?? 'all' : null)
-      : folders.some((f) => f.accountId === current.accountId && f.folderId === current.folderId && f.role === 'inbox') ? current.accountId : null;
+    : current.kind === 'view' && current.view === 'all' ? active ?? 'all' : null;
   const showing = arrivals?.showing;
   useEffect(() => {
     showing?.(inboxShown);
@@ -1243,7 +1250,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     const token = ++tokens.current;
     const ids = targets.map((m) => m.messageId);
     // each message by itself: the mailboxes differ (P24.05)
-    const list = current.kind === 'view' ? { view: current.view } : { folders: [current] };
+    const list = current.kind === 'view' ? { view: current.view } : { folders: shownFolders };
     const leaving = new Set(targets.filter((m) => (searching ? leavesSearch(request, query, m, folders) : leavesShown(request, list, m, folders))).map((m) => m.messageId));
     setLayer((prev) => {
       const next = new Map(prev);
@@ -1620,12 +1627,14 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     ...(onSettings ? { 'settings.open': () => leaveTo(onSettings) } : {}),
     ...(active !== null ? { 'filter.allAccounts': () => setFilter(null) } : {}),
   };
+  /** The mailboxes of the open row of provider folders; null = a view, over all of them. */
+  const groupAccounts = group?.members.map((m) => m.accountId).join(' ') ?? null;
   const switchAccount = useCallback((accountId: string) => {
     setFilter(accountId);
     setWhy(null);
-    if (current.kind === 'folder') select(start);
+    if (groupAccounts !== null && !groupAccounts.split(' ').includes(accountId)) select(start);
     else if (isSearch) endSearch();
-  }, [current.kind, select, start, isSearch, endSearch]);
+  }, [groupAccounts, select, start, isSearch, endSearch]);
   const onGesture = (command: CommandId, messageId: string) => {
     const m = state.items.find((x) => x.messageId === messageId);
     if (!m || !actions) return;
@@ -1641,14 +1650,13 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
   });
 
   const nobody = accounts !== null && accounts.length === 0;
-  const folder = current.kind === 'folder' ? folders.find((f) => f.accountId === current.accountId && f.folderId === current.folderId) : undefined;
-  const title = entry !== null ? t(ENTRY_TITLE[entry]) : searching ? t('mail.search.results') : searchOpen ? t('mail.search.label') : current.kind === 'view' ? t(VIEW_TITLE[current.view]) : folder?.name ?? '';
+  const title = entry !== null ? t(ENTRY_TITLE[entry]) : searching ? t('mail.search.results') : searchOpen ? t('mail.search.label') : current.kind === 'view' ? t(VIEW_TITLE[current.view]) : group?.name ?? '';
   const explains = current.kind === 'view' && (current.view === 'important' || current.view === 'review' || current.view === 'possibly_missed');
-  const inInbox = current.kind === 'folder' ? folder?.role === 'inbox' : current.view === 'all';
+  const inInbox = current.kind === 'view' && current.view === 'all';
   /** No mailbox of this inbox gets mail before a sign-in (the notice above asks for it): what is there now is not known. */
-  const signedOut = inInbox && accounts !== null && accounts.filter((a) => current.kind !== 'folder' || a.accountId === current.accountId).every((a) => a.connectionState === 'auth_required');
+  const signedOut = inInbox && accounts !== null && accounts.every((a) => a.connectionState === 'auth_required');
   const ownEmpty = current.kind === 'view' ? OWN_EMPTY.find((v) => v === current.view) : undefined;
-  const emptyTitle = signedOut ? t('mail.empty.signedOut') : inInbox ? t('mail.empty.title') : current.kind === 'folder' ? t('mail.workspace.folderEmpty')
+  const emptyTitle = signedOut ? t('mail.empty.signedOut') : inInbox ? t('mail.empty.title') : current.kind === 'group' ? t('mail.workspace.folderEmpty')
     : current.view === 'important' ? t('mail.unified.importantEmpty')
       : current.view === 'review' ? t('mail.unified.reviewEmpty')
         : ownEmpty !== undefined ? t(`mail.empty.${ownEmpty}`)
@@ -1659,7 +1667,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
                 : current.view === 'possibly_missed' ? t('mail.action.missedEmpty')
                   : categoryOf(current.view) !== null ? t('mail.box.categoryEmpty') : t('mail.empty.title');
   const emptyBody = signedOut ? t('mail.empty.signedOut.body') : inInbox ? t('mail.empty.body') : ownEmpty !== undefined ? t(`mail.empty.${ownEmpty}.body`) : null;
-  const emptyIcon = current.kind === 'folder' ? folderIcon(folder?.role ?? null) : (ownEmpty !== undefined && VIEW_ICON[ownEmpty]) || inbox;
+  const emptyIcon = group ? folderIcon(group.role) : (ownEmpty !== undefined && VIEW_ICON[ownEmpty]) || inbox;
   /** The list again, after it could not be read; the button goes with it. */
   const readAgain = () => {
     listHeading.current?.focus();
@@ -1690,9 +1698,10 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     ...(stepKeys === '' ? [] : [t('mail.reader.emptyHint.move', { keys: stepKeys })]), ...(openKeys === undefined || (entry !== null && !OPENING.includes(entry)) ? [] : [t('mail.reader.emptyHint.open', { open: openKeys })]),
   ].join(', ');
   /** The folder or view whose mail the user wrote: Sent or Drafts, also searched on its own. */
-  const listed = searching ? { accountId: query.accountId, folderId: query.folderId } : current.kind === 'folder' ? current : null;
-  const listedRole = folders.find((f) => f.accountId === listed?.accountId && f.folderId === listed?.folderId)?.role;
+  const listedRole = searching ? folders.find((f) => f.accountId === query.accountId && f.folderId === query.folderId)?.role : group?.role;
   const outgoing = listedRole === 'sent' || listedRole === 'drafts' || (!searching && current.kind === 'view' && current.view === 'sent');
+  /** The mailboxes the filter offers: for provider folders those that have one of them (P24.07). */
+  const filterable = (accounts ?? []).filter((a) => !group || group.members.some((m) => m.accountId === a.accountId));
   /** The place of the open message in the list on screen. */
   const at = open && entry === null ? state.items.findIndex((m) => m.messageId === open.messageId) : -1;
   /** Lists over every mailbox name the mailbox of a row when there are several. */
@@ -1702,7 +1711,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
   const workspace = (
     <div ref={workspaceRoot} className="workspace mail" data-mail="ready" data-layout={layout} data-stage={stage}
       data-sidebar={panes.sidebar ? 'open' : 'closed'} {...(drawerOpen ? { 'data-drawer': 'open' } : {})}
-      data-selection={entry !== null ? `library:${entry}` : current.kind === 'view' ? `view:${current.view}` : `folder:${current.folderId}`} data-filter={active ?? 'all'}
+      data-selection={entry !== null ? `library:${entry}` : listName(current)} data-filter={active ?? 'all'}
       data-search={searching ? 'active' : 'off'}>
       {drawerOpen ? <div className="drawer-scrim" onClick={() => setDrawer(false)} /> : null}
       {panes.sidebar ? (
@@ -1725,7 +1734,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
           ) : null}
           <div className="sidebar-scroll">
             <Tree tree={tree} selected={entry !== null ? null : current} openEntry={entry} entries={entries} onSelect={select}
-              openAccounts={openAccounts} onToggleAccount={toggleAccount} onEntry={openEntry} />
+              foldersOpen={foldersOpen} onToggleFolders={toggleFolders} onEntry={openEntry} />
           </div>
           {onSettings || health ? (
             <div className="sidebar-foot">
@@ -1759,11 +1768,11 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
             <h1 id="workspace-list-title" className="pane-title" tabIndex={-1} ref={listHeading} dir="auto" title={title}>{title}</h1>
             {searching || entry !== null ? null : (
               <span className="pane-kind visually-hidden" data-kind={current.kind}>
-                {current.kind === 'view' ? t('mail.workspace.viewKind') : t('mail.workspace.folderKind', { mailbox: labels.get(current.accountId) ?? '' })}
+                {current.kind === 'view' ? t('mail.workspace.viewKind') : t('mail.workspace.folderKind', { mailbox: shownFolders.map((m) => labels.get(m.accountId)).join(', ') })}
               </span>
             )}
             <span className="spacer" />
-            {!searching && entry === null && current.kind === 'view' && (accounts?.length ?? 0) > 1 ? (
+            {!searching && entry === null && filterable.length > 1 ? (
               <label className="btn btn-quiet unified-filter">
                 <Icon of={listFilter} />
                 <span className="visually-hidden">{t('mail.unified.accountFilter')}</span>
@@ -1773,7 +1782,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
                   setWhy(null);
                 }}>
                   <option value="">{t('mail.unified.allAccounts')}</option>
-                  {(accounts ?? []).map((a) => <option key={a.accountId} value={a.accountId}>{labels.get(a.accountId) ?? a.providerPreset}</option>)}
+                  {filterable.map((a) => <option key={a.accountId} value={a.accountId}>{labels.get(a.accountId) ?? a.providerPreset}</option>)}
                 </select>
               </label>
             ) : null}
@@ -1826,7 +1835,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
           ) : searchOpen && !searching ? <p className="search-scope">{t('mail.search.scope')}</p> : (
           <InboxList key={searching ? 'search' : 'list'} state={state} {...(searching ? { start: foundPlace, ...(marks ? { marks } : {}) } : { start: place })} selectedId={open?.messageId ?? null} onLoadMore={loadMore} {...(onVisible ? { onVisible: showRows } : {})}
             onOpen={openMessage} outgoing={outgoing}
-            {...((searching || (current.kind === 'view' && active === null)) && (accounts?.length ?? 0) > 1 ? { account } : {})}
+            {...((searching ? (accounts?.length ?? 0) > 1 : active === null && filterable.length > 1) ? { account } : {})}
             showImportance={classification && !searching && current.kind === 'view' && (current.view === 'review' || current.view === 'all' || windowed !== null)}
             {...(searching && found && found.server.length > 0 ? { rowBadge: fromServer } : {})}
             {...(actions ? { selection: { selected, onToggle: toggleSelected } } : {})}

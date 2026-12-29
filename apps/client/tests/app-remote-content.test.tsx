@@ -78,8 +78,8 @@ describe('remote images in the shipped app (P21.04)', () => {
 
   it('holds in the junk folder', async () => {
     const app = await start();
-    await app.shown('[data-folder-id="f-junk"]');
-    await app.press('[data-folder-id="f-junk"]');
+    await app.shown('[data-view="junk"]');
+    await app.press('[data-view="junk"]');
     await app.open('m-junk');
     expect(app.remote()?.getAttribute('data-remote')).toBe('blocked');
     expect(app.requests()).toEqual([]);

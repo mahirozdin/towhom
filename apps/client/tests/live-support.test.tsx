@@ -494,7 +494,7 @@ describe('the provider refuses the account', () => {
     await a.until(() => a.el.querySelector('[data-connection="auth_required"]') !== null);
     expect(await providerRefused(a.page)).toBe(true);
     await a.press('[data-action="open-inbox"]');
-    await a.until(() => a.el.querySelector('.workspace [data-section="mailbox"][data-state="auth_required"]') !== null);
+    await a.until(() => a.el.querySelector('.workspace [data-section="accounts"] [data-state="auth_required"]') !== null);
     expect(a.el.querySelector('[data-connection]')).toBeNull();
     expect(await providerRefused(a.page)).toBe(true);
   }, TIMEOUT);
