@@ -30,7 +30,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, '..', '..'))
 COMPOSE = os.path.join(ROOT, 'infra', 'compose')
 TRIAL = os.path.join(COMPOSE, 'trial')
-PASSPHRASE = 'gizli çığlık ğüşöı 42'  # composed letters; a device may send them decomposed
+PASSPHRASE = 'Gizli çığlık: ğüşöı 42'  # composed letters; a device may send them decomposed
 HOST = 'trial-host.example.ts.net'
 IMAGES = {'towhom-backend:trial', 'towhom-proxy:trial', 'towhom-decision-model:trial'}
 
@@ -242,6 +242,12 @@ def test_a_typed_passphrase_is_kept_as_it_was_typed():
         assert pad(key) == hashlib.scrypt(f' {PASSPHRASE} '.encode(), salt=pad(salt), n=int(n), r=int(r), p=int(p), maxmem=2 ** 27, dklen=32)
 
 
+def test_eight_characters_with_both_cases_and_a_symbol_are_enough():
+    for says in ('Abcdefg-', 'çığlıkŞ*', 'AAAAaaa^', '%Kısa(Söz'):
+        with kit() as k:
+            assert k.up(says=says + '\n').returncode == 0, says
+
+
 def test_a_running_trial_does_not_change_with_the_checkout():
     """`main` moves on while the trial runs; a restart of a container must not pick up files the images do not know."""
     with kit() as k:
@@ -319,7 +325,8 @@ def test_up_is_refused_before_anything_changes():
             getattr(k, 'socket', contextlib.nullcontext()).__exit__(None, None, None)
             assert r.returncode == 2 and names in r.stderr and r.stdout == '', (name, r)
             assert k.untouched() and k.serve() == before and not os.path.exists(k.state), (name, k.recorded())
-    for says in ('', '\n', 'elevenchars\n', 'x' * 257 + '\n', ' ' * 20 + '\n'):
+    # seven characters, no capital letter, no small letter, no symbol (a space is none), too long
+    for says in ('', '\n', 'Abcde-1\n', 'abcdefg-\n', 'ABCDEFG-\n', 'Abcdefg1\n', 'Abc defg 1\n', 'Aa-' + 'x' * 254 + '\n', ' ' * 20 + '\n'):
         with kit() as k:
             r = k.up(says=says)
             assert r.returncode == 2 and 'passphrase' in r.stderr and k.untouched() and not os.path.exists(k.state), (says, r)

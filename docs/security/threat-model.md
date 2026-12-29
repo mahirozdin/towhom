@@ -221,7 +221,7 @@ Its sign-in service (`infra/compose/trial/idp.mjs`) is no part of the product im
 | Threat | Control |
 |---|---|
 | Somebody on the internet or the local network reaches the stack | One published port, on `127.0.0.1`; Tailscale Serve in front of it, never Funnel; a port with a Funnel mark is refused, and `up` fails when Serve does not show exactly the trial's entry afterwards |
-| Another device of the private network guesses the passphrase | At least 12 characters; scrypt; constant-time comparison; 5 wrong attempts per 15 minutes for everybody together, counted before the hash is computed, so parallel requests gain nothing |
+| Another device of the private network guesses the passphrase | At least 8 characters with a capital letter, a small letter and a symbol (the owner's choice of 2026-12-29, 12 before); scrypt; constant-time comparison; 5 wrong attempts per 15 minutes for everybody together, counted before the hash is computed, so parallel requests gain nothing |
 | Another website uses up the attempts or frames the page | A form sent from another site is refused uncounted (`Sec-Fetch-Site`); `frame-ancestors 'none'`; no script on the page |
 | A sign-in code goes to somebody else | One registered client and redirect URI, PKCE S256, `iss`, one-time codes of 2 minutes; the token endpoint is reachable from the API only |
 | A stolen identity service opens other systems | Own internal network without internet access, no other secret, read-only, no capabilities |

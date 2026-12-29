@@ -146,7 +146,8 @@ hash_passphrase() {
   python3 -c '
 import base64, hashlib, os, sys, unicodedata
 text = unicodedata.normalize("NFKC", sys.stdin.buffer.read().decode("utf-8"))
-if not 12 <= len(text) <= 256 or len(set(text)) < 5:
+symbol = any(unicodedata.category(c)[0] in "PS" for c in text)
+if not 8 <= len(text) <= 256 or not (symbol and any(c.isupper() for c in text) and any(c.islower() for c in text)):
     sys.exit(1)
 b64 = lambda b: base64.urlsafe_b64encode(b).rstrip(b"=").decode()
 n, r, p, salt = 2 ** 15, 8, 3, os.urandom(16)
@@ -157,14 +158,14 @@ print(f"scrypt${n}${r}${p}${b64(salt)}${b64(key)}")' 2>/dev/null
 ask_passphrase() {
   local first='' second=''
   if [ -t 0 ]; then
-    IFS= read -rsp 'New passphrase for the trial (12 characters or more): ' first && echo >&2
+    IFS= read -rsp 'New passphrase for the trial (8 characters or more, with a capital letter, a small letter and a symbol): ' first && echo >&2
     IFS= read -rsp 'Once more: ' second && echo >&2
     [ "$first" = "$second" ] || refuse "the two entries of the passphrase differ"
   else
     IFS= read -r first || true
   fi
   passphrase_hash=$(printf '%s' "$first" | hash_passphrase) ||
-    refuse "the trial needs a passphrase of 12 to 256 characters, at least 5 of them different"
+    refuse "the trial needs a passphrase of 8 to 256 characters with a capital letter, a small letter and a symbol such as ! @ # * -"
 }
 
 # --- keepalive: this host stops dockerd while no container runs, and a build does not count as one

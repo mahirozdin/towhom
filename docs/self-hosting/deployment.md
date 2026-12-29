@@ -346,7 +346,8 @@ Before the first `up`: Docker, Tailscale with HTTPS certificates switched on for
 (`tailscale set --operator=<user>`, once, as root). Use the main checkout: a linked worktree is refused, because the secrets would be
 deleted with it.
 
-1. Run `infra/compose/trial/trial.sh up` and choose a passphrase of at least 12 characters. Only its scrypt hash is kept.
+1. Run `infra/compose/trial/trial.sh up` and choose a passphrase of at least 8 characters with a capital letter, a small
+   letter and a symbol. Only its scrypt hash is kept.
 2. Open the printed address on a device in the private network. Enter the setup code from `.state/setup-code` (once, for the first
    sign-in), continue, and enter the passphrase. The desktop app signs in the same way with the address as its custom server.
 3. Connect the mailbox in the app, with an app password made for this trial. Type it nowhere else.
