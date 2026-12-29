@@ -759,6 +759,11 @@ Full specification per task: [p22-design.md](docs/development/live-mvp/p22-desig
 - [x] **P22.45 — A sent message is in Sent at once.** The row comes about 20 s after the notice. [Points](docs/development/live-mvp/p22-walk-3.md#p2245--a-sent-message-is-in-sent-at-once). Kritik yol.
 - [x] **P22.46 — Writing on a small phone and with the largest text.** With the keyboard open the notice of a send can hide the text being written. [Points](docs/development/live-mvp/p22-walk-3.md#p2246--writing-on-a-small-phone-and-with-the-largest-text).
 - [x] **P22.47 — Small truths.** A signature that goes missing, a wrong warning at sign-out, lost focus in Settings. [Points](docs/development/live-mvp/p22-walk-3.md#p2247--small-truths).
+- [ ] **P22.48 — A quoted HTML original loses characters.** U+E000 and U+E001 in its text are removed (`composer/reply.ts`). Kaynak: P22 faz review.
+- [ ] **P22.49 — Sent is late when SMTP ignores `QUIT`.** The sync waits for the send call to time out. Kaynak: P22 faz review.
+- [ ] **P22.50 — Another mail action removes the "not sent" notice.** It does not come back (`useMailNotices.ts`). Kaynak: P22 faz review.
+- [ ] **P22.51 — Continue writing can open the draft without the mobile signature.** `draftCopies.ts` looks only for `--`. Kaynak: P22 faz review.
+- [ ] **P22.52 — Sign-out can drop a draft that differs from its server copy.** A preview equal to the whole local text skips reading the body (`draftCopies.ts`). Kaynak: P22 faz review.
 
 ### Kabul kriterleri
 - The specification is in the detail file before the first task starts.
