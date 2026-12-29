@@ -153,7 +153,8 @@ export interface DraftSaveNote {
   placed: Placed[];
 }
 
-function bare(a: DraftAttachment): DraftAttachment {
+/** `a` without its bytes. */
+export function bare(a: DraftAttachment): DraftAttachment {
   const { data: _data, ...rest } = a;
   void _data;
   return rest;

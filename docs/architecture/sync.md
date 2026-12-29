@@ -317,7 +317,9 @@ Acceptance: E04 (offline + reconnect) in [acceptance-matrix.md](../quality/accep
   the copy holds the others) in the small table `draft_saves`, sealed and without file bytes. The next write of the draft takes
   the note into the draft; if there was none, the next start finds it and settles the save as above. Before, a save cut
   between two files was taken for another device's: the send went on under a new ID and the first draft stayed in the
-  provider's Drafts (F6). Tests: `draft-saves.test.ts`, "the app is closed during a save".
+  provider's Drafts (F6). An upload the backend finishes only after the start is settled by its key once the next update is
+  refused. Known limit: a file removed from the draft while the file before it uploads, and the app closed during its own
+  upload, still ends as a conflict, because its bytes are gone. Tests: `draft-saves.test.ts`, "the app is closed during a save".
 - **Writers of one draft take turns (P21.16).** An update, upload, approval edit, delete or send of a draft waits in the API
   process (`DraftTurns`) until a running save of it is recorded, also one whose caller hung up. So a retry sent meanwhile is
   a conflict before anything is written, and a delete takes the copy the save made. Two processes can still save at once:

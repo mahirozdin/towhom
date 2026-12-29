@@ -227,7 +227,9 @@ describe('the app is closed during a save (P23.18)', () => {
     const at = { db: await memDb(), profile: { instanceId: 'https://x.example', organizationId: 'o' }, keyStore: new MemoryKeyStore() };
     const server = { revision: 0, body: '', parts: [] as string[], madeBy: '', uploads: new Map<string, unknown>(), ops: [] as string[] };
     /** The next request of this kind is never answered; `arrives`: the backend does it all the same. */
-    const cut = { op: '', arrives: true };
+    const cut = { op: '', arrives: true as boolean | 'late' };
+    /** Requests the backend is still working on: done just before it takes the next update. */
+    const late: (() => unknown)[] = [];
     const answer = () => ({
       draft_id: ID, account_id: ACC, revision: server.revision, held: false,
       attachments: server.parts.map((filename, i) => ({ part_id: String(i + 2), filename, content_type: 'text/plain', size: 3 })),
@@ -236,7 +238,8 @@ describe('the app is closed during a save (P23.18)', () => {
     const request = async (op: string, run: () => unknown): Promise<never> => {
       if (cut.op !== op) return run() as never;
       cut.op = '';
-      if (cut.arrives) run();
+      if (cut.arrives === 'late') late.push(run);
+      else if (cut.arrives) run();
       return new Promise<never>(() => undefined);
     };
     const kept = (refs: { source: string; part_id: string }[] | undefined) => (refs ?? []).map((r) => server.parts[Number(r.part_id) - 2] ?? '?');
@@ -252,6 +255,7 @@ describe('the app is closed during a save (P23.18)', () => {
         return saveKey === server.madeBy ? { ...bare, attachments } : bare;
       },
       updateDraft: ({ body, idempotencyKey }) => request('update', () => {
+        for (const run of late.splice(0)) run();
         server.ops.push(`update ${body.base_revision}`);
         if (body.base_revision !== server.revision) throw conflict();
         Object.assign(server, { revision: server.revision + 1, body: body.content.body_text, madeBy: idempotencyKey, parts: kept(body.attachments as never) });
@@ -294,6 +298,39 @@ describe('the app is closed during a save (P23.18)', () => {
     expect(d.server.parts).toEqual(['a.txt', 'b.txt']);
     expect(kept?.attachments?.map((a) => a.part?.revision)).toEqual([d.server.revision, d.server.revision]);
     expect((await after.store.queueSend(ID)).draftId).toBe(ID); // the draft at the provider is the one that is sent
+  });
+
+  it.each([false, true])('during an upload the backend finishes only after the start (closed again meanwhile: %s)', async (again) => {
+    const d = await device();
+    const before = await d.start();
+    await before.store.saveDraft(text('bir', { attachments: [file('a.txt'), file('b.txt')] }));
+    Object.assign(d.cut, { op: 'upload', arrives: 'late' });
+    await before.save();
+    let after = await d.start();
+    if (again) {
+      Object.assign(d.cut, { op: 'update', arrives: 'late' });
+      await after.save();
+      after = await d.start();
+    }
+    await after.save();
+    expect((await after.store.getDraft(ID))?.provider).toEqual({ revision: d.server.revision, saved: 1 });
+    expect(d.server.parts).toEqual(['a.txt', 'b.txt']);
+  });
+
+  it('the bytes of a file are not copied to the store for a note', async () => {
+    const d = await device();
+    const app = await d.start();
+    await app.store.saveDraft(text('bir', { attachments: [file('a.txt'), file('b.txt')] }));
+    const notes: string[] = [];
+    const call = (m: string, ...a: unknown[]) => {
+      if (m === 'noteDraftSave') notes.push(JSON.stringify(a));
+      return app.call(m, ...a);
+    };
+    new DraftSaver({ api: d.api, store: { call } as never, open: new OpenDrafts(), accountId: ACC, now: () => new Date() }).start();
+    await d.settled();
+    expect(d.server.parts).toEqual(['a.txt', 'b.txt']);
+    expect(notes).toHaveLength(2);
+    for (const n of notes) expect(n).not.toContain('"data"');
   });
 
   it('during the save of a changed text, and the text changes again after the start', async () => {
