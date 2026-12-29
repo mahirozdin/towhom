@@ -5,8 +5,7 @@
 # owner's own devices through Tailscale Serve and from nowhere else.
 #
 #   trial.sh up [--port N]   asks for a passphrase the first time (or reads one line from standard input), builds, starts,
-#                            opens https://<this machine>:N in the private network (default 9443) and prints that address
-#                            (without the port when it is 443).
+#                            opens https://<this machine>:N in the private network (default 9443) and prints that address.
 #                            The port is kept: devices store the address.
 #   trial.sh status          the address and whether it is open, service states, number of messages
 #   trial.sh down            closes the address and stops the services; mail data, secrets and images stay for the next `up`
@@ -26,6 +25,7 @@ STATE="$TRIAL/.state"
 PROJECT=towhom-trial
 LOCK=/tmp/$PROJECT.lock
 DEFAULT_PORT=9443
+FUNNEL_PORTS=' 443 8443 10000 ' # Tailscale can open these to the internet
 IMAGES=(towhom-backend:trial towhom-proxy:trial towhom-decision-model:trial)
 # shellcheck source=infra/compose/e2e/mail-server.sh
 . "$COMPOSE_DIR/e2e/mail-server.sh" # test_certificates
@@ -118,12 +118,8 @@ load_settings() {
   [ -n "$port" ] && [ -n "$loopback" ]
 }
 
-# HOST — as a browser writes it: without the port of https. The API compares redirect addresses character by character.
-origin() { if [ "$port" -eq 443 ]; then echo "https://$1"; else echo "https://$1:$port"; fi; }
-
 stack_env() {  # HOST
-  TOWHOM_TRIAL_ORIGIN=$(origin "$1")
-  export TOWHOM_TRIAL_ORIGIN TOWHOM_TRIAL_STATE=$STATE TOWHOM_TRIAL_LOOPBACK_PORT=$loopback
+  export TOWHOM_TRIAL_ORIGIN="https://$1:$port" TOWHOM_TRIAL_STATE=$STATE TOWHOM_TRIAL_LOOPBACK_PORT=$loopback
   export TOWHOM_DOMAIN=$1 TOWHOM_SECRETS_DIR=$STATE/secrets
   export TOWHOM_BACKEND_IMAGE=${IMAGES[0]} TOWHOM_PROXY_IMAGE=${IMAGES[1]} TOWHOM_DECISION_MODEL_IMAGE=${IMAGES[2]}
 }
@@ -161,8 +157,8 @@ print(f"scrypt${n}${r}${p}${b64(salt)}${b64(key)}")' 2>/dev/null
 ask_passphrase() {
   local first='' second=''
   if [ -t 0 ]; then
-    read -rsp 'New passphrase for the trial (12 characters or more): ' first && echo >&2
-    read -rsp 'Once more: ' second && echo >&2
+    IFS= read -rsp 'New passphrase for the trial (12 characters or more): ' first && echo >&2
+    IFS= read -rsp 'Once more: ' second && echo >&2
     [ "$first" = "$second" ] || refuse "the two entries of the passphrase differ"
   else
     IFS= read -r first || true
@@ -243,6 +239,8 @@ cmd_up() {
   local wanted='' host found others=() name code passphrase_hash=''
   if [ $# -gt 0 ]; then { [ $# -eq 2 ] && [ "$1" = --port ]; } || usage; wanted=$2; fi
   [ -z "$wanted" ] || { [[ "$wanted" =~ ^[1-9][0-9]{0,4}$ ]] && [ "$wanted" -le 65535 ]; } || refuse "--port takes a port number"
+  # Funnel is switched on per port, not per path: another project that opens one of these later would open the trial with it
+  [[ "$FUNNEL_PORTS" != *" $wanted "* ]] || [ -z "$wanted" ] || refuse "Tailscale can open port $wanted to the internet; choose another one with --port"
   [ "$(git -C "$TRIAL" rev-parse --path-format=absolute --git-dir 2>/dev/null)" = \
     "$(git -C "$TRIAL" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" ] ||
     refuse "this is a linked worktree; the trial's secrets would be deleted with it. Use the main checkout"
@@ -256,7 +254,7 @@ cmd_up() {
     [ -z "$wanted" ] || [ "$wanted" = "$port" ] || refuse "this trial has port $port, which its devices have stored; only down --purge gives it up"
   else
     found=$(parts volume) || refuse "Docker does not answer"
-    [ -z "$found" ] && [ ! -e "$STATE" ] || refuse "data of an earlier trial is there without its settings; trial.sh down --purge removes it"
+    [ -z "$found" ] && [ ! -e "$STATE" ] || refuse "data of an earlier trial is there, only $STATE/settings is missing: two lines, port=<the port of its address, $DEFAULT_PORT unless you chose one> and loopback=<any free port>. Write them to keep the data; trial.sh down --purge deletes it for good"
     port=${wanted:-$DEFAULT_PORT} undo=purge
   fi
   host=$(tailnet_host) || refuse "Tailscale is not running here, or HTTPS certificates are not switched on for the private network"
@@ -276,7 +274,12 @@ cmd_up() {
   [ -z "$(close_address)" ] || fail "the old Tailscale Serve entry of port $port could not be removed"
   loopback=$(free_port) || fail "no free loopback port"
   target="http://127.0.0.1:$loopback"
-  printf 'port=%s\nloopback=%s\n' "$port" "$loopback" >"$STATE/settings"
+  # first beside it: on a full disk the old settings stay, and with them the way to the data
+  { printf 'port=%s\nloopback=%s\n' "$port" "$loopback" >"$STATE/settings.new" && [ -s "$STATE/settings.new" ] &&
+    mv "$STATE/settings.new" "$STATE/settings"; } || fail "$STATE/settings could not be written"
+  # the containers read their files from here: the checkout moves on while the trial runs, its images do not
+  { mkdir -p "$STATE/files" && cp "$TRIAL/idp.mjs" "$TRIAL/Caddyfile" "$STATE/files/" && chmod 0644 "$STATE/files/"*; } ||
+    fail "$STATE/files could not be written"
   stack_env "$host"
   start_keepalive || fail "could not start the keepalive container" "$STATE/keepalive.log"
   bash "$COMPOSE_DIR/init-secrets.sh" "$TOWHOM_SECRETS_DIR" >"$STATE/secrets.log" 2>&1 || fail "init-secrets.sh" "$STATE/secrets.log"
@@ -299,6 +302,8 @@ cmd_up() {
   tailscale serve --bg "--https=$port" "$target" >"$STATE/serve.log" 2>&1 </dev/null || fail "tailscale serve" "$STATE/serve.log"
   [ "$(serve_state "$port" "$target")" = ours ] || fail "Tailscale Serve does not show the trial, or shows it to the internet"
   stop_keepalive
+  [ "$(systemctl is-enabled docker.service 2>/dev/null)" != disabled ] ||
+    say "note: Docker does not start with this machine, so after a reboot the trial is away until something uses Docker; 'sudo systemctl enable docker.service' changes that"
   say "ready; the first sign-in also needs the setup code in $STATE/setup-code"
   echo "$TOWHOM_TRIAL_ORIGIN"
 }
@@ -310,7 +315,7 @@ cmd_status() {
   { [ -s "$STATE/settings" ] && load_settings; } || { say "there is no trial in this checkout"; exit 1; }
   host=$(tailnet_host) || { say "Tailscale is not running here"; host=unknown; }
   case $(serve_state "$port" "$target") in ours) open=open ;; taken) open='NOT the trial: another entry has this port' ;; esac
-  echo "address $(origin "$host") $open"
+  echo "address https://$host:$port $open"
   stack_env "$host"
   [ -n "$(dc ps -q --status running api 2>/dev/null)" ] || { say "the services are not running"; exit 1; }
   dc ps -a --format '{{.Service}} {{.Status}}'
