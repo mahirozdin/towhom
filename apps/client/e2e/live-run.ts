@@ -81,7 +81,7 @@ export async function stopWhenRefused(page: () => LivePage, step: () => Promise<
 // ---------------------------------------------------------------------------------------------------------------------
 // The mailbox, seen from outside the app
 
-type Audit = 'prepare' | 'snapshot' | 'list' | 'count' | 'archived' | 'clean' | 'compare';
+type Audit = 'prepare' | 'snapshot' | 'list' | 'count' | 'archived' | 'archive-folder' | 'clean' | 'compare';
 
 /** Exit code and output. A refusal of the provider ends the run: every surface stops, and the audit asks no more either. */
 export function audit(command: Audit, ...args: string[]): { code: number; out: string } {
@@ -91,7 +91,7 @@ export function audit(command: Audit, ...args: string[]): { code: number; out: s
     env: LOCAL ? { ...process.env, LOCAL_IMAP_PORT: mailPort(), E2E_MAIL_PASSWORD: mailPassword() } : process.env,
   });
   // Gmail once left a look into the mailbox without an answer for 5 minutes; a look changes nothing, so it is asked again.
-  const look = command === 'list' || command === 'count' || command === 'archived';
+  const look = ['list', 'count', 'archived', 'archive-folder'].includes(command);
   let r = ask(look ? 60_000 : 300_000);
   if (r.status === null && look) r = ask(300_000);
   if (r.status === 3) refuse();

@@ -16,6 +16,7 @@ with the reason; `—` means that the step is not for that surface. Step 32 has 
 | Step 7 on W (twice) and D, again | 2026-12-28 | the correction of P23.06 | 0.0.0 | The same way, on a new stack, with the stricter step (see its note) |
 | All steps on the local server, twice in a row on one stack | 2026-12-28 | `42bf814f` (P23.09, with the fix of F3) | 0.0.0 | `walk --local`: web, desktop, step 32; about 37 minutes each; steps 1–8 as above, 4 NOT RUN |
 | All steps on the local server with the new sidebar, step 33 new | 2026-12-29 | the commit of P24.08 | 0.0.0 | `walk --local` web, desktop and step 32 on a new stack; all PASS, 4 NOT RUN as above |
+| Step 5 again, W without and with a folder to archive to, D with one | 2026-12-29 | the fix of P24.08 | 0.0.0 | `walk --local` on a new stack; PASS. Shown to be able to fail: red when the page offered Archive although the server had no such folder |
 | Steps 9–32 on the live account | 2026-12-29 | `a6a40ea9` | 0.0.0 | `live.sh up`, `walk web`, `walk desktop`; a Gmail mailbox of 1,655 messages in daily use, connected with an app password; Chromium and the Linux desktop shell. A second person's mailbox was the peer: what arrived there was looked at after a minute, too |
 | The steps with a finding, again: 9, 22, 23, 25, 28 on W, 22, 23, 25, 28, 31 on D, and 32 | 2026-12-29 | `1437253f` (P23.17, P23.18, P23.19) | 0.0.0 | The same way, on a new stack and an empty device |
 
@@ -29,7 +30,7 @@ Times are single observations.
 | 2 | PASS | — | Shown after 64 s; 1 refused login in 3 minutes. Shown to be able to fail: red on a server whose password was not changed. More than 5 minutes after the sign-in to ToWhom the app asks for a new one first; that way was seen in an earlier run |
 | 3 | PASS | — |  |
 | 4 | NOT RUN | — | The image proxy refuses the private test network by design (`EgressPolicy::official_cloud()` in `backend/bin/api/src/mail.rs`), so the one request to an image host cannot be seen here. What can be seen passed: nothing is asked for before the click; after it the browser asks only the ToWhom server, and the app says that images could not be loaded |
-| 5 | PASS | PASS | A new mailbox of the test server has no folder to archive to: Archive is off there (seen on W); with such a folder it works |
+| 5 | PASS | PASS | A new mailbox of the test server has no folder to archive to: Archive is off there (seen on W); with such a folder it works. Since the fix of P24.08 the step asks the mail server whether there is such a folder, and fails when Archive is offered without one |
 | 6 | PASS | — | The word stands far down in the text of the message; its row in the list is on the device |
 | 7 | PASS | PASS | Before Send the step now waits 10 s in the outage with no message waiting, and fails when the foot still says "Up to date" after them. The first code of P23.06 failed that (10.3 s). Now the foot last said it after 5.5 s and 3.1 s on W and 0.8 s on D, then named the provider; the message arrived once, 12–16 s after the server was back; no list lost a row |
 | 8 | PASS | — | Reason shown: "The server or your provider refused the message." |

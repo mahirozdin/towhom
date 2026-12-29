@@ -7,6 +7,7 @@
   local_audit.py list [text]   where our tagged messages are: folder role, flags, hash of the Message-ID
   local_audit.py count         number of different messages in the mailbox
   local_audit.py archived      number of messages in the Archive folder
+  local_audit.py archive-folder  `yes` or `no`: whether the mailbox has a folder to archive to (step 5)
   local_audit.py clean         moves tagged messages to Trash
   local_audit.py compare       exit 1 when an untagged message changed, left, or was made by the app in Drafts or Sent
 
@@ -112,6 +113,11 @@ def do_archived(box, args):
     return 0
 
 
+def do_archive_folder(box, args):
+    print('yes' if any(role == 'Archive' for role, _ in folders(box)) else 'no')
+    return 0
+
+
 def do_clean(box, args):
     trash = next(name for role, name in folders(box) if role == 'Trash')
     ours = [m for m in messages(box) if m['ours'] and m['role'] != 'Trash']
@@ -140,13 +146,13 @@ def do_compare(box, args):
     return 1 if changed or left or made else 0
 
 
-COMMANDS = {'prepare': do_prepare, 'snapshot': do_snapshot, 'list': do_list, 'count': do_count, 'archived': do_archived, 'clean': do_clean, 'compare': do_compare}
+COMMANDS = {'prepare': do_prepare, 'snapshot': do_snapshot, 'list': do_list, 'count': do_count, 'archived': do_archived, 'archive-folder': do_archive_folder, 'clean': do_clean, 'compare': do_compare}
 
 
 def main(argv, connection=connect):
     command, args = (argv[0] if argv else ''), argv[1:]
     if command not in COMMANDS or len(args) > (command == 'list'):
-        print('usage: local_audit.py prepare | snapshot | list [text] | count | archived | clean | compare', file=sys.stderr)
+        print('usage: local_audit.py prepare | snapshot | list [text] | count | archived | archive-folder | clean | compare', file=sys.stderr)
         return 2
     box = None
     try:

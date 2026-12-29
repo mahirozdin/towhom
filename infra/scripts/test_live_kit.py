@@ -482,6 +482,15 @@ def test_the_live_steps_change_mail_only_through_the_guards():
     assert not re.search(r"from './live-local'", text(os.path.join(CLIENT, 'e2e', 'live-support.ts')))
 
 
+def test_step_5_asks_the_provider_whether_archive_can_work():
+    """F2: whether Archive has to be off is known from the provider. A step that asks the app itself passes on the very defect."""
+    spec = text(os.path.join(CLIENT, 'e2e', 'live.spec.ts'))
+    step = spec[spec.index("test('5 [W D]"):spec.index("test('6 [W]")]
+    assert "audit('archive-folder')" in step
+    assert step.count("toHaveAttribute('aria-disabled', 'true'") >= 2, 'off without such a folder, on with one'
+    assert 'getAttribute(\'aria-disabled\')' not in step, 'no branch on what the app shows'
+
+
 def test_nothing_automatic_starts_the_kit():
     files = [os.path.join(ROOT, 'infra', 'scripts', n) for n in ('verify.sh', 'smoke.sh')]
     for top in ('infra/smoke', '.github/workflows'):
@@ -865,6 +874,10 @@ def test_the_local_audit_keeps_the_rules_of_the_gmail_one():
         assert run_local(box, 'snapshot')[0] == 0
         assert run_local(box, 'count') == (0, '4\n')
         assert run_local(box, 'archived') == (0, '0\n')
+        assert run_local(box, 'archive-folder') == (0, 'yes\n'), 'there is one, and it is empty'
+        box.NAMES = {r: n for r, n in FakeServer.NAMES.items() if r != 'Archive'}
+        assert run_local(box, 'archive-folder') == (0, 'no\n')
+        del box.NAMES
         code, out = run_local(box, 'list', 'test] a')
         assert code == 0 and [x.split()[0] for x in out.splitlines()] == ['INBOX', 'Sent'], out
         assert run_local(box, 'compare')[0] == 0 and writes(box) == []

@@ -238,12 +238,16 @@ if (process.env['LIVE_LOCAL'] === '1') {
       for (const s of [...three, spam]) await expect(row(page, s)).toHaveCount(1, { timeout: 180_000 });
       await requireManualMarkOnOpen(page);
       await openFolder(page, 'inbox');
-      // a new mailbox of this server has no folder to archive to: Archive is not offered (F2). The box Archive is there all the same
+      // a new mailbox of this server has no folder to archive to: Archive is not offered (F2). The box Archive is there all the
+      // same, so the provider is asked, not the app
+      const archives = audit('archive-folder').out.trim();
+      expect(archives).toMatch(/^(yes|no)$/);
       await tick(page, three);
-      if (await page.locator('.mail-actions-bulk [data-action="archive"]').getAttribute('aria-disabled') === 'true') {
-        await expect(page.locator('.mail-actions-bulk [data-action="trash"]')).not.toHaveAttribute('aria-disabled', 'true');
-        note(`step 5 ${surface()}: without a folder to archive to Archive is not offered`);
-      }
+      const archive = page.locator('.mail-actions-bulk [data-action="archive"]');
+      if (archives === 'no') await expect(archive).toHaveAttribute('aria-disabled', 'true');
+      else await expect(archive).not.toHaveAttribute('aria-disabled', 'true', { timeout: 180_000 });
+      await expect(page.locator('.mail-actions-bulk [data-action="trash"]')).not.toHaveAttribute('aria-disabled', 'true');
+      note(`step 5 ${surface()}: a folder to archive to: ${archives}; Archive is ${archives === 'no' ? 'off' : 'offered'}`);
       await page.locator('.mail-actions-bulk [data-action="clear-selection"]').click();
       // a folder of the user's own, and one to archive to
       const archived = named('Klasör');
