@@ -36,7 +36,7 @@
 | P20 | IN_PROGRESS | Live MVP: trust | P20.28 |
 | P21 | DONE | Live MVP: wiring | — |
 | P22 | IN_PROGRESS | Live MVP: design, direction B | P22.27 |
-| P23 | IN_PROGRESS | Live MVP: live acceptance | P23.03 |
+| P23 | IN_PROGRESS | Live MVP: live acceptance | P23.08 |
 
 ## Sıradaki iş
 
@@ -799,7 +799,7 @@ Full specification per task: [p23-live-acceptance.md](docs/development/live-mvp/
 - [x] ⛓P23.05 **P23.06 — Close F1 and F2 before the live run.** [Detail](docs/todo/archive.md).
 - [x] ⛓P23.06 **P23.09 — Steps 9–32 written and tried on the local server.** [Detail](docs/todo/archive.md).
 - [x] ⛓P23.09 **P23.02 — The acceptance checklist and its run on web and desktop.** [Detail](docs/todo/archive.md).
-- [ ] ⛓P23.02 **P23.03 — Fix findings, update docs and the record.** No open blocker or major finding; the docs match the product. [Spec](docs/development/live-mvp/p23-live-acceptance.md#p2303--fix-findings-update-docs-and-the-record).
+- [x] ⛓P23.02 **P23.03 — Fix findings, update docs and the record.** No open blocker or major finding; the docs match the product. [Spec](docs/development/live-mvp/p23-live-acceptance.md#p2303--fix-findings-update-docs-and-the-record).
 - [x] ⛓P23.05 **P23.04 — The owner's trial address.** [Detail](docs/todo/archive.md).
 - [x] **P23.07 — `down` must not report `removed` while the keep-alive container remains.** [Detail](docs/todo/archive.md).
 - [ ] **P23.08 — A silently cut provider network is named within a minute.** When packets vanish without an error, two connection attempts of 30 s pass before the account is `degraded`. Only the check after a failure may get a shorter limit; no race between addresses: that way was tried and brought new faults (`park/towhom-202612271501-P23`). Kaynak: P23 faz review.
@@ -811,6 +811,7 @@ Full specification per task: [p23-live-acceptance.md](docs/development/live-mvp/
 - [ ] **P23.15 — Web and desktop walks running at once never get the same peer code.** Two processes can read the question file before either appends, so one `CODE yes` confirms both (minor). Kaynak: P23 faz review.
 - [x] **P23.14 — The trial address passed a security review.** [Detail](docs/todo/archive.md).
 - [x] **P23.20 — A first draft save whose caller is gone leaves one copy.** Seen red: two copies in Drafts, one that no record names. Kritik yol.
+- [ ] **P23.23 — Settings, Privacy asks a server without AI keys once and gets 503.** `GET /v1/ai/byok-keys`; the page itself works (L17, minor). Kaynak: P23.03.
 - [ ] **P23.22 — Find why the outgoing card missed a sent mail once.** `app-send-outcome.test.tsx` "offline it waits": one failure in a full run on 2026-12-29, none in 80 repeats, also under load. The test now says what the card and the store held (minor, suspected: a runtime replaced during the send gives no hint).
 - [ ] **P23.21 — Two quiet spots of the draft autosave.** A local save the store refuses says nothing until the next edit (`Composer.tsx`); with `navigator.onLine` false an open draft is not saved at a server on the same device (minor). Kaynak: P23 review.
 - [x] **P23.19 — An open draft whose save failed reaches the mailbox without another edit.** [Detail](docs/todo/archive.md).
