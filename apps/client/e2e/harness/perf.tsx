@@ -7,6 +7,7 @@
 // with the newsletter of the reader golden corpus (tests/html-corpus/corpus.ts): opening an uncached message measures
 // sanitizing + rendering realistic HTML, not the network. Seeding is the test scaffolding; the measurements are taken
 // by e2e/perf-support.ts. Query parameter: `rows`.
+// The shared Archive (P24.01) is measured in stores of its own (`sharedBox`), so that the corpus of the gate stays as it is.
 import { StrictMode, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { CORPUS } from '../../../../tests/html-corpus/corpus';
@@ -17,7 +18,7 @@ import { applyAppearance, buildLayoutStylesheet, buildStylesheet } from '../../s
 import type { AccountSummary, FolderMeta, MessageMeta } from '../../src/generated/api';
 import { startLocalStoreWorker } from '../../src/store/client';
 import type { ClassificationInput } from '../../src/store/importance';
-import type { BodySource } from '../../src/store/mailbox';
+import { type BodySource, PAGE_SIZE } from '../../src/store/mailbox';
 
 const params = new URLSearchParams(globalThis.location.search);
 const ROWS = Math.max(1000, Math.min(1_000_000, Number(params.get('rows') ?? 100_000) || 100_000));
@@ -104,8 +105,53 @@ async function seed(): Promise<void> {
 const NEWSLETTER = CORPUS.find((c) => c.id === 'newsletter')?.body().replace(/\{\{R\}\}/g, 'https://cdn.example/r.png') ?? '';
 const bodySource: BodySource = async () => ({ kind: 'html', content: NEWSLETTER });
 
+/**
+ * Archive with one archived message in every thousand (P24.01): `archive` = a mailbox with an archive folder, `gmailArchive` =
+ * Gmail, where every message is in All Mail and all but those are in the inbox too. ms from the call to the answer of the
+ * store: the first page of the list, and `boxCounts`. Two warm-up runs. No row of the sidebar opens the list yet (P24.06).
+ */
+async function sharedBox(kind: 'archive' | 'gmailArchive', runs: number): Promise<{ list: number[]; counts: number[]; first: string | null }> {
+  const gmail = kind === 'gmailArchive';
+  const s = startLocalStoreWorker();
+  await s.open({ instanceId: globalThis.location.origin, organizationId: `org-e2e-${kind}` }, { persistent: false });
+  await s.call('upsertAccount', { ...acct, provider_preset: gmail ? 'gmail' : 'generic' });
+  await s.call('upsertFolders', acct.account_id, [
+    { folder_id: 'in', name: 'INBOX', role: 'inbox', revision: 1 }, { folder_id: 'tr', name: 'Trash', role: 'trash', revision: 1 },
+    { folder_id: 'junk', name: 'Spam', role: 'junk', revision: 1 }, { folder_id: 'sent', name: 'Sent', role: 'sent', revision: 1 },
+    { folder_id: 'dr', name: 'Drafts', role: 'drafts', revision: 1 },
+    gmail ? { folder_id: 'all', name: 'All Mail', role: 'all', revision: 1 } : { folder_id: 'ar', name: 'Archive', role: 'archive', revision: 1 },
+  ]);
+  const r = rng(20261229);
+  const archived = (i: number) => i % 1000 === 500;
+  for (let from = 0; from < ROWS; from += CHUNK) {
+    const { metas, envs } = seedRows(from, Math.min(ROWS, from + CHUNK), r);
+    await s.call('upsertMessages', acct.account_id, metas.map((m, k) => ({
+      ...m, folder_ids: gmail ? (archived(from + k) ? ['all'] : ['all', 'in']) : [archived(from + k) ? 'ar' : 'in'],
+    })));
+    // the rows of the page have an envelope to open, as in the app
+    for (const [id, sender, subject, snippet, hasAttachments] of envs.filter((_, k) => archived(from + k))) {
+      await s.call('putEnvelope', id, { sender, subject, snippet, hasAttachments });
+    }
+  }
+  const out = { list: [] as number[], counts: [] as number[], first: null as string | null };
+  for (let i = 0; i < runs + 2; i++) {
+    const t0 = performance.now();
+    const page = await s.call('listInbox', { view: 'archive', limit: PAGE_SIZE });
+    const t1 = performance.now();
+    await s.call('boxCounts');
+    const t2 = performance.now();
+    out.first = page[0]?.messageId ?? null;
+    if (i >= 2) {
+      out.list.push(t1 - t0);
+      out.counts.push(t2 - t1);
+    }
+  }
+  await s.close();
+  return out;
+}
+
 const seeded = seed();
-Object.assign(globalThis, { __towhomE2E: { seeded, rows: ROWS, cached: CACHED, timings } });
+Object.assign(globalThis, { __towhomE2E: { seeded, rows: ROWS, cached: CACHED, timings, sharedBox } });
 
 applyAppearance(document.documentElement, { theme: 'light', contrast: 'standard', density: 'comfortable', motion: 'reduced' });
 const SEARCH = { server: unavailableServerSearch };

@@ -12,6 +12,7 @@
 //     change, so a reconciled provider snapshot replaces the base and the overlay follows;
 //   - per-field merge: an action only touches its own field (seen, flagged or the location set).
 import type { MailActionKind, MailActionRequest, Operation } from '../generated/api';
+import type { AllMailFolder } from './importance';
 import { run, type SqlDb, type SqlValue } from './sql';
 
 export type LocalActionState =
@@ -192,6 +193,17 @@ export function foldersAreLabels(db: SqlDb, accountId: string): boolean {
   return db.selectValue(`SELECT 1 FROM folders f JOIN message_locations a ON a.folder_id = f.folder_id
     JOIN message_locations o ON o.message = a.message AND o.folder_id <> a.folder_id
     WHERE f.account_id = ? AND f.role = 'all' LIMIT 1`, [accountId]) !== undefined;
+}
+
+/**
+ * The All Mail folders that stand for Archive (P24.01): of the mailboxes with labels and without an archive folder, as
+ * `rolesOf` has it for an action. The roles are asked first: `foldersAreLabels` may read all of All Mail.
+ */
+export function allMailFolders(db: SqlDb): AllMailFolder[] {
+  return db.selectArrays(`SELECT account_id, folder_id FROM folders f WHERE role = 'all'
+      AND NOT EXISTS (SELECT 1 FROM folders x WHERE x.account_id = f.account_id AND x.role = 'archive') ORDER BY account_id, folder_id`)
+    .map(([accountId, folderId]) => ({ accountId: String(accountId), folderId: String(folderId) }))
+    .filter((f) => foldersAreLabels(db, f.accountId));
 }
 
 export function folderRoles(db: SqlDb, accountId: string): FolderRoles {

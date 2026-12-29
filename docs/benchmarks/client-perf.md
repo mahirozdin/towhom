@@ -1,6 +1,6 @@
 # Client performance benches
 
-> Last updated: 2026-12-26 — P22.03, P17.26, P17.02 (reference-device run is TODO P17.14)
+> Last updated: 2026-12-29 — P24.01, P22.03, P17.26, P17.02 (reference-device run is TODO P17.14)
 > Source: [performance budget](performance-budget.md) (blueprint §16.1), TODO P11.10/P11.11, E19 in the [acceptance matrix](../quality/acceptance-matrix.md) · Owner of: the client bench scenarios, their setup, the regression gate and its baseline, and the bench numbers measured on the development host
 
 **Question:** with 100,000 messages in the local store, how fast are the warm inbox list, opening a cached and an
@@ -42,6 +42,21 @@ page. It also records **`starred`** (20 samples, no verdict and no baseline): th
 the 100,000, one in every thousand, so its first page reads half the store. Chromium, 2026-12-26, development host, load
 average 19 to 52, load factor 1.32: median 30.6 ms, p95 32 ms, inside the 50 ms of `list`. Before the ids of starred mail were
 read as a set first: 50.7 / 51.1 ms at load factor 1.06. No index was added.
+
+Since P24.01 it also records the shared Archive, without a verdict and without a baseline, in two stores of its own of 100,000 messages, one in
+every thousand archived and 30 % unread: **`archive`** (a mailbox with an archive folder) and **`gmailArchive`** (labels: all in All Mail, all but the archived
+ones in the inbox too). Timed is **the store's answer**, from the call to the first page of 50 rows, not the frame in which they show: no
+row of the sidebar opens the list before P24.06. `boxCounts` is timed on the same stores. [TARGET] of the first page: p95 ≤ 50 ms.
+Chromium, 2026-12-29, development host, 20 samples, median / p95 in ms:
+
+| Run | `archive` | `gmailArchive` | `boxCounts`, archive folder | `boxCounts`, Gmail | Load factor, load average |
+|---|---|---|---|---|---|
+| `boxCounts` as before P24.01 (the second statement taken out) | 17.1 / 17.9 | 36.8 / 39.9 | 172.9 / 176.3 | 184.4 / 190.5 | 1, 4.7 |
+| P24.01 | 18.9 / 23.6 | 40.1 / 43.6 | 263.9 / 280.8 | 309 / 331.1 | 1, 8.9 |
+| P24.01, busier host | 18.7 / 21.5 | 41.1 / 48.9 | 255 / 272.7 | 325 / 344.2 | 1.12, 9.7 |
+
+The first page is within the target, so no index was added; on a busy host Gmail's worst case has little room. The counts of Archive, Spam and Trash add 80 to 140 ms to
+`boxCounts` with 30,000 unread messages. Firefox, WebKit and Electron: NOT RUN for this change.
 
 Not covered here: the complex-search scope of the budget is a **1M-message desktop corpus**; seeding 1M through the
 Worker protocol would take over 20 minutes per surface, so `searchComplex` runs on the 100k corpus — the 1M

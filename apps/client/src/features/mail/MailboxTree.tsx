@@ -114,7 +114,7 @@ export function buildMailboxTree(
 }
 
 /** The views that depend on the user or the provider; a decision model fills every other one (ADR-0030). */
-const WITHOUT_MODEL: ReadonlySet<InboxView> = new Set(['all', 'starred', 'sent', 'screener', 'screened_out']);
+const WITHOUT_MODEL: ReadonlySet<InboxView> = new Set(['all', 'starred', 'sent', 'archive', 'junk', 'trash', 'screener', 'screened_out']);
 export const needsModel = (view: InboxView): boolean => !WITHOUT_MODEL.has(view);
 
 export const sameSelection = (a: MailboxSelection | null, b: MailboxSelection): boolean =>
@@ -132,6 +132,9 @@ export const VIEW_TITLE: Record<InboxView, MessageKey> = {
   all: 'mail.tree.all',
   starred: 'mail.tree.starred',
   sent: 'mail.tree.sent',
+  archive: 'mail.folder.role.archive',
+  junk: 'mail.folder.role.junk',
+  trash: 'mail.folder.role.trash',
   screener: 'mail.screener.title',
   screened_out: 'mail.screener.outTitle',
   action_required: 'mail.action.required',

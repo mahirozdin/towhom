@@ -1,6 +1,6 @@
 # Smart boxes and views
 
-> Last updated: 2026-12-29 — P24.00, P22.02, P21.11
+> Last updated: 2026-12-29 — P24.01, P24.00, P22.02, P21.11
 > Source: blueprint §4.1–§4.4 · Owner of: virtual boxes vs provider folders, box groups, classification taxonomy as the user sees it, importance policy and natural-language custom boxes
 
 The model that answers every question on this page: [decision engine](../architecture/decision-engine.md) (I-05). Storage of model outputs, overrides and box definitions: [data model](../architecture/data-model.md).
@@ -42,7 +42,8 @@ Owner decision KR41: the Smart group has one box for each of the decision model'
   views' scope (provider inbox of the active mailboxes; while the Screener is on, waiting and screened-out mail counts
   only in the Screener): Important unread, Needs review, Action Required, Awaiting Reply, Possibly missed (default
   window), All Inbox unread, and unread mail per Smart box. A Smart box lists `listInbox({view: 'category_<label>'})`,
-  so each count equals what its list shows. Provider folder counts (System) come from the folder list.
+  so each count equals what its list shows. The unread mail of the shared Archive, Spam and Trash (P24.01) is outside that scope and comes
+  from a second statement of the same step. Provider folder counts (System) come from the folder list.
 - **Tree:** `apps/client/src/features/mail/MailboxTree.tsx` shows Focus (the views), Smart (only once some message in
   scope has decided categories: never a guessed threshold, never an empty group), Library (Custom boxes, opening the
   custom boxes section of the signed-in mail area) and System (each mailbox's provider folders). Hide / rename /

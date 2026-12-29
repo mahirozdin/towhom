@@ -121,12 +121,13 @@ export function isKnownReason(code: string): code is KnownReason {
 
 /**
  * Important and the review surface (UX-01); All Inbox = every provider-inbox message, any decision (UX-02); the
- * Starred and Sent over every mailbox (P22.03), whatever provider folder a starred message is in; the
+ * Starred and Sent over every mailbox (P22.03), whatever provider folder a starred message is in; Archive, Spam (`junk`) and
+ * Trash over every mailbox (P24.01, docs/development/folders/p24-shared-boxes.md S1–S7); the
  * Screener (first-time senders waiting for allow/deny) and Screened out (denied senders), P10.06 / UX-10; Action
  * Required, Awaiting Reply and the "possibly missed" safety net, P10.07 / UX-08.
  */
 export type InboxView =
-  | 'important' | 'review' | 'all' | 'starred' | 'sent' | 'screener' | 'screened_out' | 'action_required' | 'awaiting_reply' | 'possibly_missed'
+  | 'important' | 'review' | 'all' | 'starred' | 'sent' | 'archive' | 'junk' | 'trash' | 'screener' | 'screened_out' | 'action_required' | 'awaiting_reply' | 'possibly_missed'
   | CategoryView;
 
 /**
@@ -193,6 +194,10 @@ export interface BoxCounts extends InboxCounts {
   possiblyMissed: number;
   /** Unread messages in the provider inboxes (All Inbox). */
   allUnread: number;
+  /** Unread messages of the shared Archive, Spam and Trash (P24.01): over every active mailbox, whatever the account filter says. */
+  archiveUnread: number;
+  junkUnread: number;
+  trashUnread: number;
   /**
    * Unread messages per Smart box; null while no message in scope has decided categories (no calibrated category
    * cut-off yet: the Smart group is not shown rather than shown empty).
@@ -218,15 +223,56 @@ const IN_ROLE = (table: 'overlay_locations' | 'message_locations', roles: string
   `EXISTS (SELECT 1 FROM ${table} l JOIN folders f ON f.folder_id = l.folder_id WHERE l.message = m.id AND f.role IN (${roles}))`;
 // Starred and Sent are a few messages among many: the set in the first line is read once, and the walk over the newest-first
 // index asks nothing else of a message outside it (100 among 100,000, P22.03). The second part decides.
-/** In a provider folder of role `sent`, pending moves included. */
-export const IN_SENT = `m.id IN (SELECT l.message FROM message_locations l JOIN folders f ON f.folder_id = l.folder_id WHERE f.role = 'sent'
-    UNION SELECT l.message FROM overlay_locations l JOIN folders f ON f.folder_id = l.folder_id WHERE f.role = 'sent')
-  AND (CASE WHEN o.has_locations = 1 THEN ${IN_ROLE('overlay_locations', "'sent'")} ELSE ${IN_ROLE('message_locations', "'sent'")} END)`;
+/** In a provider folder of role `role`, pending moves included. */
+const IN_BOX = (role: 'sent' | 'junk' | 'trash') => `m.id IN (SELECT l.message FROM message_locations l JOIN folders f ON f.folder_id = l.folder_id WHERE f.role = '${role}'
+    UNION SELECT l.message FROM overlay_locations l JOIN folders f ON f.folder_id = l.folder_id WHERE f.role = '${role}')
+  AND (CASE WHEN o.has_locations = 1 THEN ${IN_ROLE('overlay_locations', `'${role}'`)} ELSE ${IN_ROLE('message_locations', `'${role}'`)} END)`;
+export const IN_SENT = IN_BOX('sent');
 /** Starred, in a folder, and in neither Spam nor Trash, pending changes included. */
 export const IS_STARRED = `m.id IN (SELECT id FROM messages WHERE flagged = 1 UNION SELECT message FROM message_overlay WHERE flagged = 1)
   AND (coalesce(o.flagged, m.flagged) = 1 AND (CASE WHEN o.has_locations = 1
   THEN EXISTS (SELECT 1 FROM overlay_locations l WHERE l.message = m.id) AND NOT ${IN_ROLE('overlay_locations', "'junk', 'trash'")}
   ELSE EXISTS (SELECT 1 FROM message_locations l WHERE l.message = m.id) AND NOT ${IN_ROLE('message_locations', "'junk', 'trash'")} END))`;
+
+/** The All Mail folder of a mailbox that has labels and no archive folder (`allMailFolders`, outboxApply.ts): Gmail. */
+export interface AllMailFolder {
+  accountId: string;
+  folderId: string;
+}
+/** What keeps a message of All Mail out of Archive (S2). Mail to oneself that was archived still has Sent, so it is out (S3). */
+const NOT_ARCHIVED = ['inbox', 'sent', 'drafts', 'junk', 'trash'] as const;
+// The unary + makes SQLite look the folders of the one message up instead of every folder of the role.
+const HAS_ROLE = (table: 'overlay_locations' | 'message_locations', roles: readonly string[]) =>
+  `EXISTS (SELECT 1 FROM ${table} l WHERE l.message = m.id AND +l.folder_id IN (SELECT folder_id FROM folders WHERE role IN (${roles.map((r) => `'${r}'`).join(', ')})))`;
+
+/**
+ * In Archive (S2), pending moves included. One rule per mailbox: one of `allMail` = in All Mail and in no folder of
+ * NOT_ARCHIVED; any other = in a folder of role `archive`, so nothing where there is none.
+ */
+function inArchive(allMail: readonly AllMailFolder[]): { sql: string; bind: SqlValue[] } {
+  const labelled = JSON.stringify(allMail.map((f) => f.accountId));
+  const at = (table: 'overlay_locations' | 'message_locations') => `CASE WHEN m.account_id IN (SELECT value FROM json_each(?))
+    THEN NOT ${HAS_ROLE(table, NOT_ARCHIVED)} AND ${HAS_ROLE(table, ['all'])} ELSE ${HAS_ROLE(table, ['archive'])} END`;
+  return { sql: `(CASE WHEN o.has_locations = 1 THEN ${at('overlay_locations')} ELSE ${at('message_locations')} END)`, bind: [labelled, labelled] };
+}
+
+/**
+ * Every message that can be in Archive, as a set read once (P24.01): for a walk that has to go far. It only saves time and
+ * holds a few messages too many; `inArchive` decides. Of Gmail it is All Mail EXCEPT the first folder of each other role:
+ * ordered by message, SQLite reads both sides side by side from the key and sorts nothing (LIMIT -1 = no limit; without
+ * one it drops an ORDER BY in here).
+ */
+export function archiveCandidates(allMail: readonly AllMailFolder[]): { sql: string; bind: SqlValue[] } {
+  const except = NOT_ARCHIVED.map((role) => `EXCEPT SELECT message FROM message_locations
+      WHERE folder_id = (SELECT min(folder_id) FROM folders WHERE account_id = ? AND role = '${role}')`).join(' ');
+  return {
+    sql: `+m.id IN (SELECT message FROM message_locations WHERE folder_id IN (SELECT folder_id FROM folders WHERE role = 'archive')
+      UNION ALL SELECT message FROM message_overlay WHERE has_locations = 1
+      ${allMail.map(() => `UNION ALL SELECT * FROM (SELECT message FROM message_locations WHERE folder_id = ? ${except} ORDER BY 1 LIMIT -1)`).join(' ')})`,
+    bind: allMail.flatMap((f) => [f.folderId, ...NOT_ARCHIVED.map(() => f.accountId)]),
+  };
+}
+
 // The unary + keeps SQLite off the decision index (half the rows are Important): the view walks the newest-first
 // received_at index and stops at the page size instead of sorting every Important message (P11.11).
 export const IS_IMPORTANT = `+c.decision = 'important'`;
@@ -237,16 +283,28 @@ export const IS_POSSIBLY_MISSED = `(c.decision = 'needs_review' AND c.score >= 0
 /** The user's categories include `c` (validated labels, stored as a JSON array; NULL = not decided). */
 export const IN_CATEGORY = (c: SmartCategory) => `instr(c.categories, '"${c}"') > 0`;
 
+/** The Screener is about new mail in the inbox: it filters none of these (S4). */
+const UNSCREENED: ReadonlySet<InboxView> = new Set(['sent', 'archive', 'junk', 'trash']);
+
 /**
  * WHERE clause + bindings of an inbox view (without the view predicate when `view` is null: the counts).
  * `screenerSince`: the moment the Screener was switched on, null while it is off (P10.06): then the inbox views leave
  * out waiting and screened-out mail, and the Screener views list them; off, the Screener views are empty.
+ * `allMail`: the mailboxes whose Archive is All Mail (`allMailFolders`); only the view `archive` asks for them.
  */
 export function inboxWhere(
-  q: Pick<InboxQuery, 'accountId' | 'before' | 'since'>, view: InboxView | null, screenerSince: string | null = null, now: Date = new Date(),
+  q: Pick<InboxQuery, 'accountId' | 'before' | 'since'>, view: InboxView | null, screenerSince: string | null = null,
+  allMail: readonly AllMailFolder[] = [], now: Date = new Date(),
 ): { where: string; bind: SqlValue[] } {
-  const parts = view === 'starred' ? [IS_STARRED, ACTIVE_ACCOUNT] : view === 'sent' ? [IN_SENT, ACTIVE_ACCOUNT] : [ACTIVE_ACCOUNT, IN_PROVIDER_INBOX];
   const bind: SqlValue[] = [];
+  let parts = [ACTIVE_ACCOUNT, IN_PROVIDER_INBOX];
+  if (view === 'starred') parts = [IS_STARRED, ACTIVE_ACCOUNT];
+  if (view === 'sent' || view === 'junk' || view === 'trash') parts = [IN_BOX(view), ACTIVE_ACCOUNT];
+  if (view === 'archive') {
+    const archive = inArchive(allMail);
+    parts = [archive.sql, ACTIVE_ACCOUNT];
+    bind.push(...archive.bind);
+  }
   if (view === 'important') parts.push(IS_IMPORTANT);
   if (view === 'review') parts.push(IS_REVIEW);
   if (isActionView(view)) parts.push(HAS_REASON(ACTION_VIEWS[view]));
@@ -259,7 +317,7 @@ export function inboxWhere(
       parts.push(SCREENER_WAITING);
       bind.push(...screenerWaitingBind(screenerSince));
     } else parts.push(SCREENER_DENIED);
-  } else if (view !== null && view !== 'sent' && screenerSince !== null) { // the Screener is about received mail
+  } else if (view !== null && !UNSCREENED.has(view) && screenerSince !== null) {
     parts.push(`NOT ${SCREENER_WAITING}`, `NOT ${SCREENER_DENIED}`);
     bind.push(...screenerWaitingBind(screenerSince));
   }

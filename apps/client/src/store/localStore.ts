@@ -28,7 +28,7 @@ import {
   setScreenerTx, storeClassificationTx, writeAccount, writeFolder, writeMessage, type ChangePageResult, type SnapshotPageResult, type SyncState,
 } from './syncApply';
 import {
-  CANCELLABLE_STATES, ROLLED_BACK_STATES, cancelActionTx, claimNextTx, compensationFor, dismissActionTx, enqueueActionTx, foldersAreLabels, maybeApplied,
+  CANCELLABLE_STATES, ROLLED_BACK_STATES, allMailFolders, cancelActionTx, claimNextTx, compensationFor, dismissActionTx, enqueueActionTx, foldersAreLabels, maybeApplied,
   listActionsTx, readAction, reconcileTx, recoverInFlightTx, retryActionTx, settleActionTx, requestOf, validateNewAction, wakeActionsTx, dropConfirmedTx,
   type ActionOutcome, type LocalAction, type NewAction, type UndoOutcome, type UndoRequest,
 } from './outboxApply';
@@ -39,7 +39,7 @@ import {
   type DraftSaveNote, type LocalDraft, NO_SEND, placedAt, saveNote, type SendAnswer, sendOutcome, type SendOutcome, withSaveNote,
 } from './drafts';
 import {
-  checkClassification, importanceOf, inboxWhere, type ClassificationInput, type Importance, type ImportanceDecision, type InboxCounts, type InboxQuery,
+  archiveCandidates, checkClassification, importanceOf, inboxWhere, type ClassificationInput, type Importance, type ImportanceDecision, type InboxCounts, type InboxQuery,
   type MailboxAccount, type BoxCounts, type SmartCategory, HAS_REASON, IN_CATEGORY, IS_POSSIBLY_MISSED, IS_REVIEW, POSSIBLY_MISSED_DAYS,
   SMART_CATEGORIES, daysAgo,
 } from './importance';
@@ -893,15 +893,31 @@ export class LocalStore {
   }
 
   /**
-   * A page of the Important view, the review surface (P11.01, UX-01) or All Inbox (P11.02, UX-02) across every active mailbox or one account,
-   * newest first, keyset-paged like `listMessages`. Read-only: views never touch provider state (I-07).
+   * A page of the Important view, the review surface (P11.01, UX-01), All Inbox (P11.02, UX-02) or any other view across every active mailbox
+   * or one account, newest first, keyset-paged like `listMessages`. Read-only: views never touch provider state (I-07).
+   * Archive (P24.01) looks at the next ARCHIVE_NEAR messages first. Only when they do not fill the page, so when little is
+   * archived there, it reads the set of what can be: alone, that set would cost the most where nearly all mail is archived.
    */
   listInbox(q: InboxQuery): Promise<StoredMessage[]> {
     return this.serial(async () => {
       const limit = Math.min(Math.max(1, Math.floor(q.limit ?? DEFAULT_PAGE)), MAX_PAGE);
-      const { where, bind } = inboxWhere(q, q.view, (await this.readScreener()).since);
-      const rows = this.db.selectArrays(`SELECT ${MSG_COLS} FROM ${MSG_FROM} WHERE ${where}
-        ORDER BY m.received_at DESC, m.message_id DESC LIMIT ?`, [...bind, limit]);
+      const allMail = q.view === 'archive' ? allMailFolders(this.db) : [];
+      const { where, bind } = inboxWhere(q, q.view, (await this.readScreener()).since, allMail);
+      const page = (more: string, moreBind: readonly SqlValue[]) => this.db.selectArrays(`SELECT ${MSG_COLS} FROM ${MSG_FROM} WHERE ${more}${where}
+        ORDER BY m.received_at DESC, m.message_id DESC LIMIT ?`, [...moreBind, ...bind, limit]);
+      let rows: unknown[][] | null = null;
+      if (q.view === 'archive') {
+        const end = this.db.selectValue(`SELECT received_at FROM messages WHERE received_at <= ?
+          ORDER BY received_at DESC, message_id DESC LIMIT 1 OFFSET ${ARCHIVE_NEAR}`, [q.before?.receivedAt ?? '9999']);
+        if (end !== undefined && end !== null) {
+          rows = page('m.received_at >= ? AND ', [String(end)]);
+          if (rows.length < limit) {
+            const set = archiveCandidates(allMail);
+            rows = page(`${set.sql} AND `, set.bind);
+          }
+        }
+      }
+      rows ??= page('', []);
       return Promise.all(rows.map((r) => this.toMessage(r)));
     });
   }
@@ -937,6 +953,8 @@ export class LocalStore {
    * Required, Awaiting Reply, Possibly missed (its default window), All Inbox unread, the Screener while on, and unread
    * mail per Smart box (null while no message in scope has decided categories). Same scope as the views: provider
    * inbox of the active mailboxes; while the Screener is on, waiting and screened-out mail is counted only there.
+   * The unread mail of Archive, Spam and Trash (P24.01) is not in that scope: a second statement of the same step counts
+   * it with the clauses of their lists, over every active mailbox also when `accountId` names one.
    */
   boxCounts(accountId?: string, now: Date = new Date()): Promise<BoxCounts> {
     return this.serial(async () => {
@@ -960,12 +978,17 @@ export class LocalStore {
             m.received_at AS received_at, coalesce(o.seen, m.seen) AS seen,
             ${on ? SCREENER_WAITING : '0'} AS w, ${on ? SCREENER_DENIED : '0'} AS d
           FROM ${MSG_FROM} WHERE ${where}) c`, [missedSince, ...(on ? screenerWaitingBind(since) : []), ...bind]);
+      const allMail = allMailFolders(this.db);
+      const boxes = (['archive', 'junk', 'trash'] as const).map((view) => inboxWhere({}, view, null, allMail));
+      const [shared] = this.db.selectArrays(`SELECT ${boxes.map((b) =>
+        `(SELECT count(*) FROM ${MSG_FROM} WHERE coalesce(o.seen, m.seen) = 0 AND ${b.where})`).join(', ')}`, boxes.flatMap((b) => b.bind));
       const n = (i: number) => Number(r?.[i] ?? 0);
       const categorized = n(7) > 0;
       return {
         importantUnread: n(0), review: n(1),
         ...(on ? { screener: n(6) } : {}),
         actionRequired: n(2), awaitingReply: n(3), possiblyMissed: n(4), allUnread: n(5),
+        archiveUnread: Number(shared?.[0] ?? 0), junkUnread: Number(shared?.[1] ?? 0), trashUnread: Number(shared?.[2] ?? 0),
         categories: categorized
           ? Object.fromEntries(SMART_CATEGORIES.map((c, i) => [c, n(8 + i)])) as Record<SmartCategory, number>
           : null,
@@ -1958,6 +1981,8 @@ export const MAX_THREAD = 200;
 // Reads show the optimistic projection: overlay flags and, when the overlay moved the message, overlay locations.
 const MSG_COLS = `m.id, m.message_id, m.account_id, m.thread_id, m.received_at, coalesce(o.seen, m.seen), coalesce(o.flagged, m.flagged),
   m.answered, m.draft, m.size, m.revision, m.envelope, o.message, o.has_locations, c.decision, c.reasons, m.envelope_state`;
+/** How many messages from the start of a page a list of Archive looks at before it reads the whole set (P24.01). */
+const ARCHIVE_NEAR = 5000;
 const MSG_FROM = 'messages m LEFT JOIN message_overlay o ON o.message = m.id LEFT JOIN classifications c ON c.message = m.id';
 
 interface SealedAttachment {

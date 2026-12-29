@@ -82,7 +82,7 @@ describe('box groups — categories in the store (P10.11)', () => {
   it('counts every Focus view and Smart box from one read, in the views\' scope', async () => {
     const { store } = await fixture();
     expect(await store.boxCounts(undefined, NOW)).toEqual({
-      importantUnread: 2, review: 2, actionRequired: 1, awaitingReply: 1, possiblyMissed: 1, allUnread: 5,
+      importantUnread: 2, review: 2, actionRequired: 1, awaitingReply: 1, possiblyMissed: 1, allUnread: 5, archiveUnread: 0, junkUnread: 1, trashUnread: 0,
       categories: { ...zero, business: 1, finance: 1, receipt: 1, promotion: 1, newsletter: 1, support: 1, legal: 1 },
     } satisfies BoxCounts);
     // one account filter: the other account's mail would not count; here the same account
@@ -129,7 +129,8 @@ describe('box groups — categories in the store (P10.11)', () => {
   it('without any decided category there is no Smart group; the Focus counts stay', async () => {
     const { store } = await fixture(false);
     expect(await store.boxCounts(undefined, NOW)).toEqual({
-      importantUnread: 2, review: 2, actionRequired: 1, awaitingReply: 1, possiblyMissed: 1, allUnread: 5, categories: null,
+      importantUnread: 2, review: 2, actionRequired: 1, awaitingReply: 1, possiblyMissed: 1, allUnread: 5,
+      archiveUnread: 0, junkUnread: 1, trashUnread: 0, categories: null,
     });
     expect(ids(await store.listInbox({ view: 'category_finance' }))).toEqual([]);
   });
@@ -142,6 +143,7 @@ describe('box groups — categories in the store (P10.11)', () => {
     const counts = await store.boxCounts(undefined, NOW);
     expect(counts).toEqual({
       importantUnread: 0, review: 0, actionRequired: 0, awaitingReply: 0, possiblyMissed: 0, allUnread: 0, screener: 6,
+      archiveUnread: 0, junkUnread: 1, trashUnread: 0, // the shared boxes: the Screener does not filter them (P24.01)
       categories: zero,
     });
     await store.recordScreenerChoice('deal', 'allow', ago(0));
@@ -156,7 +158,7 @@ const FOLDERS: MailboxFolder[] = [
   { accountId: ACC, folderId: 'sent', name: 'Gönderilmiş', role: 'sent', unread: 0, total: 3 },
 ];
 const COUNTS: BoxCounts = {
-  importantUnread: 2, review: 2, actionRequired: 1, awaitingReply: 1, possiblyMissed: 1, allUnread: 5,
+  importantUnread: 2, review: 2, actionRequired: 1, awaitingReply: 1, possiblyMissed: 1, allUnread: 5, archiveUnread: 0, junkUnread: 1, trashUnread: 0,
   categories: { ...zero, finance: 1, receipt: 1, incident: 3 },
 };
 
