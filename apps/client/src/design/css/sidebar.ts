@@ -19,6 +19,8 @@ export const sidebarCss = `
 .tree-item[data-tone="danger"], .tree-item[data-tone="danger"] > :is(.icon, .tree-count) { color: var(--color-danger); font-weight: var(--font-weight-semibold); }
 /* cut at the end only: the letters of another script may be taller than the line */
 :is(.tree-name, .tree-mailbox-name) { min-inline-size: 0; overflow: hidden; overflow: clip visible; text-overflow: ellipsis; white-space: nowrap; }
+/* a name has its own direction (dir="auto") and still stands beside its icon */
+[dir="rtl"] :is(.tree-name, .tree-mailbox-name):dir(ltr) { text-align: end; }
 .tree-count { font-size: var(--font-size-xs); font-variant-numeric: tabular-nums; color: var(--color-text-muted); }
 [aria-current="page"]:not([data-tone]) > .tree-count { color: var(--color-text); font-weight: var(--font-weight-semibold); }
 .tree-group { position: relative; }

@@ -241,6 +241,18 @@ async function pressed(page: LivePage, own: readonly string[], task: Task, what:
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
+// Where things are in the sidebar (P24.07)
+
+/** The row of a mailbox, which says how it is connected. */
+export const MAILBOX = '[data-section="accounts"] [data-account]';
+/** A folder of the provider that is no box of its own; `data-folder-id` names it while one mailbox has it. */
+export const FOLDER = '[data-section="provider-folders"] [data-kind="group"]';
+/** The boxes of all mailboxes, by the role of the folder they show. */
+const BOX = { inbox: 'all', sent: 'sent', archive: 'archive', junk: 'junk', trash: 'trash' } as const;
+/** Opens the inbox, Sent, Archive, Spam or Trash. */
+export const openFolder = (page: LivePage, role: keyof typeof BOX): Promise<void> => page.click(`.tree-item[data-view="${BOX[role]}"]`, { timeout: 120_000 });
+
+// ---------------------------------------------------------------------------------------------------------------------
 // What a step of a run does
 
 /** The pages whose profile was seen to leave mail unread when it is opened. */
@@ -302,17 +314,18 @@ export async function openNotified(page: LivePage, subject: string, own = ownAdd
   await pressed(page, own, { do: 'notified', subject }, 'notification');
 }
 
-/** The only way to change a message: the open one, checked in the same moment. `folder`: the folder ID for `move`. */
+/** The only way to change a message: the open one, checked in the same moment. `folder`: for `move`, the folder ID or `role:inbox`. */
 export async function act(page: LivePage, action: LiveAction, folder?: string, own = ownAddresses()): Promise<void> {
   needManual(page);
-  if (!ACTIONS.includes(action) || (action === 'move') !== (folder !== undefined && /^[\w-]+$/.test(folder))) refuse('no such action');
+  if (!ACTIONS.includes(action) || (action === 'move') !== (folder !== undefined && /^(role:)?[\w-]+$/.test(folder))) refuse('no such action');
   const button = `.reader-bar [data-action="${action}"]`;
   const first = await run(page, own, { do: 'act', press: button });
   if (first === 'absent') { // in the More menu
     await pressed(page, own, { do: 'act', press: '.reader-bar [data-action="more"]' }, 'more', 0);
     await pressed(page, own, { do: 'act', press: button }, action);
   } else if (first !== 'ok') refuse(`${action}: ${first}`);
-  if (folder !== undefined) await pressed(page, own, { do: 'act', press: `.reader-bar [data-folder-target="${folder}"]` }, action);
+  const target = folder?.startsWith('role:') ? `[data-folder-target][data-role="${folder.slice('role:'.length)}"]` : `[data-folder-target="${folder}"]`;
+  if (folder !== undefined) await pressed(page, own, { do: 'act', press: `.reader-bar ${target}` }, action);
 }
 
 /** A shortcut that changes the open message. */

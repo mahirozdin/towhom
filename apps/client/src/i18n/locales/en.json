@@ -568,6 +568,7 @@
   "mail.bar.label": "Bottom bar",
   "mail.bar.boxes": "Boxes",
   "mail.bar.search": "Search",
+  "mail.bar.closeBoxes": "Close boxes",
   "mail.search.label": "Search mail",
   "mail.search.text": "Search text",
   "mail.search.placeholder": "Search all mail",

@@ -105,8 +105,10 @@ export class DesignBackend {
       b.account = { ...b.account, provider_preset: of.preset, connection_state: of.state };
       const inbox = b.addFolder('INBOX', 'inbox').folder_id;
       for (const [name, role] of [['Taslaklar', 'drafts'], ['Gönderilmiş', 'sent'], ['Tüm Postalar', 'archive'], ['İstenmeyen', 'junk'], ['Çöp Kutusu', 'trash']] as const) b.addFolder(name, role);
-      b.addFolder('Faturalar');
-      const own = b.addFolder(long ? LONG_WORD : 'Müşteriler').folder_id;
+      // as the server names them (P24.02): folders with the same path are one row over the mailboxes
+      const folder = (name: string) => Object.assign(b.addFolder(name), { path: [name] }).folder_id;
+      folder('Faturalar');
+      const own = folder(long ? LONG_WORD : 'Müşteriler');
       const mails = new Map<string, Mail>();
       for (const [n, m] of of.mails.entries()) {
         // a draft names what it answers by a UUID, as the backend's IDs are

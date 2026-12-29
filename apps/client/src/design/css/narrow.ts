@@ -50,8 +50,16 @@ export const narrowCss = `
 .workspace[data-layout="one"] .composer-notices .notice > .btn-link { flex: 0 1 auto; max-inline-size: none; margin-block: 0; margin-inline: 1.875rem auto; text-align: start; }
 .workspace[data-layout="one"] .composer-notices .notice > .icon + div { flex: 1 1 calc(100% - 1.875rem); }
 .workspace[data-layout="one"] .mail-actions-bulk { gap: 0; padding-inline: 0.25rem; }
-.workspace[data-layout="one"] :is(.tree-item, .tree-fold, .account-row) { min-block-size: 3rem; }
+/* the boxes of a phone (P24.08): what is pressed is 44 px high, and the foot, not the scroll area, draws the line between them */
+.workspace[data-layout="one"] .sidebar-head { flex-wrap: wrap; padding-inline: 1.25rem 0.5rem; }
+.workspace[data-layout="one"] .sidebar-head .btn-icon { inline-size: 2.75rem; block-size: 2.75rem; }
+.workspace[data-layout="one"] .sidebar-head .btn-icon.btn-primary { inline-size: 3rem; color: var(--color-on-accent); }
+.workspace[data-layout="one"] .sidebar-head .btn-icon.btn-primary:hover { background: var(--color-accent-hover); }
+.workspace[data-layout="one"] :is(.tree-item, .tree-fold, .account-row) { min-block-size: 2.75rem; }
 .workspace[data-layout="one"] .tree-item { font-size: var(--font-size-md); }
+.workspace[data-layout="one"] .account-row { gap: 0.5rem; font-size: var(--font-size-base); }
+.workspace[data-layout="one"] .sidebar-scroll::after { border-block-end: 0; }
+.workspace[data-layout="one"] .sidebar-foot { padding-block: 0.25rem max(0.25rem, env(safe-area-inset-bottom)); border-block-start: 1px solid var(--color-border); }
 .workspace[data-layout="one"] .filter-chip { min-block-size: 2.75rem; }
 :root:not([data-density="compact"]) .workspace[data-layout="one"] .inbox-row { grid-template-rows: calc(1.375rem * var(--text-scale)) calc(1.25rem * var(--text-scale)) minmax(calc(1.1875rem * var(--text-scale)), auto); }
 :root:not([data-density="compact"]) .workspace[data-layout="one"] .inbox-sender { font-size: var(--font-size-md); line-height: calc(1.375rem * var(--text-scale)); }

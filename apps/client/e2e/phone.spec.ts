@@ -5,6 +5,8 @@
 //     and never opens it; a finger that goes up scrolls the list;
 //   * no short word of a button, an address that fits on a line, a server name or a placeholder is broken or cut at 360 px;
 //   * every control, a link too, is met by the finger on 44 px, and no two of them claim the same place;
+//   * the screen of the boxes (P24.08): Search, New message and Close in one row with the name, each control at least 44 px high
+//     and wide, the foot stands; also at text size 2, right to left, in English and Turkish;
 //   * the bar under the list is one row; the tooltip of the Settings button stays on the page.
 import AxeBuilder from '@axe-core/playwright';
 import { type CDPSession, expect, type Page } from '@playwright/test';
@@ -227,6 +229,73 @@ for (const [locale, name] of LANGUAGES) {
     });
   });
 }
+
+for (const [locale, name] of LANGUAGES) {
+  for (const width of [360, 390]) {
+    for (const [textScale, dir] of [[1, 'ltr'], [2, 'ltr'], [1, 'rtl']] as const) {
+      test.describe(`the boxes at ${width} px, ${name}, text size ${textScale}, ${dir}`, () => {
+        test.use({ viewport: { width, height: 740 }, locale, timezoneId: TIME_ZONE, reducedMotion: 'reduce' });
+
+        test('nothing is cut or overlaps, and a finger meets every control', async ({ page }) => {
+          const boxes = BOXES();
+          boxes[1] = { ...boxes[1] as (typeof boxes)[number], state: 'auth_required', mails: [] };
+          await openDesign(page, new DesignBackend(boxes), textScale === 1 ? {} : { v: 1, textScale });
+          await page.evaluate((d) => { document.documentElement.dir = d; }, dir);
+          await page.locator('.list-bar [data-action="boxes"]').click();
+          const sidebar = page.locator('.workspace-sidebar');
+          await expect(sidebar.locator('.tree-item[aria-current="page"]')).toBeFocused();
+          await expect(sidebar.locator('.sidebar-compose')).toHaveCount(0);
+          const head = await sidebar.locator('.sidebar-head').evaluate((el) => [...el.querySelectorAll<HTMLElement>('.wordmark, button')].map((x) => {
+            const r = x.getBoundingClientRect();
+            return { what: x.dataset['action'] ?? 'name', start: document.documentElement.dir === 'rtl' ? innerWidth - r.right : r.left, end: document.documentElement.dir === 'rtl' ? innerWidth - r.left : r.right, middle: r.top + r.height / 2, top: r.top, bottom: r.bottom, cut: x.scrollWidth > x.clientWidth };
+          }));
+          expect(head.map((x) => x.what)).toEqual(['name', 'search-open', 'compose', 'boxes-close']);
+          expect(head.filter((x) => x.cut)).toEqual([]);
+          if (textScale === 1) for (const x of head) expect(x.middle, x.what).toBeCloseTo(head[0]?.middle ?? 0, 0);
+          for (const [i, x] of head.entries()) {
+            const next = head[i + 1];
+            if (next) expect(next.start >= x.end - 0.5 || next.top >= x.bottom - 0.5, `${next.what} after ${x.what}`).toBe(true);
+            expect(x.end).toBeLessThanOrEqual(width);
+          }
+          const controls = await sidebar.locator('button').evaluateAll((all) => all.filter((x) => x.checkVisibility()).map((x) => {
+            const r = x.getBoundingClientRect();
+            return [x.dataset['action'] ?? x.textContent ?? '', r.width, r.height] as const;
+          }));
+          expect(controls.length).toBeGreaterThan(15);
+          expect(controls.filter(([, w, h]) => w < 44 || h < 44)).toEqual([]);
+          expect(await small(page, '.workspace-sidebar')).toEqual([]);
+          // the foot stands under the tree, whatever is scrolled, with a line above it
+          const foot = sidebar.locator('.sidebar-foot');
+          for (const to of [0, 100_000]) {
+            await sidebar.locator('.sidebar-scroll').evaluate((el, top) => { el.scrollTop = top; }, to);
+            const b = await foot.boundingBox();
+            expect((b?.y ?? 0) + (b?.height ?? 0)).toBe(740);
+          }
+          expect(await foot.evaluate((el) => getComputedStyle(el).borderBlockStartWidth)).toBe('1px');
+          await expect(sidebar.locator('[data-section="accounts"] [data-state="auth_required"] .tree-state')).toBeInViewport({ ratio: 1 });
+          expect(await sideways(page)).toBeLessThanOrEqual(0);
+          await good(page);
+          await sidebar.locator('[data-action="boxes-close"]').click();
+          await expect(page.locator('#workspace-list-title')).toBeFocused();
+        });
+      });
+    }
+  }
+}
+
+test('Escape closes the details of the sync first, then the boxes', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openDesign(page, new DesignBackend());
+  await page.locator('.list-bar [data-action="boxes"]').click();
+  await page.locator('.account-row').first().click();
+  await expect(page.locator('[role="dialog"]')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('[role="dialog"]')).toHaveCount(0);
+  await expect(page.locator('.workspace')).toHaveAttribute('data-stage', 'nav');
+  await expect(page.locator('.account-row').first()).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.workspace')).toHaveAttribute('data-stage', 'list');
+});
 
 for (const [width, height] of [[1440, 900], [768, 1024]] as const) {
   test(`the tooltip of Settings stays on the page at ${width} px`, async ({ page }) => {

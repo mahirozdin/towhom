@@ -1,6 +1,6 @@
 # P24 — Shared boxes and the sidebar: task specifications
 
-> Last updated: 2026-12-29 — P24.07, P24.06, P24.05, P24.00
+> Last updated: 2026-12-29 — P24.08, P24.07, P24.06, P24.05, P24.00
 > Source: owner decisions of 2026-12-29 ([KR46–KR51](../../reference/decisions.md#owner-decisions-after-the-blueprint)); [folders](../../product/folders.md); [ADR-0019](../../adr/0019-virtual-boxes-never-mutate-provider.md), [ADR-0031](../../adr/0031-gmail-one-message-one-row.md), [ADR-0037](../../adr/0037-user-folders-and-filters.md); code reading at `5ab2953c` · Owner of: the task specifications P24.01–P24.08, the meaning of shared Archive, Spam and Trash, the merge key of provider folders, the order of the sidebar in P24
 
 After P24 the user no longer walks through accounts: Archive, Spam and Trash are one row each, provider folders of the same name are one
@@ -479,7 +479,7 @@ again with that reason only if the change of target moves it. Baselines of pictu
 - `C/design/css/narrow.ts`: rows, account rows and headings that can be pressed are at least 2.75 rem (44 px) high; row text 15 px, account text 14 px; the foot has a 1 px line above it and does not scroll.
 - Baselines: `E/design-visual.spec.ts` (the 1440 px pictures that show the sidebar, light and dark) and `E/workspace-visual.spec.ts` (three panes). A new picture `boxes-390` light and dark. Updated only for the named files, with the reason in the commit, after each was looked at beside the mock-up.
 - Live kit: `MAILBOX` and `openFolder` in `E/live-local.ts`, `folderOf`, `folderId` and the steps that use them in `E/live.spec.ts`, `E/live-support.ts`; shared boxes by `data-view`.
-- One new live step, read-only and with counts only: on a Gmail account the number of messages in ToWhom's Archive against All Mail without the messages that Gmail also labels Inbox, Sent, Draft, Spam or Trash. No subject, address or ID is printed. It is the only step
+- One new live step (number 33, run right after step 13), read-only and with counts only: on a Gmail account the number of messages in ToWhom's Archive against All Mail without the messages that Gmail also labels Inbox, Sent, Draft, Spam or Trash. No subject, address or ID is printed. It is the only step
   of this task that contacts a provider, and it runs under the [privacy rules of live runs](../../quality/live-gmail-2026-12-24.md#privacy-rules-of-live-runs).
 
 **Out of scope.** Long press, sheets for moving, the strip (P26); a run against a real account.

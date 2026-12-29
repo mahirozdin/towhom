@@ -1,6 +1,6 @@
 # Testing strategy
 
-> Last updated: 2026-12-28 — P23.13, P23.11, P23.10, P23.09, P22.31, P23.05, P23.01, P22.08, P21.01, P17.29, P17.28
+> Last updated: 2026-12-29 — P24.08, P23.13, P23.11, P23.10, P23.09, P22.31, P23.05, P23.01, P22.08, P21.01, P17.29, P17.28
 > Source: blueprint §17.1 · Owner of: the test pyramid, test suites and fixtures every part of ToWhom must have
 
 End-to-end acceptance scenarios E01…E20 live in the [acceptance matrix](acceptance-matrix.md). Shared suites
@@ -326,14 +326,14 @@ audit() { python3 infra/compose/live/live_env.py exec -- python3 infra/compose/l
 audit probe                               # one login; exit 3 = Gmail throttles or refuses: stop, do not retry
 audit snapshot                            # the state before the run
 bash infra/compose/live/live.sh walk web 0  # writes what the peer has to send to infra/compose/live/.state/for-the-peer/
-bash infra/compose/live/live.sh walk        # steps 9–31 on web, then desktop, then 32 (clean, list, compare); `walk web 14` repeats one
+bash infra/compose/live/live.sh walk        # steps 9–31 and 33 on web, then desktop, then 32 (clean, list, compare); `walk web 14` repeats one
 audit clean                               # our tagged messages to Trash; exit 1 while one is in Spam: move it by hand
 audit compare                             # exit 1 = an untagged message changed or was lost
 bash infra/compose/live/live.sh down      # takes everything away; fails when anything is left
 ```
 
 Steps 1–8 of the checklist could lock, train or bulk-change a real account, so they have a stack of their own (P23.05), on
-which steps 9–32 run too, without a real account (P23.09): the same commands with `--local`, which need no `.env.live` and never read it. Its mail server is the Stalwart of the self-host
+which steps 9–33 run too, without a real account (P23.09): the same commands with `--local`, which need no `.env.live` and never read it. Its mail server is the Stalwart of the self-host
 e2e with synthetic users. Both stacks can stand side by side. Results: [live-acceptance.md](live-acceptance.md).
 
 ```bash
@@ -343,12 +343,13 @@ bash infra/compose/live/live.sh down --local
 ```
 
 - Step 0 forgets the profile of its surface, so a walk can be repeated on one stack; step 3 needs a profile whose reading
-  settings nobody has changed, step 13 the measurements of step 9. The times and observations of a
+  settings nobody has changed, step 13 the measurements of step 9. Step 33 (P24.08) stands right after 13, on the web only: the number of
+  messages in Archive against `gmail_audit.py archived`, with counts only; `walk web 33` repeats it after new mail. The times and observations of a
   local run are in `.state-local/notes.log`.
 - **The peer confirms.** The provider's Sent copy proves no delivery, so on the live account steps 23, 24 and 26 wait up to 20
   minutes for a person. The terminal shows `the peer confirms now: web 23 3f2a`; the question behind that code is in
   `.state/ask-the-peer.txt`. Add the line `3f2a yes` or `3f2a no` to `.state/peer-says.txt`. A code is never used twice on one stack, so an old line in that file answers no new question. Without a yes the step is `FAIL`.
-- **A refused sign-in is final.** Once the app or `gmail_audit.py` (called by a step) sees that the provider refuses the account, steps 9–32 are `NOT RUN`
+- **A refused sign-in is final.** Once the app or `gmail_audit.py` (called by a step) sees that the provider refuses the account, steps 9–33 are `NOT RUN`
   on both surfaces, also in a repeated `walk`, until `live.sh down`. A step that waits for the peer asks the app every few seconds and ends at once. Find the cause before the next `up`.
 - **Loopback is the access control.** The test identity provider signs every visitor in as the same user. Never publish
   the ports on another address. While `walk desktop` runs, Playwright controls Electron through a debugging port on

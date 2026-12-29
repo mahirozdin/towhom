@@ -8,7 +8,7 @@ import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { expect, type Page } from '@playwright/test';
 import { CLIENT } from './electron-support';
-import { stateDir } from './live-support';
+import { MAILBOX, openFolder, stateDir } from './live-support';
 
 export const USER = 'alice@towhom.test';
 export const PEER = 'bob@towhom.test';
@@ -110,8 +110,6 @@ export function refusedLogins(): number {
 // In the app
 
 export const row = (page: Page, subject: string) => page.locator('.mail-list .inbox-row', { has: page.locator('.inbox-subject', { hasText: subject }) });
-export const MAILBOX = 'section[data-section="mailbox"]';
-export const openFolder = (page: Page, role: string) => page.locator(`${MAILBOX} [data-kind="folder"][data-role="${role}"]`).click({ timeout: 120_000 });
 export const bodyOf = (page: Page) => page.frameLocator('article.reader iframe.reader-frame').first().locator('body');
 
 /** The mailbox is connected and its inbox is on the screen. */

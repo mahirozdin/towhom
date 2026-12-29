@@ -69,6 +69,7 @@ import { StateView } from '../../design/controls/StateView';
 import { useBack } from '../../design/back';
 import { trapTab } from '../../design/focusTrap';
 import { Icon } from '../../design/Icon';
+import { x } from '../../design/icons/entry';
 import { filePen, forward, inbox, listFilter, mail, menu, reply, replyAll, search as searchIcon, settings as settingsIcon, squarePen } from '../../design/icons/mail';
 import { useT } from '../../i18n/I18nProvider';
 import {
@@ -347,6 +348,8 @@ function focusInPlace(heading: HTMLElement | null): void {
 const listName = (s: MailboxSelection): string => (s.kind === 'view' ? `view:${s.view}` : `group:${s.key}`);
 /** The entry of the open list in the tree, unless it is folded away. */
 const CURRENT_ENTRY = '.tree-items:not([hidden]) .tree-item[aria-current="page"]';
+/** The current box takes the focus; the first one, when the current one stands in the folded list. */
+const focusTree = (pane: HTMLElement | null) => (pane?.querySelector<HTMLElement>(CURRENT_ENTRY) ?? pane?.querySelector<HTMLElement>('.tree-item'))?.focus();
 
 function composerField(): ComposerField | null {
   const el = document.activeElement;
@@ -680,7 +683,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     if (stage === 'list') {
       if (!document.activeElement?.closest('.entry-list')) listHeading.current?.focus(); // else it is on its row already
     } else if (stage === 'reader') readerHeading.current?.focus();
-    else treePane.current?.querySelector<HTMLElement>(CURRENT_ENTRY)?.focus();
+    else focusTree(treePane.current);
   }, [stage, layout, navigated]);
   // P22.02: the drawer takes the focus to the current box and gives it back to its button.
   const drawerOpen = layout === 'two' && drawer;
@@ -688,7 +691,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     if (!drawerOpen) return undefined;
     const pane = treePane.current;
     const root = workspaceRoot.current;
-    (pane?.querySelector<HTMLElement>(CURRENT_ENTRY) ?? pane?.querySelector<HTMLElement>('.tree-item'))?.focus();
+    focusTree(pane);
     return () => {
       const now = document.activeElement;
       if (now === null || now === document.body || pane?.contains(now)) root?.querySelector<HTMLElement>('[data-action="toggle-sidebar"]')?.focus();
@@ -1720,14 +1723,24 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
             if (trapTab(e, e.currentTarget) || e.key !== 'Escape' || e.defaultPrevented) return;
             e.preventDefault();
             setDrawer(false);
+          } } : layout === 'one' ? { onKeyDown: (e: KeyboardEvent<HTMLElement>) => {
+            if (e.key !== 'Escape' || e.defaultPrevented) return;
+            e.preventDefault();
+            go('list');
           } } : {})}>
           <div className="sidebar-head">
             <span className="wordmark" title={t('app.name')}>{t('app.name')}</span>
             <span className="spacer" />
             {layout === 'three' ? toggleSidebar : null}
             {search ? <IconButton icon={searchIcon} data-action="search-open" label={t('mail.search.label')} tooltip="end" {...keysProp('search.focus')} onClick={openSearch} /> : null}
+            {layout === 'one' ? (
+              <>
+                {sendFrom ? <IconButton icon={squarePen} className="btn-primary" data-action="compose" label={t('mail.compose.new')} tooltip="end" onClick={newMessage} /> : null}
+                <IconButton icon={x} data-action="boxes-close" label={t('mail.bar.closeBoxes')} tooltip="end" onClick={() => go('list')} />
+              </>
+            ) : null}
           </div>
-          {sendFrom ? (
+          {sendFrom && layout !== 'one' ? (
             <div className="sidebar-compose">
               <button type="button" className="btn btn-primary btn-block" data-action="compose" onClick={newMessage}><Icon of={squarePen} />{t('mail.compose.new')}</button>
             </div>

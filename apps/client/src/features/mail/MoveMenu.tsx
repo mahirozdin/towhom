@@ -58,7 +58,7 @@ export function FolderList({ open, opener, folders, onClose, onMove, notIn }: Pi
   return (
     <SearchMenu open={open} opener={opener} label={t('mail.actions.move')} placeholder={t('mail.actions.findFolder')} empty={t('mail.actions.noFolder')}
       options={folders.map((f) => ({
-        key: f.key, label: f.name, icon: folderIcon(f.role), data: { 'data-folder-target': f.key },
+        key: f.key, label: f.name, icon: folderIcon(f.role), data: { 'data-folder-target': f.key, 'data-role': f.role ?? 'none' },
         ...(f.missing.length === 0 ? {} : { disabled: true, hint: notIn(f.missing) }),
       }))}
       onClose={onClose}

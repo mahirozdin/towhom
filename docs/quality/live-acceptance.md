@@ -1,6 +1,6 @@
 # Live acceptance: record of results
 
-> Last updated: 2026-12-29 — P23.03, P23.02, P23.17, P23.18, P23.19, P23.09, P23.06, P23.05
+> Last updated: 2026-12-29 — P24.08, P23.03, P23.02, P23.17, P23.18, P23.19, P23.09, P23.06, P23.05
 > Source: [checklist of P23.02](../development/live-mvp/p23-live-acceptance.md#checklist) · Owner of: the result of every checklist step per surface, and the findings F1… of the acceptance
 
 What a step does and what it expects stands in the checklist only. A cell is `PASS`, `FAIL` with its findings, or `NOT RUN`
@@ -15,6 +15,7 @@ with the reason; `—` means that the step is not for that surface. Step 32 has 
 | Steps 1–8 on W, 5 and 7 on D, again | 2026-12-28 | the commit of P23.06 | 0.0.0 | The same way, on a new stack. After the first walk step 7 on D was repeated once, see its note |
 | Step 7 on W (twice) and D, again | 2026-12-28 | the correction of P23.06 | 0.0.0 | The same way, on a new stack, with the stricter step (see its note) |
 | All steps on the local server, twice in a row on one stack | 2026-12-28 | `42bf814f` (P23.09, with the fix of F3) | 0.0.0 | `walk --local`: web, desktop, step 32; about 37 minutes each; steps 1–8 as above, 4 NOT RUN |
+| All steps on the local server with the new sidebar, step 33 new | 2026-12-29 | the commit of P24.08 | 0.0.0 | `walk --local` web, desktop and step 32 on a new stack; all PASS, 4 NOT RUN as above |
 | Steps 9–32 on the live account | 2026-12-29 | `a6a40ea9` | 0.0.0 | `live.sh up`, `walk web`, `walk desktop`; a Gmail mailbox of 1,655 messages in daily use, connected with an app password; Chromium and the Linux desktop shell. A second person's mailbox was the peer: what arrived there was looked at after a minute, too |
 | The steps with a finding, again: 9, 22, 23, 25, 28 on W, 22, 23, 25, 28, 31 on D, and 32 | 2026-12-29 | `1437253f` (P23.17, P23.18, P23.19) | 0.0.0 | The same way, on a new stack and an empty device |
 
@@ -56,8 +57,9 @@ Times are single observations.
 | 30 | PASS | — |  |
 | 31 | PASS | PASS | D failed first because of what step 25 had left: the step counted drafts that the provider has already, the app counts only those that would be lost. On D the mailbox was removed, the server kept no credential, and no untagged mail had changed |
 | 32 | PASS | — | Nothing changed: 1,654 messages in All Mail, 1,426 of them unread, as before; our own mails are in Trash only. The stack was removed by `live.sh down` afterwards |
+| 33 | NOT RUN | — | P24.08 wrote the step after the run on Gmail; no live account was set up on this machine (`.env.live` is missing). It waits as MV-13 in [TODO](../../TODO.md) |
 
-## Local results of steps 9–32
+## Local results of steps 9–33
 
 These prove the steps and the app on the local server only. **They are no result on Gmail:** that stands above. "Local form" names what the step cannot show here.
 
@@ -87,6 +89,7 @@ These prove the steps and the app on the local server only. **They are no result
 | 30 local | PASS | — |  |
 | 31 local | PASS | PASS | The removal asked for a new sign-in, because the last one was more than 5 minutes old |
 | 32 local | PASS | — | Local form: `local_audit.py`, which knows a message by its `Message-ID`. `down` ran by hand afterwards |
+| 33 local | PASS | — | Local form: the Archive folder, one message; the labels of Gmail are proven on synthetic answers only (`test_live_kit.py`) |
 
 ## Findings
 

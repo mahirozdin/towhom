@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-29 — P24.07, P24.06, P24.05, P24.04, P24.02, P24.00, P22.47, P22.46, P22.44, P22.43, P22.41, P22.40, P22.38, P23.06, P22.37, P22.36, P22.35, P22.34, P22.33, P22.32, P22.31, P22.30, P22.22, P20.26, P22.21, P22.20, P22.19, P22.18, P22.17, P22.16, P22.15, P22.13, P22.12, P22.10, P20.25, P22.08, P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
+> Last updated: 2026-12-29 — P24.08, P24.07, P24.06, P24.05, P24.04, P24.02, P24.00, P22.47, P22.46, P22.44, P22.43, P22.41, P22.40, P22.38, P23.06, P22.37, P22.36, P22.35, P22.34, P22.33, P22.32, P22.31, P22.30, P22.22, P20.26, P22.21, P22.20, P22.19, P22.18, P22.17, P22.16, P22.15, P22.13, P22.12, P22.10, P20.25, P22.08, P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -810,7 +810,12 @@ Below 640 px (P22.08; `design/css/narrow.ts`, `MailWorkspace.tsx`):
   shrinks, a minimized draft is saved and closed, and an open composer fills the screen.
 - **Menus and dialogs** are sheets from the lower edge; a press beside one closes it and reaches nothing under it. The palette
   and the file preview fill the screen. Shortcut keys are not shown in menus.
-- **Boxes:** the tree is the only thing that scrolls (P22.37). **Snoozed, Scheduled, Follow-ups:** the button stands under its row, the
+- **Boxes** (P24.08): the head has the name, Search, New message and, last, **Close** (`[data-action="boxes-close"]`). Close, Back and
+  `Escape` lead to the list at the same place, with the focus on its heading; the wide New message button is not drawn here. At text size 2 the head may
+  wrap. Rows, account rows and the heading that folds are at least 44 px high; the tree is the only thing that scrolls (P22.37), and the
+  foot stands under a line. The drawer from 640 px on has no Close: the scrim, `Escape` and choosing a box close it.
+- **A mailbox that needs a sign-in** is named over the list, with the way to sign in, and has its state in Boxes too.
+- **Snoozed, Scheduled, Follow-ups:** the button stands under its row, the
   mailbox beside the name, and a time is not broken.
 - **Settings** is its list of pages first; a page leads back to it (`data-stage`).
 - **Sizes:** a control is 48 px high, everything else a finger can press at least 44 px, a link too: its text keeps its place and the

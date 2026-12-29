@@ -1,6 +1,6 @@
 # P23 — Live acceptance: task specifications
 
-> Last updated: 2026-12-28 — P23.11, P23.10, P23.04, P23.09, P23.07, P23.06, P23.05, P23.01
+> Last updated: 2026-12-29 — P24.08, P23.11, P23.10, P23.04, P23.09, P23.07, P23.06, P23.05, P23.01
 > Source: owner-approved live MVP plan and decisions of 2026-12-24; [live run of 2026-12-24](../../quality/live-gmail-2026-12-24.md); code at `b7cbe69` · Owner of: the scope, first red tests and acceptance of P23.01–P23.04, and the numbered live acceptance checklist
 
 P23 answers one question with evidence: can a person use ToWhom for a real mailbox for a day, without losing mail or
@@ -335,6 +335,7 @@ the local server. Times are recorded, and are pass criteria only where a value i
 | 11 | W, D | **Stop step.** Before opening anything, set mark-on-open to "manual" and read it back | The setting shows "manual", also after a reload or restart | A setting on this device |
 | 12 | W, D | Look at the first screen | All Inboxes is open; rows have sender name, subject and date; the account is shown by its address; the state is connected; no "[Gmail]/…", no empty "Important", no button that does nothing | None |
 | 13 | W | Wait for the end of the first sync, compare totals | Messages in ToWhom = different messages in Gmail (All Mail + Trash + Spam), one row per message; 0 notifications during the first sync; in the first two minutes at most 5 requests each to `/v1/reminders`, `/v1/sends/scheduled` and `/v1/me/working-hours`; the time to the last sender name and to the last preview is recorded (open acceptance of P21.18) | None |
+| 33 | W | Right after step 13 (P24.08): open Archive and count its messages; no message is opened, no name or subject is recorded | On Gmail the number of All Mail without the messages that are also labelled Inbox, Sent, Draft, Spam or Trash (`gmail_audit.py archived`); on the local server the number of the Archive folder. A difference is a defect of P24.01, not a tolerance. New mail during the step: repeat it | None |
 
 **Part 3 — live account: read and find** (tagged messages only)
 

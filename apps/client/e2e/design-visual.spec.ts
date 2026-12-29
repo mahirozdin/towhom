@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// P22.08 — the look of the shipped app (docs/development/live-mvp/p22-design.md "Visual regression"): the twelve screens a user
-// sees most, in light and dark, at 1440 × 900 and 390 × 844, and the compact list once. The app over design-support.ts: a fixed
+// P22.08 — the look of the shipped app (docs/development/live-mvp/p22-design.md "Visual regression"): the screens a user sees
+// most, in light and dark, at 1440 × 900 and 390 × 844, the boxes of a phone (P24.08), and the compact list once. The app over design-support.ts: a fixed
 // clock and time zone, Turkish texts, invented mail. The body of the HTML message is masked: the corpus gate owns its rendering
 // (html-corpus.spec.ts). Baselines are Chromium on Linux; after a wanted change update the named file only
 // (`playwright test e2e/design-visual.spec.ts --update-snapshots -g "<name>"`), look at it and say why in the commit.
@@ -20,6 +20,8 @@ interface Screen {
   boxes?: () => Mailbox[];
   show(page: Page, phone: boolean, fake: DesignBackend): Promise<void>;
   mask?: string;
+  /** Default: both. */
+  widths?: readonly number[];
 }
 const refused = (): Mailbox[] => BOXES().map((b, i) => (i === 1 ? { ...b, state: 'auth_required', mails: [] } : b));
 const toSettings = async (page: Page, phone: boolean, name: string) => {
@@ -33,6 +35,10 @@ const SCREENS: Screen[] = [
     if (phone) return; // the message itself is screen "reading"
     await row(page, 'Sergi').click();
     await loaded(page);
+  } },
+  { name: 'boxes', boxes: refused, widths: [390], async show(page) {
+    await press(page, '.list-bar [data-action="boxes"]');
+    await expect(page.locator('[data-section="accounts"] [data-state="auth_required"]')).toBeVisible();
   } },
   { name: 'reading', boxes: BOXES, async show(page) {
     await row(page, 'Sergi').click();
@@ -118,6 +124,7 @@ async function shoot(page: Page, s: Screen, phone: boolean, file: string, look: 
 for (const s of SCREENS) {
   for (const theme of ['light', 'dark'] as const) {
     for (const [width, height] of [[1440, 900], [390, 844]] as const) {
+      if (s.widths?.includes(width) === false) continue;
       test(`${s.name}, ${theme}, ${width}`, async ({ page }) => {
         await page.emulateMedia({ colorScheme: theme });
         await page.setViewportSize({ width, height });

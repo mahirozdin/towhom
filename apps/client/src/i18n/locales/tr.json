@@ -568,6 +568,7 @@
   "mail.bar.label": "Alt çubuk",
   "mail.bar.boxes": "Kutular",
   "mail.bar.search": "Ara",
+  "mail.bar.closeBoxes": "Kutuları kapat",
   "mail.search.label": "Postalarda ara",
   "mail.search.text": "Arama metni",
   "mail.search.placeholder": "Tüm postalarda ara",
