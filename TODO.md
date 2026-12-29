@@ -36,7 +36,7 @@
 | P20 | IN_PROGRESS | Live MVP: trust | P20.28 |
 | P21 | DONE | Live MVP: wiring | — |
 | P22 | IN_PROGRESS | Live MVP: design, direction B | P22.27 |
-| P23 | IN_PROGRESS | Live MVP: live acceptance | P23.02 |
+| P23 | IN_PROGRESS | Live MVP: live acceptance | P23.02, P23.14 |
 
 ## Sıradaki iş
 
@@ -807,6 +807,8 @@ Full specification per task: [p23-live-acceptance.md](docs/development/live-mvp/
 - [x] **P23.11 — The last comparison fails when an untagged message is lost from Trash or Spam.** `infra/compose/live/gmail_audit.py` `compare` only counts `gone` and exits 0; expected expiry must be told apart from loss (major). Kaynak: P23 faz review.
 - [x] **P23.12 — The closed-registration instruction applies the new value.** `docs/self-hosting/deployment.md` says to restart `api`, which keeps the old environment of the container. Kaynak: P23 faz review.
 - [x] **P23.13 — A repeated peer code never takes an old answer for a new mail.** `apps/client/e2e/live-run.ts` `confirmed` accepts a `CODE yes` left in the answers file. Kaynak: P23 faz review.
+- [ ] **P23.14 — Step 32 fails when an old message just moved to Trash is lost.** `compare` counts it as possibly expired by its received date and exits 0 (major). Kaynak: P23 faz review.
+- [ ] **P23.15 — Web and desktop walks running at once never get the same peer code.** Two processes can read the question file before either appends, so one `CODE yes` confirms both (minor). Kaynak: P23 faz review.
 
 ### Kabul kriterleri
 - All 32 steps recorded for one commit; every untagged message is as it was before.
