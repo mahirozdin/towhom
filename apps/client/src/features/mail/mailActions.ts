@@ -251,14 +251,17 @@ const intentOf = (r: ActionRequest, accountId: string) => ({ kind: r.kind, value
  * The messages an archive, a delete or a move would take somewhere else (P22.17): Delete in Trash and Archive in Archive change
  * nothing, so they are not offered and never reported as done. Nor is Archive in a mailbox without a folder to archive to:
  * the server refuses it there (P23.06). Before the folders are known every message counts.
+ *
+ * When the messages are of several mailboxes, a move also leaves one alone that is in its folder already (P24.04, case 5): on
+ * JMAP it would lose its other folders because of a choice made for the rest. In an inbox, Spam or Trash as well, it still moves.
  */
 export function movedBy(r: ActionRequest, targets: readonly StoredMessage[], folders: readonly MailboxFolder[]): StoredMessage[] {
-  const moves = mover(folders);
+  const moves = mover(folders, new Set(targets.map((m) => m.accountId)).size > 1);
   return targets.filter((m) => moves(r, m));
 }
 
-/** Whether an archive, a delete or a move takes a message somewhere else; the folders are looked at once per mailbox. */
-function mover(folders: readonly MailboxFolder[]): (r: ActionRequest, m: StoredMessage) => boolean {
+/** Whether an archive, a delete or a move takes a message somewhere else (`several`: one of several mailboxes); the folders are looked at once per mailbox. */
+function mover(folders: readonly MailboxFolder[], several: boolean): (r: ActionRequest, m: StoredMessage) => boolean {
   const roles = new Map<string, ReturnType<typeof rolesIn> | null>();
   return (r, m) => {
     let own = roles.get(m.accountId);
@@ -269,6 +272,10 @@ function mover(folders: readonly MailboxFolder[]): (r: ActionRequest, m: StoredM
     }
     if (own === null) return true;
     if (r.kind === 'archive' && own.archive === null && own.all === null) return false;
+    const { inbox, alone } = own;
+    const target = r.kind === 'move' ? r.targets?.[m.accountId] : undefined;
+    if (several && target !== undefined && m.folderIds.includes(target)
+      && !m.folderIds.some((f) => f !== target && (inbox.has(f) || alone.has(f)))) return false;
     return placesAfter(r, m, own).join('\n') !== [...m.folderIds].sort().join('\n');
   };
 }
@@ -315,7 +322,7 @@ const MOVE_BOXES = ['inbox', 'archive', 'junk', 'trash'] as const;
 export function moveTargets(targets: readonly StoredMessage[], folders: readonly MailboxFolder[], names: MoveNames = { accounts: [], roles: {} }): MoveTarget[] {
   const selected = new Set(targets.map((m) => m.accountId));
   const own = folders.filter((f) => selected.has(f.accountId));
-  const moves = mover(own);
+  const moves = mover(own, selected.size > 1);
   const changes = (to: FolderTargets) => targets.some((m) => moves({ kind: 'move', targets: to }, m));
   const closed = (f: MailboxFolder) => f.labels === true && STATE_ROLES.includes(f.role);
   if (selected.size <= 1) {

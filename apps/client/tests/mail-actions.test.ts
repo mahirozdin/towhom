@@ -575,6 +575,26 @@ describe('a selection over several mailboxes (P24.04)', () => {
     expect(menu(await again('a2', 'g1')).map((x) => x.name)).not.toContain('Faturalar');
   });
 
+  it('5: a JMAP message that is in the folder already keeps its other folders when messages of other mailboxes move there', async () => {
+    const { store, caller, read } = await three();
+    await store.upsertFolders('j', [at('j-ve', ['Vergi'])]);
+    await store.upsertMessages('j', [message('j2', iso(6), ['j-fa', 'j-ve']), message('j3', iso(7), ['j-fa', 'j-in']), message('j4', iso(8), ['j-in', 'j-ju'])]);
+    const folders = await store.listMailboxFolders();
+    const request = { kind: 'move', targets: { a: 'a-fa', j: 'j-fa' } } as const;
+    const messages = await read('a1', 'j2');
+    const moved = movedBy(request, messages, folders);
+    expect(moved.map((m) => m.messageId)).toEqual(['a1']);
+    expect(doneCount(await runBatch(caller, request, moved, ids))).toBe(1);
+    expect((await read('a1', 'j2')).map((m) => m.folderIds)).toEqual([['a-fa'], ['j-fa', 'j-ve']]);
+    // in the inbox or in Spam as well: the move takes it out of there
+    expect(movedBy(request, await read('a2', 'j3'), folders).map((m) => m.messageId)).toEqual(['j3']);
+    expect(movedBy({ kind: 'move', targets: { a: 'a-in', j: 'j-in' } }, await read('a2', 'j4'), folders).map((m) => m.messageId)).toEqual(['a2', 'j4']);
+    // all are there: the menu has no entry that would change nothing
+    expect(moveTargets(await read('a2', 'j2'), folders, NAMES).map((x) => x.name)).not.toContain('Faturalar');
+    // of one mailbox it is a choice for this message, as before (row 4 of P24.05)
+    expect(movedBy(request, await read('j2'), folders).map((m) => m.messageId)).toEqual(['j2']);
+  });
+
   it('6: Report spam and Not spam use the folders of each mailbox', async () => {
     const { caller, folders, read, places } = await three();
     const report = spamRequest(await read('a1', 'g1'), folders);
@@ -692,7 +712,9 @@ describe('a selection over several mailboxes (P24.04)', () => {
       ['2: Faturalar, Archive, only there', FATURALAR, archive, inFa, ['leaves', 'not offered', 'leaves']],
       ['3: Faturalar, to Vergi', FATURALAR, to('ve'), inFa, ['leaves', 'stays', 'leaves']],
       ['4: Faturalar, to Faturalar', FATURALAR, to('fa'), inFa, all('not offered')],
-      ['4: Faturalar, to Faturalar, also elsewhere', FATURALAR, to('fa'), [null, ['g-all', 'g-fa', 'g-in'], ['j-fa', 'j-ve']], [null, 'stays', 'stays']],
+      ['4: Faturalar, to Faturalar, G also in the inbox', FATURALAR, to('fa'), [null, ['g-all', 'g-fa', 'g-in'], null], [null, 'stays', null]],
+      ['4: Faturalar, to Faturalar, J also elsewhere', FATURALAR, to('fa'), [null, null, ['j-fa', 'j-ve']], [null, null, 'stays']],
+      ['4: the same with other mailboxes (case 5 of P24.04)', FATURALAR, to('fa'), [null, ['g-all', 'g-fa', 'g-in'], ['j-fa', 'j-ve']], [null, 'stays', 'not offered']],
       ['5: Faturalar, Delete', FATURALAR, trash, inFa, all('leaves')],
       ['5: Faturalar, Report spam', FATURALAR, to('ju', true), inFa, all('leaves')],
       ['5: Archive, Delete', ARCHIVE, trash, inAr, all('leaves')],
