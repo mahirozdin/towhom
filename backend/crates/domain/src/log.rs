@@ -109,6 +109,8 @@ fields! {
     Status = "status": Count,
     /// Operation outcome (`ok`, `error`, `denied`, …).
     Outcome = "outcome": Code,
+    /// Which provider command or call (`imap_fetch`, …), never its arguments.
+    Operation = "operation": Code,
     /// Machine error code (never an error message).
     ErrorCode = "error_code": Code,
     /// Mailbox authentication method code.

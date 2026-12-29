@@ -11,7 +11,7 @@ use std::time::Duration;
 use crate::error::{ImapError, Result};
 use crate::parse::{Response, Status, Untagged, parse_response};
 use crate::session::{ImapSession, refusal};
-use crate::wire::Arg;
+use crate::wire::{Arg, Timed};
 
 /// Why an IDLE ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -132,6 +132,7 @@ impl ImapSession {
             }
         }
 
+        let _timed = Timed::new("imap_idle_done", self.limits.slow);
         self.wire.write_all(b"DONE\r\n").await?;
         loop {
             let raw = timed(command_timeout, self.wire.read_response()).await?;

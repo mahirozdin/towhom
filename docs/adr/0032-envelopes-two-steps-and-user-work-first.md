@@ -78,7 +78,9 @@ User work waits in two queues:
 - Targets, none measured: 50 headers ≤ 2 s [TARGET]; first 50 subjects of a new account ≤ 15 s [TARGET]; opening a mail
   during a fill ≤ 1.5 s [TARGET]; an archive reaches the provider ≤ 5 s [TARGET].
 - A message costs two reads instead of one, and a full fill uses six requests per 50 messages against the quota (P20.08:
-  one for the headers, five for previews of 10, so the headers of new mail never wait for 50 whole-message reads). Step 2 moves
+  one for the headers, five for previews of 10, so the headers of new mail never wait for 50 whole-message reads). Since
+  P23.17 they do not wait for the 10 either: on Gmail such a request took 3 to 16 s, so new mail asks for its headers beside it.
+  Step 2 moves
   the same bytes as before; one row per Gmail message (ADR-0031) lowers them. Step 2 must be paced.
 - A row can show sender and subject for a while without a snippet or attachment mark. The UI must not present that as an
   error or as "no attachments".

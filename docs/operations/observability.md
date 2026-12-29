@@ -1,6 +1,6 @@
 # Observability and operations
 
-> Last updated: 2026-12-27 — P20.31
+> Last updated: 2026-12-29 — P23.17, P20.31
 > Source: blueprint §18.3 · Owner of: telemetry, metrics, health/alerting, backup drills, status page and disclosure policy for running ToWhom
 
 ## Telemetry
@@ -38,6 +38,9 @@ Backend logs and telemetry are allowlisted, not redacted after the fact (I-10, I
 - `provider.unavailable` (P21.18): the API answered `503` because the mail provider failed; `error_code` is the
   adapter's stable code (`imap_connection_closed`, `imap_timeout`, `smtp_…`, `jmap_…`, `egress_…`; P20.31), or the provider error
   kind (`rate_limited`, `transient`, `unauthorized`, …) when the adapter gave none. No account, message or server text.
+- `provider.slow` (P23.17): one IMAP command, or connecting, took longer than 5 s [TARGET] in the API or the worker, also
+  when its caller gave it up. `operation` is the command (`imap_connect`, `imap_login`, `imap_fetch`, …), `duration_ms` how
+  long it took; no argument, account or message. A large attachment can cause one; many short commands point to a slow provider.
 
 ## Metrics
 
