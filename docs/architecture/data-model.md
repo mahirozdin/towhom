@@ -1,6 +1,6 @@
 # Data model and retention
 
-> Last updated: 2026-12-29 — P24.02, P23.18, P22.39, P22.34, P22.33, P22.32, P20.26, P22.16, P21.17, P21.15, P20.20, P20.17, P21.12, P21.09, P21.08, P21.07, P21.06, P21.05, P20.15
+> Last updated: 2026-12-29 — P25.01, P24.02, P23.18, P22.39, P22.34, P22.33, P22.32, P20.26, P22.16, P21.17, P21.15, P20.20, P20.17, P21.12, P21.09, P21.08, P21.07, P21.06, P21.05, P20.15
 > Source: blueprint §9.1–§9.5 · Owner of: what data lives where (provider/backend/client), retention defaults, the tenancy model, the PostgreSQL logical schema and the client SQLite schema
 
 Related decisions: [ADR-0005 server-side sync, no body persistence, credential vault](../adr/0005-server-side-sync-and-credential-vault.md) ·
@@ -175,6 +175,7 @@ Migration draft. All tenant-owned tables carry `organization_id` (invariant **I-
 | mailbox_grant_requests | organization_id, membership_id (FK to memberships), key_hash (SHA-256 of the Idempotency-Key), request_digest (SHA-256 of account + grantee + scope + expiry), mailbox_grant_id (the grant inserted or matched; FK, cascades); unique (membership, key): a retried grant creation replays that grant as it is now, so it never restores a revoked grant; same key + other request → 409 (P14.30); hashes only |
 | sender_context | user_id, mailbox_account_id, sender_lookup_hash, reply_count, last_contact, decayed counters; **no body** |
 | smart_boxes | id, owner_scope, owner_id, name, definition (semantic + filters), version, sort_config, visibility; status `draft`/`active`, create_key + create_digest (per-member create idempotency) (P10.04) |
+| user_folders and its three companions | planned in P25.03 ([ADR-0037](../adr/0037-user-folders-and-filters.md#what-is-stored-and-where)). The filter is field-encrypted JSON text of [`folder-definition.v1`](../../contracts/folder-schema/folder-definition.v1.schema.json), at most 64 KiB; `domain::folder` reads it, evaluates it and applies and undoes operations (P25.01) |
 | semantic_box_matches | box_id, box_version, message_id, message_revision, score, model_version; label_scores (calibrated, per label), matched (P10.04); valid only for the whole key |
 | sync_states | mailbox_account_id, folder_scope, cursor_enc, lease_epoch, generation, last_ok; scope `account` = the field-encrypted sync checkpoint of the PostgreSQL `SyncStore` (P8.07) |
 | change_log | mailbox_account_id, seq, event_id, kind, entity_id, revision, safe_payload; index (account, seq) |

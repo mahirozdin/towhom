@@ -1,6 +1,6 @@
 # P25 — Folders and filters: task specifications
 
-> Last updated: 2026-12-29 — P24.00
+> Last updated: 2026-12-29 — P25.01, P24.00
 > Source: owner-approved plan of 2026-12-29 (stage 2); [ADR-0037](../../adr/0037-user-folders-and-filters.md); [folders](../../product/folders.md); code reading at `5ab2953c` · Owner of: the task specifications P25.01–P25.09, the order and shape of their code, and the measures of the folder list, the filter editor and the folder page
 
 P25 lets a user create a folder, write its filter and open it. The meaning, the [scenarios](../../product/folders.md#scenarios) and the [texts](../../product/folders.md#texts)
@@ -78,7 +78,9 @@ at `5ab2953c` the client is at version 23.
   client keeps no more (`receivedAtFromMs`, `C/store/syncApply.ts`).
 - **"Also apply to earlier mail" off [DESIGN]:** a new entry or card gets `after` = T. A changed card is split: the old one ends at T, the new one starts at T. Both count for the limit of 16.
 - **Limits:** the numbers of the ADR, in `x-towhom-limits` of the schema, mirrored as constants and compared by a drift test, as in `D/tests/smart_box.rs`. The 500 senders are `senders` and
-  `except.senders` together [DESIGN].
+  `except.senders` together; "Except" holds at most 8 rows, as a card [DESIGN].
+- **One value at two times [DESIGN, P25.01]:** "only new mail" ends an entry at T and may start the same value at T, in the same list or in the other one. So a value may stand twice when the times do not
+  overlap; at overlapping times it is refused (`duplicate_value`, `value_in_both`). *Add* and *Close* work on these times and join entries that touch. A `from` row under "Except" is refused like a card with only `from` rows.
 
 ### Evaluation
 
@@ -177,7 +179,7 @@ phone. The scenario table becomes one file both sides run.
   `nameKey`, `validateDefinition` (codes as on the server).
 - `foldText` comes from `C/store/searchText.ts`. `C/i18n/match.ts` has another function of the same name; do not use it. Addresses go through `parseMailbox` (`C/reader/sender.ts`) and
   `normalizeAddress` (`C/store/attachments.ts`). A domain is checked **before** IDNA, by the same rule on both sides:
-  only letters and marks of any script, ASCII digits, `-` and `.`; no empty label; the last label is not all digits. Only then `new URL('http://' + domain).hostname`; a value that throws is refused. Without the
+  only letters and marks of any script, ASCII digits, `-` and `.`; at least two labels, none empty; the last label is no number (digits, or `0x` with hexadecimal digits). The same is checked again **after** the mapping, because a mark can vanish (`firma.` + U+FE0F) and `1.0x2` becomes an IPv4 address. Only then `new URL('http://' + domain).hostname`; a value that throws is refused. Without the
   check `URL` accepts too much: `1.2` becomes `1.0.0.2`, and a port, a path or a user name is dropped silently (tried in Node on 2026-12-29).
 - **A definition from a newer app:** an unknown key or field is kept as it came, its row answers unknown, and `editable` is false.
 - `takesSender(definition, address)`: can this filter still take mail of this address, also through a card with more rows? *Close* asks it here; the move panel and the sender menu ask it in P26 and P27, for one folder or all.

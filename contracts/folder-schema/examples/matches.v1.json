@@ -1,0 +1,250 @@
+{
+  "version": 1,
+  "description": "Which message a filter lets in, and the entry that decided (P25.01). Expected values come from docs/product/folders.md and the rows of P25.01, never from the code.",
+  "format": ["A message holds facts. A fact that is absent is unknown; \"\" as sender or subject and [] as To or Cc are known and empty. account and received_at are always known; absent they are the defaults.", "by: sender:<index>, card:<id>, except_sender:<index>, except_row:<id>, paused, or null when nothing lets the message in.", "An exception is named only for a message that something lets in or would let in. When more than one entry decides, by names: the pause; a row under Except that matches; a sender under Except (an unknown sender: the first one that counts at that time); a row under Except that is unknown. For a message that is in: the sender list, then the first card.", "paused_at: the filter is paused since then."],
+  "defaults": {"account": "0193d3c2-7a10-7000-8000-000000000001", "received_at": "2026-12-29T08:00:00Z"},
+  "accounts": ["0193d3c2-7a10-7000-8000-000000000001", "0193d3c2-7a10-7000-8000-000000000002"],
+  "cases": [
+    { "name": "empty filter",
+      "definition": {"version": 1, "senders": [], "cards": [], "except": {"senders": [], "rows": []}},
+      "messages": [
+        {"from": "ayse@firma.example", "subject": "Fatura", "expect": "out", "by": null}
+      ] },
+    { "name": "row 2: domain with its subdomains",
+      "definition": {"version": 1, "senders": [{"kind": "domain", "value": "firma.example"}], "cards": [], "except": {"senders": [], "rows": []}},
+      "messages": [
+        {"from": "a@firma.example", "expect": "in", "by": "sender:0"},
+        {"from": "a@mail.firma.example", "expect": "in", "by": "sender:0"},
+        {"from": "a@benimfirma.example", "expect": "out", "by": null},
+        {"from": "A@FIRMA.example ", "expect": "in", "by": "sender:0"},
+        {"from": "a@firma.example.kotu.example", "expect": "out", "by": null},
+        {"from": "a@x_y.firma.example", "expect": "in", "by": "sender:0"},
+        {"from": "firma.example", "expect": "out", "by": null},
+        {"from": "", "expect": "out", "by": null},
+        {"expect": "out", "by": null}
+      ] },
+    { "name": "row 3: international domain, letters in the filter",
+      "definition": {"version": 1, "senders": [{"kind": "domain", "value": "bücher.example"}], "cards": [], "except": {"senders": [], "rows": []}},
+      "messages": [
+        {"from": "a@xn--bcher-kva.example", "expect": "in", "by": "sender:0"},
+        {"from": "a@BÜCHER.example", "expect": "in", "by": "sender:0"},
+        {"from": "a@shop.bücher.example", "expect": "in", "by": "sender:0"},
+        {"from": "a@bucher.example", "expect": "out", "by": null}
+      ] },
+    { "name": "row 3: international domain, ASCII in the filter",
+      "definition": {"version": 1, "senders": [{"kind": "domain", "value": "xn--bcher-kva.example"}], "cards": [], "except": {"senders": [], "rows": []}},
+      "messages": [
+        {"from": "a@bücher.example", "expect": "in", "by": "sender:0"},
+        {"from": "a@XN--BCHER-KVA.example", "expect": "in", "by": "sender:0"}
+      ] },
+    { "name": "address is exact",
+      "definition": {"version": 1, "senders": [{"kind": "address", "value": "ayse@firma.example"}], "cards": [], "except": {"senders": [], "rows": []}},
+      "messages": [
+        {"from": "Ayse@Firma.Example", "expect": "in", "by": "sender:0"},
+        {"from": "ayse+shop@firma.example", "expect": "out", "by": null},
+        {"from": "ayse@mail.firma.example", "expect": "out", "by": null},
+        {"from": "xayse@firma.example", "expect": "out", "by": null}
+      ] },
+    { "name": "row 4: subject contains",
+      "definition": {"version": 1, "senders": [], "cards": [{"id": "0193d3c2-7a10-7000-8000-00000000c001", "rows": [{"field": "subject", "any": ["fatura"]}]}], "except": {"senders": [], "rows": []}},
+      "messages": [
+        {"subject": "FATURANIZ HAZIR", "expect": "in", "by": "card:0193d3c2-7a10-7000-8000-00000000c001"},
+        {"subject": "e-Fatura", "expect": "in", "by": "card:0193d3c2-7a10-7000-8000-00000000c001"},
+        {"subject": "FATURÁ", "expect": "in", "by": "card:0193d3c2-7a10-7000-8000-00000000c001"},
+        {"subject": "fatüra", "expect": "in", "by": "card:0193d3c2-7a10-7000-8000-00000000c001"},
+        {"subject": "", "expect": "out", "by": null},
+        {"expect": "out", "by": null},
+        {"subject": "fatur a", "expect": "out", "by": null}
+      ] },
+    { "name": "row 5: Turkish i forms",
+      "definition": {"version": 1, "senders": [], "cards": [{"id": "0193d3c2-7a10-7000-8000-00000000c001", "rows": [{"field": "subject", "any": ["ışık"]}]}], "except": {"senders": [], "rows": []}},
+      "messages": [
+        {"subject": "IŞIK", "expect": "in", "by": "card:0193d3c2-7a10-7000-8000-00000000c001"},
+        {"subject": "Isik", "expect": "in", "by": "card:0193d3c2-7a10-7000-8000-00000000c001"},
+        {"subject": "İŞIK", "expect": "in", "by": "card:0193d3c2-7a10-7000-8000-00000000c001"},
+        {"subject": "İŞIK", "expect": "in", "by": "card:0193d3c2-7a10-7000-8000-00000000c001"},
+        {"subject": "ask", "expect": "out", "by": null}
+      ] },
+    { "name": "subject in German, Greek and with an emoji",
+      "definition": {"version": 1, "senders": [], "cards": [{"id": "0193d3c2-7a10-7000-8000-00000000c001", "rows": [{"field": "subject", "any": ["RÜCKGABE", "Τιμολόγιο", "🧾"]}]}], "except": {"senders": [], "rows": []}},
+      "messages": [
+        {"subject": "Ihre Ruckgabe", "expect": "in", "by": "card:0193d3c2-7a10-7000-8000-00000000c001"},
+        {"subject": "ΤΙΜΟΛΟΓΙΟ 12", "expect": "in", "by": "card:0193d3c2-7a10-7000-8000-00000000c001"},
+        {"subject": "Belge 🧾 hazır", "expect": "in", "by": "card:0193d3c2-7a10-7000-8000-00000000c001"},
+        {"subject": "Belge 🧿", "expect": "out", "by": null}
+      ] },
+    { "name": "subject text is no pattern",
+      "definition": {"version": 1, "senders": [], "cards": [{"id": "0193d3c2-7a10-7000-8000-00000000c001", "rows": [{"field": "subject", "any": [".*"]}]}], "except": {"senders": [], "rows": []}},
+      "messages": [
+        {"subject": "Fatura", "expect": "out", "by": null},
+        {"subject": "a.*b", "expect": "in", "by": "card:0193d3c2-7a10-7000-8000-00000000c001"}
+      ] },
+    { "name": "row 6: has attachment no",
+      "definition": {"version": 1, "senders": [], "cards": [{"id": "0193d3c2-7a10-7000-8000-00000000c001", "rows": [{"field": "has_attachment", "is": false}]}], "except": {"senders": [], "rows": []}},
+      "messages": [
+        {"expect": "out", "by": null},
+        {"has_attachment": true, "expect": "out", "by": null},
+        {"has_attachment": false, "expect": "in", "by": "card:0193d3c2-7a10-7000-8000-00000000c001"}
+      ] },
+    { "name": "row 7: unknown under Except",
+      "definition": {"version": 1, "senders": [{"kind": "domain", "value": "firma.example"}], "cards": [], "except": {"senders": [], "rows": [{"id": "0193d3c2-7a10-7000-8000-00000000e001", "field": "has_attachment", "is": true}]}},
+      "messages": [
+        {"from": "ayse@firma.example", "expect": "out", "by": "except_row:0193d3c2-7a10-7000-8000-00000000e001"},
+        {"from": "ayse@firma.example", "has_attachment": true, "expect": "out", "by": "except_row:0193d3c2-7a10-7000-8000-00000000e001"},
+        {"from": "ayse@firma.example", "has_attachment": false, "expect": "in", "by": "sender:0"},
+        {"from": "a@limanenerji.example", "has_attachment": false, "expect": "out", "by": null}
+      ] },
+    { "name": "row 8: sender missing in the header",
+      "definition": {"version": 1, "senders": [], "cards": [{"id": "0193d3c2-7a10-7000-8000-00000000c001", "rows": [{"field": "subject", "any": ["fatura"]}]}], "except": {"senders": [{"kind": "domain", "value": "firma.example"}], "rows": []}},
+      "messages": [
+        {"from": "", "subject": "Fatura", "expect": "in", "by": "card:0193d3c2-7a10-7000-8000-00000000c001"},
+        {"subject": "Fatura", "expect": "out", "by": "except_sender:0"},
+        {"from": "ayse@firma.example", "subject": "Fatura", "expect": "out", "by": "except_sender:0"}
+      ] },
+    { "name": "row 9: address in the list, domain under Except",
+      "definition": {"version": 1, "senders": [{"kind": "address", "value": "ayse@firma.example"}], "cards": [], "except": {"senders": [{"kind": "domain", "value": "firma.example"}], "rows": []}},
+      "messages": [
+        {"from": "ayse@firma.example", "expect": "in", "by": "sender:0"},
+        {"from": "mehmet@firma.example", "expect": "out", "by": null}
+      ] },
+    { "name": "row 9: address under Except, domain in the list",
+      "definition": {"version": 1, "senders": [{"kind": "domain", "value": "firma.example"}], "cards": [], "except": {"senders": [{"kind": "address", "value": "ayse@firma.example"}], "rows": []}},
+      "messages": [
+        {"from": "ayse@firma.example", "expect": "out", "by": "except_sender:0"},
+        {"from": "mehmet@firma.example", "expect": "in", "by": "sender:0"}
+      ] },
+    { "name": "row 10: Except with another field beats the address",
+      "definition": {"version": 1, "senders": [{"kind": "address", "value": "ayse@firma.example"}], "cards": [], "except": {"senders": [], "rows": [{"id": "0193d3c2-7a10-7000-8000-00000000e001", "field": "subject", "any": ["güvenlik"]}]}},
+      "messages": [
+        {"from": "ayse@firma.example", "subject": "Guvenlik uyarısı", "expect": "out", "by": "except_row:0193d3c2-7a10-7000-8000-00000000e001"},
+        {"from": "ayse@firma.example", "subject": "Toplantı", "expect": "in", "by": "sender:0"},
+        {"from": "ayse@firma.example", "expect": "out", "by": "except_row:0193d3c2-7a10-7000-8000-00000000e001"}
+      ] },
+    { "name": "between two domains the longer one wins",
+      "definition": {"version": 1, "senders": [{"kind": "domain", "value": "mail.firma.example"}], "cards": [], "except": {"senders": [{"kind": "domain", "value": "firma.example"}], "rows": []}},
+      "messages": [
+        {"from": "a@mail.firma.example", "expect": "in", "by": "sender:0"},
+        {"from": "a@x.mail.firma.example", "expect": "in", "by": "sender:0"},
+        {"from": "a@firma.example", "expect": "out", "by": null}
+      ] },
+    { "name": "the longer domain under Except wins",
+      "definition": {"version": 1, "senders": [{"kind": "domain", "value": "firma.example"}], "cards": [], "except": {"senders": [{"kind": "domain", "value": "mail.firma.example"}], "rows": []}},
+      "messages": [
+        {"from": "a@mail.firma.example", "expect": "out", "by": "except_sender:0"},
+        {"from": "a@posta.firma.example", "expect": "in", "by": "sender:0"}
+      ] },
+    { "name": "a card does not beat a sender under Except",
+      "definition": {"version": 1, "senders": [], "cards": [{"id": "0193d3c2-7a10-7000-8000-00000000c001", "rows": [{"field": "from", "any": [{"kind": "address", "value": "ayse@firma.example"}]}, {"field": "subject", "any": ["fatura"]}]}], "except": {"senders": [{"kind": "domain", "value": "firma.example"}], "rows": []}},
+      "messages": [
+        {"from": "ayse@firma.example", "subject": "Fatura", "expect": "out", "by": "except_sender:0"}
+      ] },
+    { "name": "the list beats a domain under Except also when a card matches",
+      "definition": {"version": 1, "senders": [{"kind": "address", "value": "ayse@firma.example"}], "cards": [{"id": "0193d3c2-7a10-7000-8000-00000000c001", "rows": [{"field": "subject", "any": ["fatura"]}]}], "except": {"senders": [{"kind": "domain", "value": "firma.example"}], "rows": []}},
+      "messages": [
+        {"from": "ayse@firma.example", "subject": "Fatura", "expect": "in", "by": "sender:0"},
+        {"from": "mehmet@firma.example", "subject": "Fatura", "expect": "out", "by": "except_sender:0"}
+      ] },
+    { "name": "rows of a card are and, values or, cards or else",
+      "definition": {"version": 1, "senders": [], "cards": [{"id": "0193d3c2-7a10-7000-8000-00000000c001", "rows": [{"field": "from", "any": [{"kind": "domain", "value": "bulutbayi.example"}, {"kind": "domain", "value": "limanenerji.example"}]}, {"field": "subject", "any": ["fatura", "makbuz"]}]}, {"id": "0193d3c2-7a10-7000-8000-00000000c002", "rows": [{"field": "from", "any": [{"kind": "address", "value": "ayse@firma.example"}]}, {"field": "has_attachment", "is": true}]}], "except": {"senders": [], "rows": [{"id": "0193d3c2-7a10-7000-8000-00000000e001", "field": "subject", "any": ["güvenlik uyarısı"]}]}},
+      "messages": [
+        {"from": "a@bulutbayi.example", "subject": "Makbuzunuz", "expect": "in", "by": "card:0193d3c2-7a10-7000-8000-00000000c001"},
+        {"from": "a@limanenerji.example", "subject": "FATURA", "expect": "in", "by": "card:0193d3c2-7a10-7000-8000-00000000c001"},
+        {"from": "a@bulutbayi.example", "subject": "Selam", "expect": "out", "by": null},
+        {"from": "ayse@firma.example", "subject": "Fatura", "expect": "out", "by": null},
+        {"from": "ayse@firma.example", "subject": "Selam", "has_attachment": true, "expect": "in", "by": "card:0193d3c2-7a10-7000-8000-00000000c002"},
+        {"from": "a@bulutbayi.example", "subject": "Fatura: güvenlik uyarısı", "expect": "out", "by": "except_row:0193d3c2-7a10-7000-8000-00000000e001"}
+      ] },
+    { "name": "no beats unknown in a card, yes beats unknown between cards",
+      "definition": {"version": 1, "senders": [], "cards": [{"id": "0193d3c2-7a10-7000-8000-00000000c001", "rows": [{"field": "subject", "any": ["fatura"]}, {"field": "has_attachment", "is": true}]}, {"id": "0193d3c2-7a10-7000-8000-00000000c002", "rows": [{"field": "size", "larger_than": 1000}]}], "except": {"senders": [], "rows": []}},
+      "messages": [
+        {"subject": "Selam", "size": 10, "expect": "out", "by": null},
+        {"subject": "Fatura", "size": 10, "expect": "out", "by": null},
+        {"subject": "Fatura", "size": 2000, "expect": "in", "by": "card:0193d3c2-7a10-7000-8000-00000000c002"}
+      ] },
+    { "name": "unknown sender, card without a From row",
+      "definition": {"version": 1, "senders": [{"kind": "address", "value": "ayse@firma.example"}], "cards": [{"id": "0193d3c2-7a10-7000-8000-00000000c001", "rows": [{"field": "size", "larger_than": 1000}]}], "except": {"senders": [], "rows": []}},
+      "messages": [
+        {"size": 1001, "expect": "in", "by": "card:0193d3c2-7a10-7000-8000-00000000c001"},
+        {"size": 1000, "expect": "out", "by": null},
+        {"expect": "out", "by": null}
+      ] },
+    { "name": "To or Cc",
+      "definition": {"version": 1, "senders": [], "cards": [{"id": "0193d3c2-7a10-7000-8000-00000000c001", "rows": [{"field": "to_cc", "any": [{"kind": "address", "value": "destek@firma.example"}, {"kind": "domain", "value": "limanenerji.example"}]}]}], "except": {"senders": [], "rows": []}},
+      "messages": [
+        {"to_cc": ["x@bulutbayi.example", "Destek@firma.example"], "expect": "in", "by": "card:0193d3c2-7a10-7000-8000-00000000c001"},
+        {"to_cc": ["a@mail.limanenerji.example"], "expect": "in", "by": "card:0193d3c2-7a10-7000-8000-00000000c001"},
+        {"to_cc": ["destek+shop@firma.example"], "expect": "out", "by": null},
+        {"to_cc": [], "expect": "out", "by": null},
+        {"to_cc": [""], "expect": "out", "by": null},
+        {"expect": "out", "by": null}
+      ] },
+    { "name": "known and empty To or Cc under Except is no exception",
+      "definition": {"version": 1, "senders": [{"kind": "address", "value": "ayse@firma.example"}], "cards": [], "except": {"senders": [], "rows": [{"id": "0193d3c2-7a10-7000-8000-00000000e001", "field": "to_cc", "any": [{"kind": "domain", "value": "firma.example"}]}]}},
+      "messages": [
+        {"from": "ayse@firma.example", "to_cc": [], "expect": "in", "by": "sender:0"},
+        {"from": "ayse@firma.example", "expect": "out", "by": "except_row:0193d3c2-7a10-7000-8000-00000000e001"},
+        {"from": "ayse@firma.example", "to_cc": ["mehmet@firma.example"], "expect": "out", "by": "except_row:0193d3c2-7a10-7000-8000-00000000e001"}
+      ] },
+    { "name": "account",
+      "definition": {"version": 1, "senders": [], "cards": [{"id": "0193d3c2-7a10-7000-8000-00000000c001", "rows": [{"field": "account", "any": ["0193d3c2-7a10-7000-8000-000000000002"]}, {"field": "subject", "any": ["fatura"]}]}], "except": {"senders": [], "rows": []}},
+      "messages": [
+        {"subject": "Fatura", "expect": "out", "by": null},
+        {"subject": "Fatura", "account": "0193d3c2-7a10-7000-8000-000000000002", "expect": "in", "by": "card:0193d3c2-7a10-7000-8000-00000000c001"}
+      ] },
+    { "name": "row 13: before T",
+      "definition": {"version": 1, "senders": [{"kind": "address", "value": "ayse@firma.example", "before": "2026-12-29T09:20:00Z"}], "cards": [], "except": {"senders": [], "rows": []}},
+      "messages": [
+        {"from": "ayse@firma.example", "received_at": "2026-12-29T09:19:59.900Z", "expect": "in", "by": "sender:0"},
+        {"from": "ayse@firma.example", "received_at": "2026-12-29T09:20:00.000Z", "expect": "out", "by": null},
+        {"from": "ayse@firma.example", "received_at": "2026-12-29T09:20:00.700Z", "expect": "out", "by": null}
+      ] },
+    { "name": "row 13: after T",
+      "definition": {"version": 1, "senders": [{"kind": "address", "value": "ayse@firma.example", "after": "2026-12-29T09:20:00Z"}], "cards": [], "except": {"senders": [], "rows": []}},
+      "messages": [
+        {"from": "ayse@firma.example", "received_at": "2026-12-29T09:19:59.900Z", "expect": "out", "by": null},
+        {"from": "ayse@firma.example", "received_at": "2026-12-29T09:20:00.000Z", "expect": "in", "by": "sender:0"},
+        {"from": "ayse@firma.example", "received_at": "2026-12-29T09:20:00.700Z", "expect": "in", "by": "sender:0"}
+      ] },
+    { "name": "row 13: a card that ends where the next one starts",
+      "definition": {"version": 1, "senders": [], "cards": [{"id": "0193d3c2-7a10-7000-8000-00000000c001", "before": "2026-12-29T09:20:00Z", "rows": [{"field": "subject", "any": ["fatura"]}]}, {"id": "0193d3c2-7a10-7000-8000-00000000c002", "after": "2026-12-29T09:20:00Z", "rows": [{"field": "subject", "any": ["makbuz"]}]}], "except": {"senders": [], "rows": []}},
+      "messages": [
+        {"from": "ayse@firma.example", "received_at": "2026-12-29T09:19:59.900Z", "subject": "Fatura", "expect": "in", "by": "card:0193d3c2-7a10-7000-8000-00000000c001"},
+        {"from": "ayse@firma.example", "received_at": "2026-12-29T09:20:00.000Z", "subject": "Fatura", "expect": "out", "by": null},
+        {"from": "ayse@firma.example", "received_at": "2026-12-29T09:19:59.900Z", "subject": "Makbuz", "expect": "out", "by": null},
+        {"from": "ayse@firma.example", "received_at": "2026-12-29T09:20:00.000Z", "subject": "Makbuz", "expect": "in", "by": "card:0193d3c2-7a10-7000-8000-00000000c002"}
+      ] },
+    { "name": "row 13: the entry ends, Except starts",
+      "definition": {"version": 1, "senders": [{"kind": "domain", "value": "firma.example"}], "cards": [], "except": {"senders": [{"kind": "address", "value": "ayse@firma.example", "after": "2026-12-29T09:20:00Z"}], "rows": []}},
+      "messages": [
+        {"from": "ayse@firma.example", "received_at": "2026-12-29T09:19:59.900Z", "expect": "in", "by": "sender:0"},
+        {"from": "ayse@firma.example", "received_at": "2026-12-29T09:20:00.000Z", "expect": "out", "by": "except_sender:0"}
+      ] },
+    { "name": "an address that ended leaves the domain",
+      "definition": {"version": 1, "senders": [{"kind": "address", "value": "ayse@firma.example", "before": "2026-12-29T09:20:00Z"}, {"kind": "domain", "value": "firma.example"}], "cards": [], "except": {"senders": [], "rows": []}},
+      "messages": [
+        {"from": "ayse@firma.example", "received_at": "2026-12-29T09:19:59.900Z", "expect": "in", "by": "sender:0"},
+        {"from": "ayse@firma.example", "received_at": "2026-12-29T09:20:00.000Z", "expect": "in", "by": "sender:1"}
+      ] },
+    { "name": "an Except row outside its time does not count, also when unknown",
+      "definition": {"version": 1, "senders": [{"kind": "address", "value": "ayse@firma.example"}], "cards": [], "except": {"senders": [], "rows": [{"id": "0193d3c2-7a10-7000-8000-00000000e001", "after": "2026-12-29T09:20:00Z", "field": "has_attachment", "is": true}]}},
+      "messages": [
+        {"from": "ayse@firma.example", "received_at": "2026-12-29T09:19:59.900Z", "expect": "in", "by": "sender:0"},
+        {"from": "ayse@firma.example", "received_at": "2026-12-29T09:20:00.000Z", "expect": "out", "by": "except_row:0193d3c2-7a10-7000-8000-00000000e001"},
+        {"from": "ayse@firma.example", "received_at": "2026-12-29T09:20:00.000Z", "has_attachment": false, "expect": "in", "by": "sender:0"}
+      ] },
+    { "name": "a sender under Except outside its time does not count, also when unknown",
+      "definition": {"version": 1, "senders": [], "cards": [{"id": "0193d3c2-7a10-7000-8000-00000000c001", "rows": [{"field": "subject", "any": ["fatura"]}]}], "except": {"senders": [{"kind": "address", "value": "ayse@firma.example", "after": "2026-12-29T09:20:00Z"}], "rows": []}},
+      "messages": [
+        {"subject": "Fatura", "received_at": "2026-12-29T09:19:59.900Z", "expect": "in", "by": "card:0193d3c2-7a10-7000-8000-00000000c001"},
+        {"subject": "Fatura", "received_at": "2026-12-29T09:20:00.000Z", "expect": "out", "by": "except_sender:0"}
+      ] },
+    { "name": "paused at T",
+      "definition": {"version": 1, "senders": [{"kind": "address", "value": "ayse@firma.example"}], "cards": [], "except": {"senders": [], "rows": []}},
+      "paused_at": "2026-12-29T09:20:00Z",
+      "messages": [
+        {"from": "ayse@firma.example", "received_at": "2026-12-29T09:19:59.900Z", "expect": "in", "by": "sender:0"},
+        {"from": "ayse@firma.example", "received_at": "2026-12-29T09:20:00.000Z", "expect": "out", "by": "paused"},
+        {"from": "ayse@firma.example", "received_at": "2026-12-29T09:20:00.700Z", "expect": "out", "by": "paused"}
+      ] }
+  ]
+}

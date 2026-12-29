@@ -1,6 +1,6 @@
 # Engineering conventions
 
-> Last updated: 2026-12-29 — P24.00, P22.21
+> Last updated: 2026-12-29 — P25.01, P24.00, P22.21
 > Source: blueprint §0.2 (document/ADR/language/quoting rules), §18.1, §18.2, §18.4 · Owner of: document rules, monorepo layout, engineering workflow and the feature Definition of Done
 
 ## Document rules
@@ -53,6 +53,7 @@ towhom/
     registry/ evaluator/ training/ exports/     # license recorded per artifact
   contracts/
     openapi.yaml  event-schemas/  mcp/  box-schema/  policy-schema/
+    folder-schema/          # filter of a user's folder; its examples/ run on both sides (ADR-0037)
   infra/
     compose/ images/ deployment/ observability/
   tests/

@@ -1,7 +1,7 @@
 # ToWhom Master TODO — P0 → P27
 
 - **Plan sürümü:** 1.0 · **Baseline:** 2026-12-03 · **Kaynak blueprint:** v2.0 ([docs/blueprint/email-client-blueprint-v2.0.md](docs/blueprint/email-client-blueprint-v2.0.md))
-- **Genel durum:** P0–P9 under way, P11 started; manual items block P0, P2, P3; P20–P23 (live MVP round) and P24 have small open tasks; P25–P27 (folders, filters, Primary) come next (status summary below).
+- **Genel durum:** P0–P9 under way, P11 started; manual items block P0, P2, P3; P20–P23 (live MVP round) and P24 have small open tasks; P25 (folders and filters) is under way, P26 and P27 come next (status summary below).
 
 > Structural keywords stay Turkish because the task tooling parses them; all else is English. Phases are an order, not a schedule.
 
@@ -38,7 +38,7 @@
 | P22 | IN_PROGRESS | Live MVP: design, direction B | P22.27 |
 | P23 | IN_PROGRESS | Live MVP: live acceptance | P23.08 |
 | P24 | IN_PROGRESS | Folders: shared boxes, sidebar | P24.09 |
-| P25 | NOT_STARTED | Folders: folders and filters | P25.01 |
+| P25 | IN_PROGRESS | Folders: folders and filters | P25.02 |
 | P26 | NOT_STARTED | Folders: Primary, strip, moving | P26.01 |
 | P27 | NOT_STARTED | Folders: extras, Gmail tabs | P27.01 (⏸M25) |
 
@@ -722,14 +722,14 @@ P25 puts the user's folders into the room left in the sidebar.
 ## P25 — Folders: folders and filters
 
 - **ID:** P25
-- **Durum:** NOT_STARTED
+- **Durum:** IN_PROGRESS
 - **Bağımlılık:** P24
 - **Amaç:** A user makes a folder, writes its filter with "and", "or" and "except", and changes it from the folder itself, without a model.
 - **Blueprint:** — · docs: [folders](docs/product/folders.md), [ADR-0037](docs/adr/0037-user-folders-and-filters.md)
 
 ### Alt işler
 Full specification per task: [p25-folders-and-filters.md](docs/development/folders/p25-folders-and-filters.md).
-- [ ] **P25.01 — Contract and server-side meaning.** `folder-definition.v1`, its example file made from the scenario table, and evaluation, change and undo as pure functions. [Spec](docs/development/folders/p25-folders-and-filters.md#p2501--contract-and-server-side-meaning). Kritik yol.
+- [x] **P25.01 — Contract and server-side meaning.** `folder-definition.v1`, its example file made from the scenario table, and evaluation, change and undo as pure functions. [Spec](docs/development/folders/p25-folders-and-filters.md#p2501--contract-and-server-side-meaning). Kritik yol.
 - [ ] ⛓P25.01 **P25.02 — The same meaning on the client.** The client passes the same example file; an unknown field is kept and turns editing off. [Spec](docs/development/folders/p25-folders-and-filters.md#p2502--the-same-meaning-on-the-client).
 - [ ] ⛓P25.01 **P25.03 — Folders on the server.** Encrypted per user, at most 8 pins also from two devices at once, invisible to others and agents. [Spec](docs/development/folders/p25-folders-and-filters.md#p2503--folders-on-the-server). Kritik yol.
 - [ ] ⛓P25.03 **P25.04 — Operations, history, undo, sync.** A permanent move is whole or absent; undo keeps what came later. Parts a, b. [Spec](docs/development/folders/p25-folders-and-filters.md#p2504--operations-history-undo-sync). Kritik yol.

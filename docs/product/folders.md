@@ -1,6 +1,6 @@
 # Folders, filters and Primary
 
-> Last updated: 2026-12-29 — P24.00
+> Last updated: 2026-12-29 — P25.01, P24.00
 > Source: owner decisions 2026-12-29 (KR46–KR51), [ADR-0037](../adr/0037-user-folders-and-filters.md), [ADR-0038](../adr/0038-gmail-tabs-as-provider-facts.md) · Owner of: folders of the user, filters, Primary, pins and the question after a move: their meaning, scenarios and texts
 
 **Status: decided, not built.** Phases P24–P27 build it; until then the app behaves as [UX](ux.md) says. Where data lives, where membership is computed,
@@ -45,7 +45,7 @@ Example: from `bulutbayi.example` *or* `limanenerji.example` *and* subject conta
 
 - **A card with only a "From" row** is the folder's sender list. A permanent move adds to it and never writes into a card with more rows.
 - **An address beats its domain** in the same folder: with `ayse@firma.example` in the list and `firma.example` under "Except", mail from `ayse@` comes in, and the other way round it stays
-  out. The same value in both places is refused when saving. "Except" with another field, such as a subject, also applies to a listed address.
+  out. The same value in both places for the same time is refused when saving. "Except" with another field, such as a subject, also applies to a listed address.
 - **An empty card or row** cannot be saved. The filter as a whole may be empty.
 - **Earlier mail** is on by default. Off, what was added in this session counts only from now on; the sentence then says "since {date}".
 - **Paused:** the filter counts only mail received before the pause. What is in the folder stays. After "Resume" the mail that came in between joins.

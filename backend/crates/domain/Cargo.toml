@@ -8,9 +8,14 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[dependencies]
+# P25.01: domains of a folder filter in ASCII (UTS 46, as the client's URL parser) and names, subjects and addresses in
+# one Unicode form. Both were in Cargo.lock already (url, sqlx). MIT OR Apache-2.0; pure tables, no I/O.
+idna = "1.1.0"
+unicode-normalization = "0.1.26"
+
 [dev-dependencies]
-# P10.03: the box-schema tests read contracts/box-schema/*.json and cross-check the crate's own strict JSON reader.
-# Dev-only: the library stays std-only (tests/architecture.rs checks normal and build edges).
+# P10.03, P25.01: the contract tests read contracts/{box,folder}-schema/ and cross-check the crate's strict JSON reader.
 serde_json = "1.0.157"
 
 [lints]

@@ -3,7 +3,7 @@
 //!
 //! Properties run over a deterministic SplitMix64 generator (fixed seeds, many cases) so a failure
 //! reproduces exactly; the failing seed and case are in the panic message. No external crate is used
-//! (the domain crate stays std-only; see tests/architecture.rs).
+//! (no property-test dependency in the domain crate).
 
 use std::collections::HashSet;
 use std::num::NonZeroU32;
