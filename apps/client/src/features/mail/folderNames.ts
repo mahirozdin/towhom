@@ -6,18 +6,11 @@
 // the stored name and the provider's folder do not change (I-07).
 import type { Translate } from '../../i18n/I18nProvider';
 import type { MessageKey } from '../../i18n';
+import { inboxIsPrefix, ownPath } from '../../store/folderGroups';
 import { type MailboxFolder, sortFolders } from '../../store/mailboxes';
 import { foldText } from '../commands/palette';
 
 const plain = (name: string) => name.replace(/^\[(?:Gmail|Google Mail)\]\/(?=.)/, '');
-
-const isInbox = (part: string | undefined) => part?.toUpperCase() === 'INBOX';
-
-/** The mailboxes whose INBOX is only the server's prefix: every folder but INBOX itself stands under it. */
-function inboxIsPrefix(folders: readonly MailboxFolder[]): (accountId: string) => boolean {
-  const not = new Set(folders.filter((f) => !isInbox(f.path?.[0])).map((f) => f.accountId));
-  return (accountId) => !not.has(accountId);
-}
 
 /** The folders with their names on screen, in `sortFolders` order inside each mailbox. */
 export function displayFolders(folders: readonly MailboxFolder[], t: Translate): MailboxFolder[] {
@@ -30,12 +23,8 @@ export function displayFolders(folders: readonly MailboxFolder[], t: Translate):
     return (f: MailboxFolder, k: string) => n.get(`${f.accountId} ${k}`) ?? 0;
   };
   const prefixed = inboxIsPrefix(folders);
-  const short = (f: MailboxFolder) => {
-    if (f.role !== null || f.path === undefined) return plain(f.name);
-    const [first, ...rest] = f.path;
-    const drop = rest.length > 0 && (/^\[(?:Gmail|Google Mail)\]$/.test(first ?? '') || (isInbox(first) && prefixed(f.accountId)));
-    return (drop ? rest : f.path).join('/');
-  };
+  const short = (f: MailboxFolder) =>
+    (f.role !== null || f.path === undefined ? plain(f.name) : ownPath(f.path, prefixed(f.accountId)).join('/'));
   const full = (f: MailboxFolder) => f.path?.join('/') ?? f.name;
   const roles = count((f) => f.role);
   const names = count((f) => foldText(short(f)));

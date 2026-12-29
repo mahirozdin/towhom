@@ -11,7 +11,7 @@ import type { StoreApi, StoreMethod } from './host';
 import type { InlinePart, MessageHeader } from './bodyCache';
 import type { DraftInput, DraftProblem, LocalDraft } from './drafts';
 import type { InboxQuery } from './importance';
-import type { ListQuery, StoredMessage } from './localStore';
+import type { GroupListQuery, ListQuery, StoredMessage } from './localStore';
 import { simplifyText } from '../reader/policy';
 
 /** What the query layer needs from the store: the Worker client (`LocalStoreClient.call`) or a test double. */
@@ -104,10 +104,10 @@ export class MessagePager {
 
   private readonly fetchPage: (before: ListQuery['before'] | undefined, limit: number) => Promise<StoredMessage[]>;
 
-  /** Pages one account/folder (`listMessages`), or an Important/review view across mailboxes (`listInbox`, P11.01). */
+  /** Pages one account/folder or folders of several accounts (`listMessages`, P24.03), or an Important/review view across mailboxes (`listInbox`, P11.01). */
   constructor(
     store: MailStoreCaller,
-    query: Omit<ListQuery, 'before' | 'limit'> | { inbox: Omit<InboxQuery, 'before' | 'limit'> },
+    query: Omit<ListQuery, 'before' | 'limit'> | Omit<GroupListQuery, 'before' | 'limit'> | { inbox: Omit<InboxQuery, 'before' | 'limit'> },
     private readonly pageSize = PAGE_SIZE,
   ) {
     this.fetchPage = 'inbox' in query

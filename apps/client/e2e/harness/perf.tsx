@@ -7,7 +7,8 @@
 // with the newsletter of the reader golden corpus (tests/html-corpus/corpus.ts): opening an uncached message measures
 // sanitizing + rendering realistic HTML, not the network. Seeding is the test scaffolding; the measurements are taken
 // by e2e/perf-support.ts. Query parameter: `rows`.
-// The shared Archive (P24.01) is measured in stores of its own (`sharedBox`), so that the corpus of the gate stays as it is.
+// The shared Archive (P24.01) is measured in stores of its own (`sharedBox`), so that the corpus of the gate stays as it is;
+// so is one row of folders of three mailboxes (P24.03, `groupList`).
 import { StrictMode, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { CORPUS } from '../../../../tests/html-corpus/corpus';
@@ -150,8 +151,48 @@ async function sharedBox(kind: 'archive' | 'gmailArchive', runs: number): Promis
   return out;
 }
 
+/**
+ * One list over the folder "Faturalar" of three mailboxes that share the messages (P24.03): one message in every thousand is in
+ * it (`few`), or nine of ten (`most`). ms from the call to the answer of the store with the first page; two warm-up runs.
+ */
+async function groupList(kind: 'few' | 'most', runs: number): Promise<{ list: number[]; first: string | null; rows: number }> {
+  const s = startLocalStoreWorker();
+  await s.open({ instanceId: globalThis.location.origin, organizationId: `org-e2e-group-${kind}` }, { persistent: false });
+  const ids = ['acc-1', 'acc-2', 'acc-3'];
+  for (const id of ids) {
+    await s.call('upsertAccount', { ...acct, account_id: id, provider_preset: 'generic' });
+    await s.call('upsertFolders', id, [
+      { folder_id: `${id}-in`, name: 'INBOX', path: ['INBOX'], role: 'inbox', revision: 1 }, { folder_id: `${id}-fa`, name: 'Faturalar', path: ['Faturalar'], revision: 1 },
+    ]);
+  }
+  const r = rng(20261230);
+  const inGroup = (i: number) => (kind === 'few' ? i % 1000 === 500 : i % 10 !== 9);
+  for (let from = 0; from < ROWS; from += CHUNK) {
+    const { metas, envs } = seedRows(from, Math.min(ROWS, from + CHUNK), r);
+    // by the thousand, so that each mailbox has its share of the few
+    for (const [n, id] of ids.entries()) {
+      await s.call('upsertMessages', id, metas.map((m, k) => ({ ...m, folder_ids: [`${id}-${inGroup(from + k) ? 'fa' : 'in'}`] }))
+        .filter((_, k) => Math.floor((from + k) / 1000) % 3 === n));
+    }
+    for (const [id, sender, subject, snippet, hasAttachments] of envs.filter((_, k) => inGroup(from + k) && (kind === 'few' || from + k < 1000))) {
+      await s.call('putEnvelope', id, { sender, subject, snippet, hasAttachments });
+    }
+  }
+  const out = { list: [] as number[], first: null as string | null, rows: 0 };
+  for (let i = 0; i < runs + 2; i++) {
+    const t0 = performance.now();
+    const page = await s.call('listMessages', { folders: ids.map((id) => ({ accountId: id, folderId: `${id}-fa` })), limit: PAGE_SIZE });
+    const t1 = performance.now();
+    out.first = page[0]?.messageId ?? null;
+    out.rows = page.length;
+    if (i >= 2) out.list.push(t1 - t0);
+  }
+  await s.close();
+  return out;
+}
+
 const seeded = seed();
-Object.assign(globalThis, { __towhomE2E: { seeded, rows: ROWS, cached: CACHED, timings, sharedBox } });
+Object.assign(globalThis, { __towhomE2E: { seeded, rows: ROWS, cached: CACHED, timings, sharedBox, groupList } });
 
 applyAppearance(document.documentElement, { theme: 'light', contrast: 'standard', density: 'comfortable', motion: 'reduced' });
 const SEARCH = { server: unavailableServerSearch };

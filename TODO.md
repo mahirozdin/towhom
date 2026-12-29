@@ -37,7 +37,7 @@
 | P21 | DONE | Live MVP: wiring | — |
 | P22 | IN_PROGRESS | Live MVP: design, direction B | P22.27 |
 | P23 | IN_PROGRESS | Live MVP: live acceptance | P23.08 |
-| P24 | IN_PROGRESS | Folders: shared boxes, sidebar | P24.03 |
+| P24 | IN_PROGRESS | Folders: shared boxes, sidebar | P24.04 |
 | P25 | NOT_STARTED | Folders: folders and filters | P25.01 |
 | P26 | NOT_STARTED | Folders: Primary, strip, moving | P26.01 |
 | P27 | NOT_STARTED | Folders: extras, Gmail tabs | P27.01 (⏸M25) |
@@ -691,7 +691,7 @@ The owner tries it on a private address; a permanent installation is a later rou
 Full specification per task: [p24-shared-boxes.md](docs/development/folders/p24-shared-boxes.md).
 - [x] **P24.01 — Shared Archive, Spam and Trash in the store.** Lists and unread counts over all accounts; on Gmail, Archive is All Mail without the inbox. [Spec](docs/development/folders/p24-shared-boxes.md#p2401--shared-archive-spam-and-trash-in-the-store).
 - [x] **P24.02 — The path of a provider folder.** The server sends the parents of a folder: one optional contract field, one migration. [Spec](docs/development/folders/p24-shared-boxes.md#p2402--the-path-of-a-provider-folder). Kritik yol.
-- [ ] ⛓P24.02 **P24.03 — Merge key and merged list.** "Faturalar" and "FATURALAR" are one row, "İş/Fatura" and "Kişisel/Fatura" two. [Spec](docs/development/folders/p24-shared-boxes.md#p2403--merge-key-and-merged-list).
+- [x] ⛓P24.02 **P24.03 — Merge key and merged list.** "Faturalar" and "FATURALAR" are one row, "İş/Fatura" and "Kişisel/Fatura" two. [Spec](docs/development/folders/p24-shared-boxes.md#p2403--merge-key-and-merged-list).
 - [ ] ⛓P24.03 **P24.04 — Move, Spam and Undo over several accounts.** Each message goes to the folder of its own account; one Undo. [Spec](docs/development/folders/p24-shared-boxes.md#p2404--move-spam-and-undo-over-several-accounts).
 - [ ] ⛓P24.01,P24.03,P24.04 **P24.05 — Which row leaves the list.** One rule per message; an archived IMAP message leaves Spam and its folder at once. [Spec](docs/development/folders/p24-shared-boxes.md#p2405--which-row-leaves-the-list).
 - [ ] ⛓P24.01,P24.05 **P24.06 — The three shared rows in the app.** Archive, Spam and Trash open the mail of every account, with empty texts. [Spec](docs/development/folders/p24-shared-boxes.md#p2406--the-three-shared-rows-in-the-app).

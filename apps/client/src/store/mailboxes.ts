@@ -15,9 +15,13 @@ export function nameAskedSetting(accountId: string): string {
   return `identity.asked.${accountId}`;
 }
 
-export interface MailboxFolder {
+/** One provider folder of one mailbox. */
+export interface FolderRef {
   accountId: string;
   folderId: string;
+}
+
+export interface MailboxFolder extends FolderRef {
   /** The provider's folder name, unchanged. */
   name: string;
   /** The names from the root to this folder's own (P24.02). Absent = not known: an older server, or not listed since. */
@@ -35,6 +39,8 @@ export const FOLDER_ROLE_ORDER: readonly FolderRole[] = [
 ];
 
 const collator = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true });
+/** The order of folder names on every screen. */
+export const compareNames = (a: string, b: string): number => collator.compare(a, b);
 
 const rank = (f: MailboxFolder) => {
   const i = f.role === null ? -1 : FOLDER_ROLE_ORDER.indexOf(f.role);
@@ -43,7 +49,7 @@ const rank = (f: MailboxFolder) => {
 
 /** Folder order inside one mailbox: role rank, then name (locale-aware), then folder ID (stable). */
 export function sortFolders(folders: readonly MailboxFolder[]): MailboxFolder[] {
-  return [...folders].sort((a, b) => rank(a) - rank(b) || collator.compare(a.name, b.name)
+  return [...folders].sort((a, b) => rank(a) - rank(b) || compareNames(a.name, b.name)
     || (a.folderId < b.folderId ? -1 : a.folderId > b.folderId ? 1 : 0));
 }
 

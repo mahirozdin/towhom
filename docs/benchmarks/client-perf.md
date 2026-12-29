@@ -1,6 +1,6 @@
 # Client performance benches
 
-> Last updated: 2026-12-29 — P24.01, P22.03, P17.26, P17.02 (reference-device run is TODO P17.14)
+> Last updated: 2026-12-29 — P24.03, P24.01, P22.03, P17.26, P17.02 (reference-device run is TODO P17.14)
 > Source: [performance budget](performance-budget.md) (blueprint §16.1), TODO P11.10/P11.11, E19 in the [acceptance matrix](../quality/acceptance-matrix.md) · Owner of: the client bench scenarios, their setup, the regression gate and its baseline, and the bench numbers measured on the development host
 
 **Question:** with 100,000 messages in the local store, how fast are the warm inbox list, opening a cached and an
@@ -57,6 +57,17 @@ Chromium, 2026-12-29, development host, 20 samples, median / p95 in ms:
 
 The first page is within the target, so no index was added; on a busy host Gmail's worst case has little room. The counts of Archive, Spam and Trash add 80 to 140 ms to
 `boxCounts` with 30,000 unread messages. Firefox, WebKit and Electron: NOT RUN for this change.
+
+Since P24.03 it also records one folder row over three mailboxes that share 100,000 messages, in the same way (the store's answer, no verdict, no baseline):
+**`groupFew`** (one message in every thousand is in the row) and **`groupMost`** (nine of ten). Chromium, 2026-12-29, development host, 20 samples, median / p95 in ms:
+
+| Run | `groupFew` | `groupMost` | `list` (median limit) | Load factor, load average |
+|---|---|---|---|---|
+| Each mailbox walked from its newest message | 99.7 / 118.6 | 6.1 / 13.2 | 17.9 / 27.4 (52.8) | 1.3, 17.9 |
+| P24.03: small folders read as a set | 21.3 / 26.3 | 5.3 / 11 | 26.3 / 51.4 (84.5) | 2.16, 22.1 |
+
+The statement behind `list` is the one from before; its p95 of the second run is over 50 ms on a host at more than twice the calibration time, and the gate passed.
+Firefox, WebKit and Electron: NOT RUN for this change.
 
 Not covered here: the complex-search scope of the budget is a **1M-message desktop corpus**; seeding 1M through the
 Worker protocol would take over 20 minutes per surface, so `searchComplex` runs on the 100k corpus — the 1M

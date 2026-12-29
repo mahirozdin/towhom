@@ -8,6 +8,8 @@
 //   starred     as list, for the view Starred with 100 starred messages among 100,000 (P22.03): recorded, without a verdict
 //   archive, gmailArchive   the store's answer with the first page of the shared Archive, 100 archived among 100,000, with an archive folder and
 //               with Gmail's labels; and `boxCounts` of the same stores (P24.01): recorded, without a verdict
+//   groupFew, groupMost   the store's answer with the first page of one folder row over three mailboxes, 100 or 90,000 of 100,000 messages in it (P24.03):
+//               recorded, without a verdict
 //   openCached  click a row whose body is cached → its body frame loaded, next frame                         ≤ 100 ms
 //   openHtml    click a row the device has no body for → realistic HTML (golden-corpus newsletter) fetched
 //               from an instant source, cached, sanitized, laid out in the sandboxed frame, next frame       ≤ 100 ms
@@ -319,6 +321,19 @@ export async function measureSharedBoxes(page: Page, runs: number): Promise<Shar
   return { archive: await one('archive'), gmailArchive: await one('gmailArchive') };
 }
 
+/** One folder row over three mailboxes (P24.03), in two stores of their own (`groupList`, harness/perf.tsx). */
+export async function measureGroups(page: Page, runs: number): Promise<Record<'few' | 'most', ReturnType<typeof stats>>> {
+  const one = async (kind: 'few' | 'most') => {
+    const raw = await page.evaluate(([k, n]) => (globalThis as unknown as {
+      __towhomE2E: { groupList(kind: string, runs: number): Promise<{ list: number[]; first: string | null; rows: number }> };
+    }).__towhomE2E.groupList(k, n), [kind, runs] as const);
+    expect(raw.first, `${kind}: the newest message of the row`).toBe(kind === 'few' ? 'p500' : 'p0');
+    if (ROWS === GATE_ROWS) expect(raw.rows, `${kind}: a full page`).toBe(50);
+    return stats(raw.list);
+  };
+  return { few: await one('few'), most: await one('most') };
+}
+
 /** Measures, records (attachment + JSON in the output dir + console line) and gates one surface. */
 export async function runBench(page: Page, surface: string, runtime: string, url: string, info: TestInfo): Promise<void> {
   const { errors, seedMs } = await openHarness(page, url);
@@ -348,19 +363,20 @@ export async function runBench(page: Page, surface: string, runtime: string, url
     second = await measure();
   }
   const boxes = await measureSharedBoxes(page, BENCH.listRuns);
+  const groups = await measureGroups(page, BENCH.listRuns);
   const verdicts = secondOpinion(first.verdicts, second?.verdicts ?? null);
   const record = {
     surface, date: new Date().toISOString(), rows: ROWS, seedMs: Math.round(seedMs), env: environment(runtime),
     searchRowsShown: { min: Math.min(...raw.searchHits), max: Math.max(...raw.searchHits) },
     starred: stats(raw.starred), archive: boxes.archive.list, gmailArchive: boxes.gmailArchive.list,
-    boxCounts: { archive: boxes.archive.boxCounts, gmailArchive: boxes.gmailArchive.boxCounts }, calibration, baselineCalibrationMs: base?.calibrationMs ?? null, loadFactor: factor, metrics, verdicts,
+    boxCounts: { archive: boxes.archive.boxCounts, gmailArchive: boxes.gmailArchive.boxCounts }, groupFew: groups.few, groupMost: groups.most, calibration, baselineCalibrationMs: base?.calibrationMs ?? null, loadFactor: factor, metrics, verdicts,
     secondRun: second ? { calibration: second.calibration, loadFactor: second.factor, metrics: second.metrics, verdicts: second.verdicts } : null,
   };
   const json = JSON.stringify(record, null, 2);
   writeFileSync(info.outputPath(`perf-${surface}.json`), json);
   await info.attach(`perf-${surface}.json`, { body: json, contentType: 'application/json' });
   const rerun = second ? `; second run for the metrics over the limit: calibration ${second.calibration.median} ms, load factor ${second.factor}` : '';
-  console.log(`perf ${surface} (${ROWS} rows, ${record.env.background}, calibration ${calibration.median} ms, load factor ${factor}${rerun}): starred ${record.starred.median} / ${record.starred.p95} ms, archive ${record.archive.median} / ${record.archive.p95} ms, gmailArchive ${record.gmailArchive.median} / ${record.gmailArchive.p95} ms, boxCounts ${record.boxCounts.archive.median} and ${record.boxCounts.gmailArchive.median} ms; ${verdicts.map((v) =>
+  console.log(`perf ${surface} (${ROWS} rows, ${record.env.background}, calibration ${calibration.median} ms, load factor ${factor}${rerun}): starred ${record.starred.median} / ${record.starred.p95} ms, archive ${record.archive.median} / ${record.archive.p95} ms, gmailArchive ${record.gmailArchive.median} / ${record.gmailArchive.p95} ms, boxCounts ${record.boxCounts.archive.median} and ${record.boxCounts.gmailArchive.median} ms, groupFew ${record.groupFew.median} / ${record.groupFew.p95} ms, groupMost ${record.groupMost.median} / ${record.groupMost.p95} ms; ${verdicts.map((v) =>
     `${v.metric} median ${v.median} / p95 ${v.p95} ms (budget ${v.budget}${v.overBudget ? ' OVER' : ''}, limit ${v.regressionLimit ?? '-'})`).join(' · ')}`);
   if (recordBaseline) {
     const next = readBaselines();

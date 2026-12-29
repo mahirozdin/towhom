@@ -43,7 +43,7 @@ import {
   type MailboxAccount, type BoxCounts, type SmartCategory, HAS_REASON, IN_CATEGORY, IS_POSSIBLY_MISSED, IS_REVIEW, POSSIBLY_MISSED_DAYS,
   SMART_CATEGORIES, daysAgo,
 } from './importance';
-import { IN_FOLDER, type MailboxFolder, identitySetting, nameAskedSetting, sortFolders } from './mailboxes';
+import { type FolderRef, IN_FOLDER, type MailboxFolder, identitySetting, nameAskedSetting, sortFolders } from './mailboxes';
 import {
   SCREENER_DENIED, SCREENER_OFF, SCREENER_SETTING, SCREENER_WAITING, ScreenerError, isScreenerChoice, screenerSetting,
   screenerWaitingBind,
@@ -141,6 +141,13 @@ export interface ListQuery {
   limit?: number;
   /** Keyset cursor: return messages strictly older than this one (newest first). */
   before?: { receivedAt: string; messageId: string };
+}
+
+/** One list over provider folders of any mailboxes (P24.03): each message once. No folder = no message. */
+export interface GroupListQuery {
+  folders: readonly FolderRef[];
+  limit?: number;
+  before?: ListQuery['before'];
 }
 
 export type SignOutMode = 'delete' | 'keep_locked_archive';
@@ -552,26 +559,54 @@ export class LocalStore {
     });
   }
 
-  /** A page of an account (optionally one folder), newest first, decrypted. */
-  listMessages(q: ListQuery): Promise<StoredMessage[]> {
+  /**
+   * A page of an account (optionally one folder), or of folders of several (P24.03), newest first, decrypted. Several
+   * accounts: the page of each, by the statement one folder has, and of these the newest. The folders of an account
+   * are asked together, so no message comes twice.
+   */
+  listMessages(q: ListQuery | GroupListQuery): Promise<StoredMessage[]> {
     return this.serial(async () => {
       const limit = Math.min(Math.max(1, Math.floor(q.limit ?? DEFAULT_PAGE)), MAX_PAGE);
-      const where = ['m.account_id = ?'];
-      const bind: SqlValue[] = [q.accountId];
-      if (q.folderId !== undefined) {
-        where.push(`(CASE WHEN o.has_locations = 1
-          THEN EXISTS (SELECT 1 FROM overlay_locations l WHERE l.message = m.id AND l.folder_id = ?)
-          ELSE EXISTS (SELECT 1 FROM message_locations l WHERE l.message = m.id AND l.folder_id = ?) END)`);
-        bind.push(q.folderId, q.folderId);
-      }
-      if (q.before) {
-        where.push('(m.received_at < ? OR (m.received_at = ? AND m.message_id < ?))');
-        bind.push(q.before.receivedAt, q.before.receivedAt, q.before.messageId);
-      }
-      const rows = this.db.selectArrays(`SELECT ${MSG_COLS} FROM ${MSG_FROM} WHERE ${where.join(' AND ')}
-        ORDER BY m.received_at DESC, m.message_id DESC LIMIT ?`, [...bind, limit]);
+      const asked = new Map<string, string[] | null>();
+      if ('folders' in q) for (const f of q.folders) asked.set(f.accountId, [...new Set([...(asked.get(f.accountId) ?? []), f.folderId])]);
+      else asked.set(q.accountId, q.folderId === undefined ? null : [q.folderId]);
+      const pages = [...asked].map(([accountId, folderIds]) => this.accountPage(accountId, folderIds, q.before, limit, asked.size > 1));
+      const [first, ...more] = pages;
+      if (!first) return [];
+      const rows = more.length === 0 ? this.db.selectArrays(first.sql, first.bind)
+        : this.db.selectArrays(`${pages.map((p) => `SELECT * FROM (${p.sql})`).join(' UNION ALL ')} ORDER BY ${RECEIVED_AT_COL} DESC, ${MESSAGE_ID_COL} DESC LIMIT ?`,
+          [...pages.flatMap((p) => p.bind), limit]);
       return Promise.all(rows.map((r) => this.toMessage(r)));
     });
+  }
+
+  /**
+   * The statement of a page of one account: all its mail (`null`) or what is in any of the folders, pending moves included.
+   * It walks the account from its newest message. `amongOthers` (P24.03): several such pages make one list, and a walk that
+   * finds little reads the whole account each time; folders with at most FEW_IN_FOLDER messages are therefore read as a set.
+   */
+  private accountPage(
+    accountId: string, folderIds: readonly string[] | null, before: ListQuery['before'], limit: number, amongOthers: boolean,
+  ): { sql: string; bind: SqlValue[] } {
+    const where = ['m.account_id = ?'];
+    const bind: SqlValue[] = [accountId];
+    if (folderIds !== null) {
+      const is = folderIds.length === 1 ? '= ?' : `IN (${folderIds.map(() => '?').join(', ')})`;
+      where.push(`(CASE WHEN o.has_locations = 1
+          THEN EXISTS (SELECT 1 FROM overlay_locations l WHERE l.message = m.id AND l.folder_id ${is})
+          ELSE EXISTS (SELECT 1 FROM message_locations l WHERE l.message = m.id AND l.folder_id ${is}) END)`);
+      bind.push(...folderIds, ...folderIds);
+      if (amongOthers && Number(this.db.selectValue(`SELECT count(*) FROM (SELECT 1 FROM message_locations l WHERE l.folder_id ${is} LIMIT ${FEW_IN_FOLDER + 1})`, [...folderIds])) <= FEW_IN_FOLDER) {
+        where.push(`m.id IN (SELECT l.message FROM message_locations l WHERE l.folder_id ${is} UNION SELECT l.message FROM overlay_locations l WHERE l.folder_id ${is})`);
+        bind.push(...folderIds, ...folderIds);
+      }
+    }
+    if (before) {
+      where.push('(m.received_at < ? OR (m.received_at = ? AND m.message_id < ?))');
+      bind.push(before.receivedAt, before.receivedAt, before.messageId);
+    }
+    return { sql: `SELECT ${MSG_COLS} FROM ${MSG_FROM} WHERE ${where.join(' AND ')}
+        ORDER BY m.received_at DESC, m.message_id DESC LIMIT ?`, bind: [...bind, limit] };
   }
 
   getMessage(messageId: string): Promise<StoredMessage | null> {
@@ -1986,6 +2021,11 @@ export const MAX_THREAD = 200;
 // Reads show the optimistic projection: overlay flags and, when the overlay moved the message, overlay locations.
 const MSG_COLS = `m.id, m.message_id, m.account_id, m.thread_id, m.received_at, coalesce(o.seen, m.seen), coalesce(o.flagged, m.flagged),
   m.answered, m.draft, m.size, m.revision, m.envelope, o.message, o.has_locations, c.decision, c.reasons, m.envelope_state`;
+/** The places of `m.message_id` and `m.received_at` in MSG_COLS, counted from 1: to order a UNION of such rows. */
+const MESSAGE_ID_COL = 2;
+const RECEIVED_AT_COL = 5;
+/** Up to this many messages in its folders, an account's part of a merged list is read from the folders (P24.03). */
+const FEW_IN_FOLDER = 2000;
 /** How many messages from the start of a page a list of Archive looks at before it reads the whole set (P24.01). */
 const ARCHIVE_NEAR = 5000;
 const MSG_FROM = 'messages m LEFT JOIN message_overlay o ON o.message = m.id LEFT JOIN classifications c ON c.message = m.id';

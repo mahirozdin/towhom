@@ -11,9 +11,13 @@
 //   * Archive: a mailbox with a folder of role `archive` = that folder; Gmail (labels, no such folder) = All Mail without Inbox, Spam,
 //     Trash, Sent and Drafts; any other mailbox = nothing;
 //   * the Screener does not filter them; list and unread count follow pending changes together; the account filter narrows the list only.
+// P24.03 — One list over provider folders of several mailboxes (same document, "P24.03", cases 1, 2, 4–6 and 8): each message once, newest
+// first, paged without a double or a gap, on the pending state.
 import { describe, expect, it } from 'vitest';
+import { groupFolders } from '../src/store/folderGroups';
 import type { InboxView } from '../src/store/importance';
-import { LocalStore } from '../src/store/localStore';
+import { type GroupListQuery, LocalStore } from '../src/store/localStore';
+import { type MailStoreCaller, MessagePager } from '../src/store/mailbox';
 import { MemoryKeyStore } from '../src/store/keyStore';
 import { account, folder, memDb, message } from './store-support';
 
@@ -293,5 +297,118 @@ describe('Archive, Spam and Trash over every mailbox (P24.01)', () => {
     await gmail(store);
     await boxes(store);
     expect(await store.listActions()).toEqual([]);
+  });
+});
+
+describe('One list over folders of several mailboxes (P24.03)', () => {
+  const ADDRESSES = ['a', 'g', 'j'].map((accountId) => ({ accountId, address: `${accountId}@posta.example` }));
+  const FA = [{ accountId: 'a', folderId: 'a-fa' }, { accountId: 'g', folderId: 'g-fa' }, { accountId: 'j', folderId: 'j-fa' }];
+
+  async function invoices() {
+    const { store } = await fixture();
+    await store.upsertAccount({ ...account('j'), protocol: 'jmap' });
+    const at = (id: string, ...path: string[]) => ({ ...folder(id, path.at(-1) ?? ''), path });
+    await store.upsertFolders('a', [at('a-fa', 'Faturalar')]);
+    await store.upsertFolders('g', [{ ...at('g-fa', 'FATURALAR'), revision: 2 }, at('g-ve', 'Vergi')]);
+    await store.upsertFolders('j', [folder('j-in', 'Inbox', 'inbox'), at('j-fa', 'faturalar')]);
+    await store.upsertMessages('a', [message('a-1', iso(30), ['a-fa']), message('a-2', iso(24), ['a-fa'], star), message('a-3', iso(20), ['a-fa']), message('a-x', iso(31), ['a-in'])]);
+    await store.upsertMessages('g', [message('g-1', iso(30), ['g-all', 'g-fa']), message('g-2', iso(25), ['g-all', 'g-fa', 'g-ve']), message('g-x', iso(29), ['g-all', 'g-ve'])]);
+    await store.upsertMessages('j', [message('j-1', iso(30), ['j-fa']), message('j-2', iso(19), ['j-fa']), message('j-x', iso(28), ['j-in'])]);
+    const list = async (q: GroupListQuery) => (await store.listMessages(q)).map((m) => m.messageId);
+    const rows = async () => {
+      const active = new Set((await store.listAccounts()).map((x) => x.accountId));
+      return groupFolders(await store.listMailboxFolders(), ADDRESSES.filter((x) => active.has(x.accountId)));
+    };
+    const row = async (key: string) => (await rows()).find((g) => g.key === `path:["${key}"]`);
+    return { store, list, row };
+  }
+  const EXPECTED = ['j-1', 'g-1', 'a-1', 'g-2', 'a-2', 'a-3', 'j-2']; // the same minute: by ID, as everywhere
+
+  it('is newest first and has no double and no gap, page by page (case 1)', async () => {
+    const { store, list, row } = await invoices();
+    const group = await row('faturalar');
+    expect(group?.members).toEqual(FA);
+    expect(group?.unread).toBe(6); // a-2 is read
+    expect(await list({ folders: FA })).toEqual(EXPECTED);
+    for (const size of [1, 2, 3, 7]) {
+      const pager = new MessagePager({ call: (method: string, q: GroupListQuery) => {
+        expect(method).toBe('listMessages');
+        return store.listMessages(q);
+      } } as unknown as MailStoreCaller, { folders: FA }, size);
+      const seen: string[][] = [];
+      while (pager.current.hasMore) seen.push((await pager.loadMore()).items.map((m) => m.messageId));
+      expect(seen[0]).toEqual(EXPECTED.slice(0, size));
+      expect(seen.at(-1)).toEqual(EXPECTED);
+      expect((await pager.refresh()).items.map((m) => m.messageId)).toEqual(EXPECTED);
+    }
+  });
+
+  it('the order of the members changes nothing; one member is the list of its folder (case 3)', async () => {
+    const { store, list } = await invoices();
+    expect(await list({ folders: [...FA].reverse() })).toEqual(EXPECTED);
+    expect(await store.listMessages({ folders: [{ accountId: 'g', folderId: 'g-fa' }] })).toEqual(await store.listMessages({ accountId: 'g', folderId: 'g-fa' }));
+    expect(await list({ folders: [{ accountId: 'a', folderId: 'g-fa' }] })).toEqual([]); // a folder of another mailbox
+    expect(await list({ folders: [{ accountId: 'a', folderId: 'g-fa' }, { accountId: 'j', folderId: 'j-fa' }] })).toEqual(['j-1', 'j-2']);
+  });
+
+  it('a message with two labels is once in each row and once in each count (case 2)', async () => {
+    const { list, row } = await invoices();
+    expect((await list({ folders: FA })).filter((id) => id === 'g-2')).toHaveLength(1);
+    expect(await list({ folders: (await row('vergi'))?.members ?? [] })).toEqual(['g-x', 'g-2']);
+    expect((await row('vergi'))?.unread).toBe(2);
+    // also when a list asks for both labels, or for one of them twice
+    const both = [{ accountId: 'g', folderId: 'g-fa' }, { accountId: 'g', folderId: 'g-ve' }, { accountId: 'g', folderId: 'g-fa' }];
+    expect(await list({ folders: both })).toEqual(['g-1', 'g-x', 'g-2']);
+    expect(await list({ folders: [...both, ...FA] })).toEqual(['j-1', 'g-1', 'a-1', 'g-x', 'g-2', 'a-2', 'a-3', 'j-2']);
+  });
+
+  it('a renamed folder and a disabled mailbox leave the row, the other members stay (cases 4, 5)', async () => {
+    const { store, list, row } = await invoices();
+    await store.upsertFolders('j', [{ ...folder('j-fa', 'Makbuzlar'), path: ['Makbuzlar'], revision: 2 }]);
+    expect(await row('faturalar')).toMatchObject({ unread: 4, members: FA.slice(0, 2) });
+    expect((await row('makbuzlar'))?.members).toEqual(FA.slice(2));
+    await store.upsertAccount({ ...account('g', 2), provider_preset: 'gmail', connection_state: 'disabled' });
+    const left = await row('faturalar');
+    expect(left).toMatchObject({ unread: 2, members: FA.slice(0, 1) });
+    expect(await row('vergi')).toBeUndefined();
+    expect(await list({ folders: left?.members ?? [] })).toEqual(['a-1', 'a-2', 'a-3']);
+  });
+
+  it('pending moves into the row and out of it show at once, in the list and in the count (case 6)', async () => {
+    const { store, list, row } = await invoices();
+    await store.enqueueAction({ accountId: 'j', kind: 'move', messageIds: ['j-x'], targetFolderId: 'j-fa' });
+    await store.enqueueAction({ accountId: 'a', kind: 'trash', messageIds: ['a-1'] });
+    expect(await list({ folders: FA })).toEqual(['j-1', 'g-1', 'j-x', 'g-2', 'a-2', 'a-3', 'j-2']);
+    expect((await row('faturalar'))?.unread).toBe(6);
+    await store.enqueueAction({ accountId: 'g', kind: 'trash', messageIds: ['g-1'] });
+    expect(await list({ folders: FA })).toEqual(['j-1', 'j-x', 'g-2', 'a-2', 'a-3', 'j-2']);
+    expect((await row('faturalar'))?.unread).toBe(5);
+  });
+
+  it('is the same list for a folder of thousands and small ones, with pending moves, page by page', { timeout: 30_000 }, async () => {
+    const { store, list } = await invoices();
+    // by hand: 2,100 invoices in A, two a minute, and 30 in J, one every 70 minutes; between them other mail of J
+    const big = Array.from({ length: 2_100 }, (_, i) => message(`b${String(i).padStart(4, '0')}`, iso(5_000 - Math.floor(i / 2)), ['a-fa']));
+    const few = Array.from({ length: 30 }, (_, i) => message(`k${String(i).padStart(4, '0')}`, iso(5_000 - i * 70), ['j-fa']));
+    await store.upsertMessages('a', big);
+    await store.upsertMessages('j', [...few, ...few.map((m) => message(`o-${m.message_id}`, m.received_at, ['j-in']))]);
+    await store.enqueueAction({ accountId: 'j', kind: 'move', messageIds: ['o-k0003'], targetFolderId: 'j-fa' }); // in
+    await store.enqueueAction({ accountId: 'j', kind: 'move', messageIds: ['k0004'], targetFolderId: 'j-in' }); // and out
+    await store.enqueueAction({ accountId: 'a', kind: 'trash', messageIds: ['b0001'] });
+    const at = new Map([...big, ...few].map((m) => [m.message_id, m.received_at]));
+    at.set('o-k0003', at.get('k0003') as string);
+    for (const gone of ['k0004', 'b0001']) at.delete(gone);
+    const expected = [...at].sort(([x, tx], [y, ty]) => (tx !== ty ? (tx < ty ? 1 : -1) : x < y ? 1 : -1)).map(([id]) => id);
+    const pager = new MessagePager({ call: (_: string, q: GroupListQuery) => store.listMessages(q) } as unknown as MailStoreCaller, { folders: FA }, 300);
+    while (pager.current.hasMore) await pager.loadMore();
+    expect(pager.current.items.map((m) => m.messageId)).toEqual([...expected, ...EXPECTED]);
+    expect((await list({ folders: FA, limit: 5 }))).toEqual(expected.slice(0, 5));
+  });
+
+  it('no member: an empty page, not every message (case 8)', async () => {
+    const { store, list } = await invoices();
+    expect(await list({ folders: [] })).toEqual([]);
+    const pager = new MessagePager({ call: (_: string, q: GroupListQuery) => store.listMessages(q) } as unknown as MailStoreCaller, { folders: [] });
+    expect(await pager.loadMore()).toMatchObject({ items: [], hasMore: false, error: false });
   });
 });
