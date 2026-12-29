@@ -69,7 +69,7 @@ import { StateView } from '../../design/controls/StateView';
 import { useBack } from '../../design/back';
 import { trapTab } from '../../design/focusTrap';
 import { Icon } from '../../design/Icon';
-import { filePen, forward, inbox, listFilter, mail, menu, reply, replyAll, search as searchIcon, send, settings as settingsIcon, squarePen, star } from '../../design/icons/mail';
+import { filePen, forward, inbox, listFilter, mail, menu, reply, replyAll, search as searchIcon, settings as settingsIcon, squarePen } from '../../design/icons/mail';
 import { useT } from '../../i18n/I18nProvider';
 import {
   ACTION_VIEWS, type ActionView, type BoxCounts, categoryOf, type InboxCounts, type InboxView, type MailboxAccount, POSSIBLY_MISSED_DAYS, daysAgo, isActionView,
@@ -108,7 +108,7 @@ import { folderIcon } from './MoveMenu';
 import { WhyImportant, mailboxLabels } from './ImportantInbox';
 import { InboxList, type ListPlace } from './InboxList';
 import { rowMarks } from './markMatches';
-import { ENTRY_TITLE, type LibraryEntry, type ListEntry, MailboxTree, type MailboxSelection, VIEW_TITLE, buildMailboxTree, needsModel } from './MailboxTree';
+import { ENTRY_TITLE, type LibraryEntry, type ListEntry, MailboxTree, type MailboxSelection, VIEW_ICON, VIEW_TITLE, buildMailboxTree, needsModel } from './MailboxTree';
 import { EMPTY_FIELDS, SearchCoverageBar, type SearchFields, SearchForm, fieldsToQuery } from './MailSearch';
 import { MailSearch, type RemoteEnvelope, type RemoteEnvelopeReader, type SearchView, type ServerSearchSource, unavailableServerSearch } from './mailSearch';
 import type { SearchQuery } from '../../store/search';
@@ -267,6 +267,8 @@ const COLLAPSED_SETTING = 'sidebar.collapsed';
 /** The lists of entries whose rows open something, and those whose rows are received messages. */
 const OPENING: readonly ListEntry[] = ['snoozed', 'followups', 'drafts'];
 const OF_MESSAGES: readonly ListEntry[] = ['snoozed', 'followups'];
+/** The boxes over all mailboxes that are empty in their own words. */
+const OWN_EMPTY = ['starred', 'sent', 'archive', 'junk', 'trash'] as const;
 /** From this window width the bulk bar has room for "Move to" (p22-design.md, P22.03a). */
 const WIDE_BAR_PX = 1280;
 /** From this window width the reader's bar holds every one of its actions (P22.04a). */
@@ -1645,20 +1647,19 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
   const inInbox = current.kind === 'folder' ? folder?.role === 'inbox' : current.view === 'all';
   /** No mailbox of this inbox gets mail before a sign-in (the notice above asks for it): what is there now is not known. */
   const signedOut = inInbox && accounts !== null && accounts.filter((a) => current.kind !== 'folder' || a.accountId === current.accountId).every((a) => a.connectionState === 'auth_required');
+  const ownEmpty = current.kind === 'view' ? OWN_EMPTY.find((v) => v === current.view) : undefined;
   const emptyTitle = signedOut ? t('mail.empty.signedOut') : inInbox ? t('mail.empty.title') : current.kind === 'folder' ? t('mail.workspace.folderEmpty')
     : current.view === 'important' ? t('mail.unified.importantEmpty')
       : current.view === 'review' ? t('mail.unified.reviewEmpty')
-        : current.view === 'starred' ? t('mail.empty.starred')
-        : current.view === 'sent' ? t('mail.empty.sent')
+        : ownEmpty !== undefined ? t(`mail.empty.${ownEmpty}`)
         : current.view === 'screener' ? t('mail.screener.empty')
           : current.view === 'screened_out' ? t('mail.screener.outEmpty')
             : current.view === 'action_required' ? t('mail.action.requiredEmpty')
               : current.view === 'awaiting_reply' ? t('mail.action.awaitingEmpty')
                 : current.view === 'possibly_missed' ? t('mail.action.missedEmpty')
                   : categoryOf(current.view) !== null ? t('mail.box.categoryEmpty') : t('mail.empty.title');
-  const emptyBody = signedOut ? t('mail.empty.signedOut.body') : inInbox ? t('mail.empty.body') : current.kind === 'view' && current.view === 'starred' ? t('mail.empty.starred.body')
-    : current.kind === 'view' && current.view === 'sent' ? t('mail.empty.sent.body') : null;
-  const emptyIcon = current.kind === 'folder' ? folderIcon(folder?.role ?? null) : current.view === 'starred' ? star : current.view === 'sent' ? send : inbox;
+  const emptyBody = signedOut ? t('mail.empty.signedOut.body') : inInbox ? t('mail.empty.body') : ownEmpty !== undefined ? t(`mail.empty.${ownEmpty}.body`) : null;
+  const emptyIcon = current.kind === 'folder' ? folderIcon(folder?.role ?? null) : (ownEmpty !== undefined && VIEW_ICON[ownEmpty]) || inbox;
   /** The list again, after it could not be read; the button goes with it. */
   const readAgain = () => {
     listHeading.current?.focus();

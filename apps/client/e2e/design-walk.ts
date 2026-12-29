@@ -2,7 +2,6 @@
 // P22.08 — one way through every screen of the mail in the shipped app, at any width: overflow.spec.ts measures each of them,
 // states.spec.ts runs axe on each of them on a phone.
 import { expect, type Page } from '@playwright/test';
-import { LONG_COUNT } from './design-support';
 
 /** The screens of the mail over LONG_BOXES, one after the other, each left as it was found; `check` is told what is on screen. */
 export async function walk(page: Page, width: number, check: (what: string) => Promise<void>): Promise<void> {
@@ -20,15 +19,15 @@ export async function walk(page: Page, width: number, check: (what: string) => P
   const escape = () => page.keyboard.press('Escape');
   await check('list');
   await sidebar();
-  // the number of LONG_COUNT comes with the server's list; the unread of the mail that is really there is small, so every
-  // count is measured with that text once more
-  await expect(page.locator('.tree-item[data-library="scheduled"] .tree-count').filter({ visible: true })).toHaveText(String(LONG_COUNT));
+  // LONG_COUNT comes with the server's list and stands there as "99+" (P24.06), the widest count there is; the unread of the
+  // mail that is really there is small, so every count is measured with that text once more
+  await expect(page.locator('.tree-item[data-library="scheduled"] .tree-count').filter({ visible: true })).toHaveText('99+');
   await check('boxes');
   const short = await page.locator('.tree-count').evaluateAll((all, n) => all.map((el) => {
     const was = el.textContent;
     (el.firstChild as Text).data = n;
     return was;
-  }), String(LONG_COUNT));
+  }), '99+');
   expect(short.length).toBeGreaterThan(2);
   await check('boxes, every count long');
   await page.locator('.tree-count').evaluateAll((all, was) => all.forEach((el, i) => { (el.firstChild as Text).data = was[i] ?? ''; }), short);
@@ -135,6 +134,11 @@ export async function walk(page: Page, width: number, check: (what: string) => P
   await choose('[data-library="drafts"]');
   await expect(page.locator('.mail-list .pane-empty, .draft-row').first()).toBeVisible();
   await check('drafts');
+  for (const view of ['archive', 'junk', 'trash']) {
+    await choose(`[data-view="${view}"]`);
+    await expect(page.locator(`.workspace[data-selection="view:${view}"] .mail-list .pane-empty`)).toBeVisible();
+    await check(view);
+  }
   await choose('[data-view="all"]');
   await expect(page.locator('.inbox-row').first(), `${width} px`).toBeVisible();
 }

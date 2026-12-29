@@ -6,6 +6,7 @@
 //     its folders in the page, hidden, and shows its unread mail; a folder that opens some other way opens its mailbox;
 //   * a mailbox whose sign-in was refused says so, in the tree and over the list, with the way to renew it;
 //   * counts of mail are unread messages, a count of 0 is not shown, and each number has its text;
+//   * above 99 a count is "99+", in its text the exact number (P24.06);
 //   * the sections stand in the order of the specification, those of a decision model only with one;
 //   * the foot says how the sync stands; over the list there is a notice only while something is wrong.
 import { act } from 'react';
@@ -114,8 +115,26 @@ describe('sections and counts of the tree (P22.03b)', () => {
     // the settings left the sidebar
     expect(app.q('.workspace-sidebar input, .workspace-sidebar select')).toBeNull();
     const entries = [...app.el.querySelectorAll<HTMLElement>('[data-section="views"] .tree-item')];
-    expect(entries.map((x) => x.dataset['view'] ?? x.dataset['library'])).toEqual(['all', 'starred', 'snoozed', 'drafts', 'sent', 'scheduled']);
-    for (const quiet of ['starred', 'sent']) expect(app.q(`[data-view="${quiet}"] .tree-count`)).toBeNull();
+    expect(entries.map((x) => x.dataset['view'] ?? x.dataset['library'])).toEqual(['all', 'starred', 'snoozed', 'drafts', 'sent', 'scheduled', 'archive', 'junk', 'trash']);
+    for (const quiet of ['starred', 'sent', 'archive', 'junk', 'trash']) expect(app.q(`[data-view="${quiet}"] .tree-count`)).toBeNull();
+  }, TIMEOUT);
+
+  it('a count above 99 is "99+" in every row and says the exact number (P24.06)', async () => {
+    const net: Net = { online: true, accounts: [ACC, ACC2] };
+    mailbox(net, ACC, { folders: [folder('f-inbox', 'INBOX', 'inbox')], mails: [mail('m-a', 30, ['f-inbox'])] });
+    mailbox(net, ACC2, {
+      folders: [folder('g-inbox', 'INBOX', 'inbox'), folder('g-user', 'Okul'), folder('g-junk', 'Spam', 'junk')],
+      mails: Array.from({ length: 100 }, (_, i) => [mail(`n-${i}`, 10, ['g-inbox']), mail(`s-${i}`, 10, ['g-junk'])]).flat(),
+    });
+    const app = await openApp(net);
+    const h = hands(app);
+    const says = (selector: string) => [h.q(`${selector} .tree-count`)?.textContent, h.q(`${selector} .tree-count + .visually-hidden`)?.textContent];
+    await app.until(() => says('[data-view="all"]')[1] === '101 unread');
+    expect(says('[data-view="all"]')).toEqual(['99+', '101 unread']);
+    expect(says('[data-view="junk"]')).toEqual(['99+', '100 unread']);
+    expect(says(`${box(ACC2)} .tree-mailbox`)).toEqual(['99+', '100 unread']);
+    expect(says('[data-folder-id="g-junk"]')).toEqual(['99+', '100 unread']);
+    expect(says('[data-folder-id="f-inbox"]')).toEqual(['1', '1 unread']);
   }, TIMEOUT);
 
   it('snoozing raises Snoozed by one', async () => {

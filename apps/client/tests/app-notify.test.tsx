@@ -193,6 +193,16 @@ describe('when nothing is announced (P21.09b)', () => {
     expect(app.shown.map((s) => s.tag)).toEqual(['m-3']);
   }, TIMEOUT);
 
+  it.each(['archive', 'junk', 'trash'])('the window has the focus and shows %s of all mailboxes: that is no inbox (P24.06)', async (view) => {
+    const app = await start();
+    await app.press(`.tree-item[data-view="${view}"]`);
+    focused = true;
+    app.box.deliver(mail('m-2'));
+    await app.sync();
+    await app.until(() => app.shown.length > 0);
+    expect(app.shown.map((s) => s.tag)).toEqual(['m-2']);
+  }, TIMEOUT);
+
   it('the server sorts mail: this path is off', async () => {
     const app = await start({ features: ['classification'] });
     await app.arrives(mail('m-2'));

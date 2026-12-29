@@ -256,9 +256,10 @@ export function mailbox(net: Net, accountId: string, content: { folders: FolderM
 
 /**
  * Three mailboxes known by their address (P24.04), with one message each in the inbox (`a1`, `g1`, `j1`, newest first): ACC is IMAP
- * with an Archive folder, ACC2 Gmail, ACC3 JMAP. All have "Faturalar" and Spam, only ACC has "Vergi" and "Işık".
+ * with an Archive folder, ACC2 Gmail, ACC3 JMAP. All have "Faturalar" and Spam, only ACC has "Vergi" and "Işık". `more` is further
+ * mail by the ID of its folder: the letter before the dash says whose it is.
  */
-export function threeMailboxes(net: Net) {
+export function threeMailboxes(net: Net, more: readonly Mail[] = []) {
   const at = (id: string, path: string[], role?: FolderMeta['role']): FolderMeta =>
     ({ folder_id: id, name: path.join('/'), path, revision: 1, ...(role === undefined ? {} : { role }) });
   const mail = (id: string, minute: number, folders: string[]): Mail =>
@@ -272,7 +273,7 @@ export function threeMailboxes(net: Net) {
       folders: [at('j-in', ['Inbox'], 'inbox'), at('j-ar', ['Archive'], 'archive'), at('j-ju', ['Junk'], 'junk'), at('j-tr', ['Trash'], 'trash'), at('j-fa', ['faturalar'])] },
   ];
   const feeds = of.map((x) => {
-    const { feed } = mailbox(net, x.summary.account_id, { folders: x.folders, mails: [x.mail] });
+    const { feed } = mailbox(net, x.summary.account_id, { folders: x.folders, mails: [x.mail, ...more.filter((m) => m.folders[0]?.startsWith(`${x.mail.id[0]}-`))] });
     feed.account = x.summary;
     feed.idTag = x.mail.id;
     return feed;

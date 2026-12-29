@@ -341,7 +341,7 @@ for (const query of ['', '?locale=tr', '?theme=dark', '?locale=tr&theme=dark']) 
 }
 
 for (const query of ['', '&density=compact'].flatMap((density) => LOOKS.map((look) => `?reminders=1&drafts=1${density}${look}`))) {
-  test(`axe and keyboard: Starred, Sent, Snoozed, Scheduled and Follow-ups${query} (P22.03)`, async ({ page }) => {
+  test(`axe and keyboard: Starred, Sent, Archive, Spam, Trash, Snoozed, Scheduled and Follow-ups${query} (P22.03)`, async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
     const errors = await harness(page, 'workspace', query);
     const open = async (selector: string) => {
@@ -355,6 +355,12 @@ for (const query of ['', '&density=compact'].flatMap((density) => LOOKS.map((loo
     await open('[data-view="starred"]');
     await expect(page.locator('.inbox-empty')).toBeVisible();
     expect(await serious(page)).toEqual([]);
+    // the boxes over all mailboxes (P24.06): with a row, and Trash without one
+    for (const [view, id] of [['archive', 'a5'], ['junk', 'a6'], ['trash', null]] as const) {
+      await open(`[data-view="${view}"]`);
+      await expect(page.locator(id === null ? '.inbox-empty' : `.inbox-row[data-message-id="${id}"]`)).toBeVisible();
+      expect(await serious(page), view).toEqual([]);
+    }
     for (const [name, rows] of [['scheduled', 2], ['followups', 1], ['snoozed', 1]] as const) {
       await open(`[data-library="${name}"]`);
       await expect(page.locator('.reminder-item')).toHaveCount(rows);

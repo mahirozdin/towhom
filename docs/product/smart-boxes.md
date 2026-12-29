@@ -1,6 +1,6 @@
 # Smart boxes and views
 
-> Last updated: 2026-12-29 — P24.01, P24.00, P22.02, P21.11
+> Last updated: 2026-12-29 — P24.06, P24.01, P24.00, P22.02, P21.11
 > Source: blueprint §4.1–§4.4 · Owner of: virtual boxes vs provider folders, box groups, classification taxonomy as the user sees it, importance policy and natural-language custom boxes
 
 The model that answers every question on this page: [decision engine](../architecture/decision-engine.md) (I-05). Storage of model outputs, overrides and box definitions: [data model](../architecture/data-model.md).
@@ -46,7 +46,8 @@ Owner decision KR41: the Smart group has one box for each of the decision model'
   from a second statement of the same step. Provider folder counts (System) come from the folder list.
 - **Tree:** `apps/client/src/features/mail/MailboxTree.tsx` shows Focus (the views), Smart (only once some message in
   scope has decided categories: never a guessed threshold, never an empty group), Library (Custom boxes, opening the
-  custom boxes section of the signed-in mail area) and System (each mailbox's provider folders). Hide / rename /
+  custom boxes section of the signed-in mail area) and System. Of System, Archive, Spam and Trash are one row each over all
+  mailboxes, among the views at the top (P24.06); each mailbox's provider folders stand under Accounts. Hide / rename /
   reorder of the built-in boxes, Attachments and Contacts in Library (their explorers have no app entry yet) and the
   Scheduled / Snoozed system views are not built yet.
 - **Tests:** `apps/client/tests/box-groups.test.tsx`, `apps/client/e2e/boxes.spec.ts` (box groups),

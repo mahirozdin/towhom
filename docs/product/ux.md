@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-29 — P24.05, P24.04, P24.02, P24.00, P22.47, P22.46, P22.44, P22.43, P22.41, P22.40, P22.38, P23.06, P22.37, P22.36, P22.35, P22.34, P22.33, P22.32, P22.31, P22.30, P22.22, P20.26, P22.21, P22.20, P22.19, P22.18, P22.17, P22.16, P22.15, P22.13, P22.12, P22.10, P20.25, P22.08, P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
+> Last updated: 2026-12-29 — P24.06, P24.05, P24.04, P24.02, P24.00, P22.47, P22.46, P22.44, P22.43, P22.41, P22.40, P22.38, P23.06, P22.37, P22.36, P22.35, P22.34, P22.33, P22.32, P22.31, P22.30, P22.22, P20.26, P22.21, P22.20, P22.19, P22.18, P22.17, P22.16, P22.15, P22.13, P22.12, P22.10, P20.25, P22.08, P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -503,13 +503,16 @@ message leaves only that view and stays in Important. Semantics: [smart boxes �
 **UX-02 and the layouts in code (P11.02):** `apps/client/src/features/mail/MailWorkspace.tsx` with the sidebar
 `MailboxTree.tsx` ([client](../architecture/client.md#client-rules)). The tree (P22.03) starts with the boxes over every mailbox:
 Not sent (while there is one), **All Inbox**, **Starred**, Snoozed, Drafts, **Sent**, Scheduled, Follow-ups (while there is
-one) and the Screener's; **Focus** follows with the views of a decision model, then Smart and Library. What ToWhom computes is
+one), **Archive**, **Spam**, **Trash** (P24.06) and the Screener's; **Focus** follows with the views of a decision model, then Smart and Library. What ToWhom computes is
 marked "View" for screen readers, with the note that it never changes mail at the provider. Under **Accounts** each active
 mailbox is a button with its colour, address and state that opens the provider's folders
 (system roles first: inbox, starred, important, drafts, sent, archive, all mail, spam,
 trash; then the rest by name), each a "Provider folder" — a Gmail folder called "Important" stays a folder. The first
 mailbox is open at the start; the user's choice is kept on the device, and a closed mailbox shows its unread mail. Counts of
-mail are unread messages, counts of the other lists their entries; Starred and Sent have none. Starred holds flagged mail of
+mail are unread messages, counts of the other lists their entries; Starred and Sent have none. Above 99 a count reads "99+", and screen readers
+get the exact number. Archive, Spam and Trash hold the mail of every active mailbox by the role of its folder (on Gmail, Archive is All Mail without
+inbox, Sent, Drafts, Spam and Trash); their rows are always there, their counts ignore the account filter, and none of them is an inbox for notifications
+(`apps/client/tests/app-shared-boxes.test.tsx`). Until P24.07 the same folders also stand under each account. Starred holds flagged mail of
 every folder except Spam and Trash, Sent what is in a folder of that role; a row leaves them when its message no longer
 belongs there: archive keeps it in Starred, and in Sent only on Gmail (P24.05, `leavesShown`, `apps/client/tests/{app-tree,app-starred,app-list-head}.test.tsx`). The list
 head has the title (the `h1`), the account filter in a list over several mailboxes, and New message while the sidebar's own
@@ -820,7 +823,7 @@ What a pane shows without content (P22.08): an icon, what happened, one sentence
 
 | State | What it says | Action |
 |---|---|---|
-| Empty list | In the words of that list: inbox, folder, Starred, Sent, Drafts, Snoozed, Scheduled, Follow-ups | none |
+| Empty list | In the words of that list: inbox, folder, Starred, Sent, Archive, Spam, Trash, Drafts, Snoozed, Scheduled, Follow-ups | none |
 | First read of a list | Rows without text, as high as rows, after 200 ms; never over rows that are there | none |
 | The list cannot be read | The copy on the device failed, the mail is safe on the server. Rows that are there stay, under a notice | Try again |
 | Reminders cannot be loaded | They are kept on the server. Scheduled says it of scheduled messages, and that those waiting on this device are shown (P22.36) | Try again |

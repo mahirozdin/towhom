@@ -14,11 +14,12 @@
 // the lists that are not made of received mail among them; the views of a decision model follow as "Focus". A mailbox is a button that opens its folders, which
 // stay in the page while they are closed. Counts of mail are unread messages, counts of other lists their entries. What the
 // eye gets from place and icon (hints, kinds, the meaning of a number) is there as text for screen readers.
+// P24.06: Archive, Spam and Trash over all mailboxes stand there too, always (docs/development/folders/p24-shared-boxes.md).
 import { type ReactNode, useId } from 'react';
 import { AccountDot } from '../../design/controls/Avatar';
 import { Icon, type IconShape } from '../../design/Icon';
 import { chevronRight, circleAlert, triangleAlert } from '../../design/icons/entry';
-import { alarmClock, calendarClock, chevronDown, clock, filePen, folder, inbox, mailX, send, shieldAlert, star } from '../../design/icons/mail';
+import { alarmClock, archive, calendarClock, chevronDown, clock, filePen, folder, inbox, mailX, octagonAlert, send, shieldAlert, star, trash2 } from '../../design/icons/mail';
 import { useT } from '../../i18n/I18nProvider';
 import type { MessageKey } from '../../i18n';
 import type { ConnectionState } from '../../generated/api';
@@ -86,6 +87,10 @@ export function buildMailboxTree(
       // P22.03: over every mailbox; they have no count
       { view: 'starred', count: 0 },
       { view: 'sent', count: 0 },
+      // P24.06: over every mailbox too, there also without such a folder
+      { view: 'archive', count: box.archiveUnread ?? 0 },
+      { view: 'junk', count: box.junkUnread ?? 0 },
+      { view: 'trash', count: box.trashUnread ?? 0 },
       // P10.06: the Screener views exist while the Screener is on (the store then counts the waiting mail)
       ...(counts.screener === undefined ? [] : [
         { view: 'screener' as const, count: counts.screener },
@@ -142,7 +147,11 @@ export const VIEW_TITLE: Record<InboxView, MessageKey> = {
   possibly_missed: 'mail.action.missed',
 };
 
-const VIEW_ICON: Partial<Record<InboxView, IconShape>> = { starred: star, sent: send, screener: shieldAlert, screened_out: mailX };
+export const VIEW_ICON: Partial<Record<InboxView, IconShape>> = {
+  starred: star, sent: send, archive, junk: octagonAlert, trash: trash2, screener: shieldAlert, screened_out: mailX,
+};
+/** Above it a count is "99+"; its text for screen readers keeps the number. */
+const MOST_SHOWN = 99;
 
 export interface MailboxTreeProps {
   tree: MailboxTreeModel;
@@ -176,7 +185,7 @@ export function MailboxTree({ tree, selected, openEntry = null, entries = NO_ENT
   const opened = openAccounts ?? (tree.mailboxes[0] ? new Set([tree.mailboxes[0].accountId]) : NONE);
   const count = (n: number, kind: string, text: MessageKey = 'mail.unified.unread') => (n > 0 ? (
     <>
-      <span className="tree-count" data-count={kind} aria-hidden="true">{n}</span>
+      <span className="tree-count" data-count={kind} aria-hidden="true">{n > MOST_SHOWN ? `${MOST_SHOWN}+` : n}</span>
       <span className="visually-hidden">{t(text, { count: n })}</span>
     </>
   ) : null);
@@ -230,6 +239,9 @@ export function MailboxTree({ tree, selected, openEntry = null, entries = NO_ENT
           {named('sent')}
           {list('scheduled')}
           {list('followups', true)}
+          {named('archive')}
+          {named('junk')}
+          {named('trash')}
           {named('screener')}
           {named('screened_out')}
         </>
