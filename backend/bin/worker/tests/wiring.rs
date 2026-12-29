@@ -5027,6 +5027,47 @@ async fn a_stalled_connection_does_not_hold_back_new_mail() {
     a.fetch_headers(&refs).await.expect("answered late");
     assert_eq!(connects.load(Ordering::SeqCst), 2);
 
+    // Two reads behind the same stalled connection (two devices ask for the same new mail): both go on with the one new
+    // connection.
+    let two = port();
+    two.fetch_headers(&refs).await.expect("opened");
+    let stalls = Arc::new(AtomicU64::new(2));
+    fn stall_again(hook: Arc<Mutex<Option<SubmitHook>>>, left: Arc<AtomicU64>) {
+        let next = hook.clone();
+        *hook.lock().unwrap() = Some(Box::new(move || {
+            if left.fetch_sub(1, Ordering::SeqCst) > 1 {
+                stall_again(next, left);
+            }
+            Box::pin(tokio::time::sleep(Duration::from_secs(60)))
+        }));
+    }
+    stall_again(env.on_headers.clone(), stalls.clone());
+    let late = async {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        two.fetch_headers(&refs).await
+    };
+    let both = async { tokio::join!(two.fetch_headers(&refs), late) };
+    let (x, y) = tokio::time::timeout(soon, both).await.expect("in time");
+    assert!(x.expect("the first")[0].is_some() && y.expect("the second")[0].is_some());
+    assert_eq!(stalls.load(Ordering::SeqCst), 0);
+    assert_eq!(connects.load(Ordering::SeqCst), 2);
+
+    // Slow only: it answers while the new connection is still being opened, and is kept.
+    let slow = port();
+    slow.fetch_headers(&refs).await.expect("opened");
+    stall(&env.on_headers, 500);
+    stall(&env.on_list, forever);
+    slow.fetch_headers(&refs).await.expect("answered late");
+    slow.fetch_headers(&refs).await.expect("answered");
+    assert_eq!(connects.load(Ordering::SeqCst), 2, "no third sign-in");
+
+    // Opening takes most of the patience: the read that follows has its own.
+    let fresh = port();
+    stall(&env.on_list, 200);
+    stall(&env.on_headers, 200);
+    fresh.fetch_headers(&refs).await.expect("answered");
+    assert_eq!(connects.load(Ordering::SeqCst), 1);
+
     // Opening the account stalls.
     let b = port();
     stall(&env.on_list, forever);
@@ -5042,6 +5083,10 @@ async fn a_stalled_connection_does_not_hold_back_new_mail() {
     let r = tokio::time::timeout(soon, c.fetch_headers(&refs)).await;
     assert!(r.expect("in time").expect("the slow answer")[0].is_some());
     env.list_down.store(false, Ordering::SeqCst);
+    c.fetch_headers(&refs)
+        .await
+        .expect("the slow connection stays");
+    assert_eq!(connects.load(Ordering::SeqCst), 2);
 }
 
 /// P22.45: a read given up in the middle of a command is finished, so its connection serves the next call; one that is not

@@ -37,7 +37,8 @@
 //! **Not answered (P23.17).** A provider can leave a command without an answer and without an error for up to the command
 //! timeout. The sender and subject of new mail wait behind it, so a header read, and opening an account, that is not done
 //! after [`PATIENCE`] is tried once more on a new connection: at most once per [`SECOND_TRY_EVERY`] and account, because
-//! that is another sign-in. The first header read goes on beside it, and the first good answer counts.
+//! that is another sign-in. The first header read goes on beside it, and the first good answer counts. Other reads that
+//! wait on the same lost connection join the new one, which costs no sign-in.
 //!
 //! It holds no lease and writes nothing: syncing stays the worker's. Nothing is persisted here (I-06); errors are
 //! taxonomy kinds only (a revoked credential is `unauthorized`).
@@ -115,6 +116,9 @@ impl<A> std::ops::Deref for Handle<A> {
 }
 
 type Open<A> = HashMap<AccountRef, Opened<A>>;
+
+/// The adapter a read runs on, and since when; `None` while the account is being opened.
+type Reading<A> = Mutex<Option<(Arc<A>, Instant)>>;
 
 /// Every account of the deployment, each opened on demand through `C` (see the module docs).
 pub struct ConnectedAccounts<C: Connector> {
@@ -470,13 +474,16 @@ impl<C: Connector> ConnectedAccounts<C> {
         }
     }
 
+    /// Reads the headers; `reading` says on which adapter, and since when.
     async fn read_headers(
         &self,
         account: &AccountRef,
         messages: &[ProviderRef],
+        reading: &Reading<C::Adapter>,
     ) -> provider_core::Result<Vec<Option<MessagePayload>>> {
         repeatable!(self, account, a => {
             let messages = messages.to_vec();
+            *reading.lock().unwrap_or_else(|p| p.into_inner()) = Some((a.adapter.clone(), Instant::now()));
             finished(&a.adapter, |a| async move { a.fetch_headers(&messages).await })
         })
     }
@@ -591,25 +598,52 @@ impl<C: Connector> ProviderAdapter for ConnectedAccounts<C> {
         let account = first.account();
         // With the wait for the connection: new mail shows once this answered.
         let _slow = Slow::after(log::SLOW, "headers_read");
-        let mut first = Box::pin(self.read_headers(account, messages));
-        if let Ok(answer) = tokio::time::timeout(self.patience, &mut first).await {
-            return answer;
-        }
-        // While the account is being opened, that has its own second try.
-        let open = self.lock().contains_key(account);
-        if !open || !self.may_try_again(account) {
-            return first.await;
-        }
-        self.lock().remove(account);
-        let mut second = Box::pin(self.read_headers(account, messages));
-        let (answer, other) = tokio::select! {
-            r = &mut first => (r, second),
-            r = &mut second => (r, first),
+        let reading = Reading::default();
+        let mut first = Box::pin(self.read_headers(account, messages, &reading));
+        let mut left = self.patience;
+        let stuck = loop {
+            if let Ok(answer) = tokio::time::timeout(left, &mut first).await {
+                return answer;
+            }
+            let now = reading.lock().unwrap_or_else(|p| p.into_inner());
+            left = match &*now {
+                // The account is still being opened, which has its own second try.
+                None => self.patience,
+                Some((adapter, since)) => match self.patience.checked_sub(since.elapsed()) {
+                    Some(left) if !left.is_zero() => left,
+                    _ => break adapter.clone(),
+                },
+            };
         };
-        match answer {
-            Err(_) => other.await,
-            ok => ok,
+        // Another call may have replaced that connection, or be about to: then this read only joins it.
+        let current = self.lock().get(account).map(|o| o.adapter.clone());
+        let mut kept = None;
+        if current.is_some_and(|c| Arc::ptr_eq(&c, &stuck)) {
+            if !self.may_try_again(account) {
+                return first.await;
+            }
+            kept = self.lock().remove(account);
         }
+        let mut second = Box::pin(self.read_headers(account, messages, &reading));
+        let (answer, by_first) = tokio::select! {
+            r = &mut first => match r {
+                Ok(_) => (r, true),
+                Err(_) => (second.await, false),
+            },
+            r = &mut second => match r {
+                Ok(_) => (r, false),
+                Err(_) => (first.await, true),
+            },
+        };
+        // It was only slow: without a new one in its place it stays the account's connection.
+        if by_first
+            && answer.is_ok()
+            && let Some(mut old) = kept
+        {
+            old.at = Instant::now();
+            self.lock().entry(*account).or_insert(old);
+        }
+        answer
     }
 
     async fn search(

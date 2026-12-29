@@ -446,8 +446,17 @@ export class MailRuntime {
     if (!(e instanceof ApiError) || (e.status !== 429 && e.status !== 503)) return;
     const pause = Math.max((e.retryAfterSeconds ?? FILL_PAUSE_S) * 1000, this.fillNotBefore - this.now().getTime());
     this.fillNotBefore = this.now().getTime() + pause;
+    this.fillAfterPause();
+  }
+
+  /** One timer for the end of the pause; it looks again when the clock was set back meanwhile. */
+  private fillAfterPause(): void {
     clearTimeout(this.fillTimer);
-    if (!this.stopped) this.fillTimer = setTimeout(() => { if (this.state !== 'offline') this.startFill(); }, Math.min(pause, MAX_TIMEOUT_MS));
+    if (this.stopped) return;
+    this.fillTimer = setTimeout(() => {
+      if (!this.fillReady()) this.fillAfterPause();
+      else if (this.state !== 'offline') this.startFill();
+    }, Math.min(Math.max(this.fillNotBefore - this.now().getTime(), 0), MAX_TIMEOUT_MS));
   }
 
   /** Reads whether the mailbox waits for a new password; once it does not any more, an earlier pause ends too. */

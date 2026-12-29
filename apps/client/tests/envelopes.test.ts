@@ -568,7 +568,11 @@ describe('MailRuntime', () => {
     pass(59);
     await settled();
     expect(b.calls).toHaveLength(3);
+    at.t -= 5_000; // the wall clock is set back
     pass(1);
+    await settled();
+    expect(b.calls).toHaveLength(3);
+    pass(5);
     await settled();
     await rt.fillEnded();
     expect((await s.getMessage(ms[0]?.message_id ?? ''))?.envelope?.snippet).toContain('IŞIK');
