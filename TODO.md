@@ -811,6 +811,7 @@ Full specification per task: [p23-live-acceptance.md](docs/development/live-mvp/
 - [ ] **P23.15 — Web and desktop walks running at once never get the same peer code.** Two processes can read the question file before either appends, so one `CODE yes` confirms both (minor). Kaynak: P23 faz review.
 - [x] **P23.14 — The trial address passed a security review.** [Detail](docs/todo/archive.md).
 - [ ] **P23.20 — A first draft save whose caller is gone leaves one copy.** Seen red: two copies in Drafts, one that no record names. Kritik yol.
+- [ ] **P23.22 — Find why the outgoing card missed a sent mail once.** `app-send-outcome.test.tsx` "offline it waits": one failure in a full run on 2026-12-29, none in 80 repeats, also under load. The test now says what the card and the store held (minor, suspected: a runtime replaced during the send gives no hint).
 - [ ] **P23.21 — Two quiet spots of the draft autosave.** A local save the store refuses says nothing until the next edit (`Composer.tsx`); with `navigator.onLine` false an open draft is not saved at a server on the same device (minor). Kaynak: P23 review.
 - [ ] **P23.19 — An open draft whose save failed reaches the mailbox without another edit.** Desktop step 25: not in Gmail's Drafts after 3 min (F7). Why the first try failed is not known yet; the walk now notes refused, lost and slow requests.
 - [ ] **P23.18 — A draft whose save was cut by closing the app stays one draft.** Desktop step 23 sent the mail once but left its draft in Gmail's Drafts (F6). Kritik yol.
