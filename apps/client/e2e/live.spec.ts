@@ -8,7 +8,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page, type Request } from '@playwright/test';
 import {
   HOST, MAILBOX, OWN, PEER, USER, bodyOf, bulk, changePassword, foldersOf, held, mailPassword, note, openFolder, openInbox,
   refusedLogins, row, seed, startMail, stopMail, tick,
@@ -442,10 +442,39 @@ if (process.env['LIVE_LOCAL'] === '1') {
 const secondsFrom = (since: number) => Math.round((Date.now() - since) / 100) / 10;
 const NOTICE = '.mail-notice [data-action="undo"]';
 
+/**
+ * Notes the changes this page asked the server for that were refused, lost, slow or never answered (P23.19): method, path
+ * without IDs, status and time, no content. A step says only that a mail is not where it should be. Returns what to call at the end.
+ */
+function watchChanges(page: Page): () => void {
+  const open = new Map<Request, number>();
+  let left = 20;
+  const say = (r: Request, how: string) => {
+    if (left-- > 0) noted(`${surface()}: ${r.method()} ${new URL(r.url()).pathname.replace(/[0-9a-f-]{30,}/g, '·')} ${how}`);
+  };
+  const ended = (r: Request, status: string | null) => {
+    const began = open.get(r);
+    if (began === undefined) return;
+    open.delete(r);
+    const s = Math.round(r.timing().responseStart / 100) / 10;
+    if (status !== null || s > 10) say(r, `${status ?? 'answered'} after ${s > 0 ? s : secondsFrom(began)} s`);
+  };
+  page.on('request', (r) => {
+    if (r.method() !== 'GET') open.set(r, Date.now());
+  });
+  page.on('response', (r) => ended(r.request(), r.ok() ? null : String(r.status())));
+  page.on('requestfailed', (r) => ended(r, r.failure()?.errorText ?? 'failed'));
+  return () => {
+    for (const [r, began] of open) say(r, `had no answer for ${secondsFrom(began)} s`);
+    open.clear();
+  };
+}
+
 /** One surface that a step can take off the network and start again. */
 class Screen {
   readonly errors: string[] = [];
   private at: Surface | null = null;
+  private watched: () => void = () => undefined;
 
   get page(): Page {
     if (!this.at) throw new Error('the surface is not open');
@@ -455,9 +484,11 @@ class Screen {
   async open(): Promise<void> {
     this.at = surface() === 'desktop' ? await openDesktop() : await openWeb();
     this.page.on('pageerror', (e) => this.errors.push(e.message));
+    this.watched = watchChanges(this.page);
   }
 
   async close(): Promise<void> {
+    this.watched();
     await this.at?.close();
     this.at = null;
   }
@@ -1030,7 +1061,11 @@ test('25 [W D] a draft survives, and is gone once discarded', async () => {
   await walk(async (s) => {
     await ready(s.page);
     await compose(s.page, { subject, to: peerAddress(), body }, own());
-    await expectPlace(subject, AT.drafts);
+    await expectPlace(subject, AT.drafts).catch(async (e: unknown) => {
+      const said = await s.page.locator('[data-autosave]').first().getAttribute('data-autosave', { timeout: 1_000 }).catch(() => null);
+      noted(`step 25 ${surface()}: not at the provider; the composer says ${said ?? 'nothing'}`);
+      throw e;
+    });
     await openLetter(s.page, a);
     await s.restart();
     await openInbox(s.page);
@@ -1342,7 +1377,9 @@ test('31 [W D] leaving loses nothing, and the mailbox can be removed', async () 
     await s.page.locator('[data-action="settings"]').click();
     await s.page.locator('.settings [data-action="sign-out"]').click();
     const question = s.page.locator('[data-question="sign-out"]');
-    await expect(question.locator('[data-unsent="drafts"]')).toHaveText(`Drafts: ${drafts}`, { timeout: 30_000 });
+    // only those that would be lost: one the provider already has as it is does not count
+    await expect(question.locator('[data-unsent="drafts"]')).toHaveText(/^Drafts: [1-9]\d*$/, { timeout: 30_000 });
+    expect(Number((await question.locator('[data-unsent="drafts"]').textContent())?.replace(/\D/g, ''))).toBeLessThanOrEqual(drafts);
     await question.locator('[data-action="sign-out-cancel"]').click();
     await expect(question).toHaveCount(0);
     await expect(s.page.locator('[data-session="signed-in"]')).toBeVisible();

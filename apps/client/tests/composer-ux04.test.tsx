@@ -266,6 +266,57 @@ describe('autosave', () => {
     await ui.unmount();
   });
 
+  it('a save that did not get through is tried again while the draft stays open, each time later (P23.19)', async () => {
+    const store = await openStore();
+    const { api, ops } = fakeApi();
+    let down = 2;
+    const tries: number[] = [];
+    const create = api.createDraft;
+    api.createDraft = async (a) => {
+      tries.push(Date.now());
+      if (down-- > 0) throw new TypeError('Failed to fetch');
+      return create(a);
+    };
+    const ui = await render({ store: caller(store), accountId: 'acc-1', own: [ME], signature: '', autosave: { api, online: () => true }, autosaveDelayMs: 50, autosaveRetryMs: 100 });
+    await ui.type('#composer-to', 'can@partner.com');
+    await ui.type('#composer-body', 'Merhaba');
+    await until(() => ui.el.querySelector('[data-autosave="failed"]') !== null);
+    expect(ui.text('[data-autosave]')).toBe('Draft saved on this device. Saving to your mailbox failed; it is tried again by itself.');
+    await until(() => ui.el.querySelector('[data-autosave="saved"]') !== null);
+    expect(ops.map((o) => o.op)).toEqual(['create']);
+    expect(ops[0]).toMatchObject({ body: { content: { body_text: 'Merhaba' } } });
+    expect(tries).toHaveLength(3);
+    expect((tries[2] ?? 0) - (tries[1] ?? 0)).toBeGreaterThanOrEqual(200);
+    expect((await store.getDraft(D1))?.provider).toEqual({ revision: 1, saved: (await store.getDraft(D1))?.edit });
+    await ui.unmount();
+  });
+
+  it('the same when the device was offline; not once the draft is closed or edited again (P23.19)', async () => {
+    const store = await openStore();
+    const { api, ops } = fakeApi();
+    let online = false;
+    const ui = await render({ store: caller(store), accountId: 'acc-1', own: [ME], signature: '', autosave: { api, online: () => online }, autosaveDelayMs: 50, autosaveRetryMs: 100 });
+    await ui.type('#composer-body', 'bir');
+    await until(() => ui.el.querySelector('[data-autosave="offline"]') !== null);
+    online = true;
+    await until(() => ops.length === 1);
+    online = false;
+    await ui.type('#composer-body', 'iki');
+    await until(() => ui.el.querySelector('[data-autosave="offline"]') !== null);
+    await ui.type('#composer-body', 'üç');
+    await until(async () => (await store.getDraft(D1))?.body === 'üç');
+    online = true;
+    await until(() => ops.length === 2);
+    expect(ops[1]).toMatchObject({ op: 'update', body: { content: { body_text: 'üç' } } });
+    online = false;
+    await ui.type('#composer-body', 'dört');
+    await until(async () => (await store.getDraft(D1))?.body === 'dört');
+    await ui.unmount();
+    online = true;
+    await new Promise((r) => setTimeout(r, 300));
+    expect(ops).toHaveLength(2); // the runtime saves a closed draft (sync/draftSaves.ts)
+  });
+
   it('a draft changed on another device stops provider autosave instead of overwriting it', async () => {
     const store = await openStore();
     const { api, ops } = fakeApi({ conflictOnUpdate: true });

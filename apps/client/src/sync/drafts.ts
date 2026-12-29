@@ -37,7 +37,7 @@
 import { ApiError, type ApiClient, type Operation } from '../generated/api';
 import type { DraftAttachment, DraftProvider, LocalDraft, SendAnswer, SendOutcome } from '../store/drafts';
 import type { AttachmentApi } from '../composer/attachments';
-import { autosaveProviderDraft, openSaves, providerState } from '../composer/autosave';
+import { type AutosaveResult, autosaveProviderDraft, openSaves, providerState } from '../composer/autosave';
 import type { OpenDrafts } from '../composer/openDrafts';
 
 export type DraftApi = Pick<ApiClient, 'createDraft' | 'getDraft' | 'updateDraft' | 'sendDraft'> & Partial<AttachmentApi>;
@@ -48,6 +48,8 @@ export interface DraftQueue {
   /** The send goes on under a new draft ID; null = it is not queued any more. */
   moveSend(draftId: string, sendKey: string): Promise<LocalDraft | null>;
   recordDraftProvider(draftId: string, provider: DraftProvider, placed?: readonly DraftAttachment[]): Promise<void>;
+  /** The same before a request goes out (P23.18). */
+  noteDraftSave?(draftId: string, provider: DraftProvider, placed?: readonly DraftAttachment[]): Promise<void>;
   pinSendRevision(draftId: string, sendKey: string, revision: number): Promise<number | null>;
   releaseSend(draftId: string, sendKey: string, unpin?: boolean, code?: string | null): Promise<void>;
   /** Resolves to what the answer already says about the send. */
@@ -59,7 +61,7 @@ export interface DraftQueue {
 export interface DraftQueueCaller {
   call(method: 'listDrafts', accountId?: string): Promise<LocalDraft[]>;
   call(method: 'claimSend' | 'moveSend', draftId: string, sendKey: string): Promise<LocalDraft | null>;
-  call(method: 'recordDraftProvider', draftId: string, provider: DraftProvider, placed?: readonly DraftAttachment[]): Promise<void>;
+  call(method: 'recordDraftProvider' | 'noteDraftSave', draftId: string, provider: DraftProvider, placed?: readonly DraftAttachment[]): Promise<void>;
   call(method: 'pinSendRevision', draftId: string, sendKey: string, revision: number): Promise<number | null>;
   call(method: 'releaseSend', draftId: string, sendKey: string, unpin?: boolean, code?: string | null): Promise<void>;
   call(method: 'finishSend', draftId: string, sendKey: string, answer: SendAnswer): Promise<SendOutcome | null>;
@@ -73,6 +75,7 @@ export function storeClientDraftQueue(store: DraftQueueCaller): DraftQueue {
     claimSend: (draftId, sendKey) => store.call('claimSend', draftId, sendKey),
     moveSend: (draftId, sendKey) => store.call('moveSend', draftId, sendKey),
     recordDraftProvider: (draftId, provider, placed) => store.call('recordDraftProvider', draftId, provider, placed),
+    noteDraftSave: (draftId, provider, placed) => store.call('noteDraftSave', draftId, provider, placed),
     pinSendRevision: (draftId, sendKey, revision) => store.call('pinSendRevision', draftId, sendKey, revision),
     releaseSend: (draftId, sendKey, unpin, code) => store.call('releaseSend', draftId, sendKey, unpin, code),
     finishSend: (draftId, sendKey, answer) => store.call('finishSend', draftId, sendKey, answer),
@@ -123,6 +126,8 @@ async function saveDraft(
   store: DraftQueue, api: DraftApi, claimed: LocalDraft, sendKey: string, org: { organizationId?: string }, onMoved: (d: LocalDraft) => void,
 ): Promise<SavedSend | null> {
   let d = claimed;
+  const note = (at: LocalDraft) => (n: AutosaveResult) =>
+    store.noteDraftSave?.(at.draftId, providerState(n, at.edit ?? 0, at.provider), n.attachments ?? []) ?? Promise.resolve();
   for (let moved = false; ; moved = true) {
     let error: unknown;
     if (!d.provider?.conflict) {
@@ -130,6 +135,7 @@ async function saveDraft(
         ...org,
         online: true, // the run just reached the server
         ...openSaves(d.provider),
+        note: note(d),
         onError: (e) => { error = e; },
       });
       if (r.outcome === 'held' && r.revision !== null) return { revision: r.revision, held: true };

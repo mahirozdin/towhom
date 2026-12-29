@@ -1411,7 +1411,13 @@ async fn a_throttling_answer_ends_the_short_rounds_for_a_while() {
         "NO [THROTTLED] slow down".to_owned(),
     ));
     adapter.watch_closely(true);
+    domain::log::start_capture();
     assert_eq!(adapter.wait_for_change(ROUND * 6).await, Ok(false));
+    // L19: whoever runs the server can see that the provider asked for patience; nothing but that is written.
+    assert_eq!(
+        domain::log::finish_capture(),
+        [r#"{"level":"warn","event":"provider.throttled"}"#]
+    );
     assert_eq!((count(&srv, "IDLE"), count(&srv, "NOOP")), (2, 1));
     assert!(adapter.throttled_until().is_some());
     // The connection is kept: signing in again would not be patient.

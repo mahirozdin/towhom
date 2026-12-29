@@ -48,6 +48,7 @@ use std::time::{Duration, Instant};
 
 use domain::capability::SentCopy;
 use domain::id::{FolderId, OperationId};
+use domain::log;
 use domain::mail::{MessageFlags, normalize_message_id};
 use domain::provider::{ImapKey, OpaqueId};
 use egress::{EgressGuard, Resolve};
@@ -1059,6 +1060,7 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
     /// The server asked for patience: no short rounds for [`AdapterConfig::calm`].
     fn note_throttled(&self, e: &ImapError) {
         if *e == ImapError::Throttled {
+            log::emit(&log::Event::new(log::Level::Warn, "provider.throttled"));
             *self.calm_until.lock().unwrap_or_else(|e| e.into_inner()) =
                 Some(Instant::now() + self.config.calm);
         }

@@ -87,7 +87,7 @@ import { AiPanel } from '../ai/AiPanel';
 import type { AiApply, AiSource } from '../ai/aiPanel';
 import { type OriginalAddresses, type SendReview, replyAllRecipients, sendReview } from '../../composer/guards';
 import { type PasteResult, inlineForSend, outgoingHtml, sanitizePlainPaste } from '../../composer/paste';
-import { AUTOSAVE_DELAY_MS, type AutosaveApi, type AutosaveOutcome, type AutosaveResult, autosaveProviderDraft, providerState } from '../../composer/autosave';
+import { AUTOSAVE_DELAY_MS, type AutosaveApi, type AutosaveOutcome, type AutosaveResult, autosaveProviderDraft, providerState, retrySoon } from '../../composer/autosave';
 import {
   type ReplyContext, composeBody, normalizeSignature, quotedHistory, replyFieldsSubject, replyRecipients, signatureSetting,
 } from '../../composer/reply';
@@ -523,7 +523,7 @@ function SendTimeDialog({ schedule, onClose }: { schedule: ComposerSchedule; onC
 }
 
 /** What the last autosave did: the local draft only, or the provider draft too, or why not. */
-export type AutosaveNote = 'local' | AutosaveOutcome;
+export type AutosaveNote = 'local' | 'tooLarge' | AutosaveOutcome;
 
 const TITLE: Record<NonNullable<ComposerViewProps['mode']>, MessageKey> = {
   new: 'mail.compose.new', reply: 'mail.compose.title.reply', replyAll: 'mail.compose.title.replyAll', forward: 'mail.compose.title.forward',
@@ -935,6 +935,8 @@ export interface ComposerProps {
   };
   /** P12.01: idle time before autosave (default 2 s). */
   autosaveDelayMs?: number;
+  /** Pause before a save that did not get through is tried again (tests). */
+  autosaveRetryMs?: number;
   /**
    * P12.10: Send later, with the user's working hours for the suggestions (null = not set or not loaded); omitted =
    * no send-time choice. `now` is the clock (tests).
@@ -998,7 +1000,7 @@ function startStatus(draft?: LocalDraft): ComposerStatus {
 
 export function Composer({
   store, accountId: givenAccount, draft, draftId: givenId, initial, ai, newId = newDraftId, onQueued, onHeld, own: ownProp, replyAllOf, messageLimitBytes,
-  undoSendSeconds: undoProp, reply: givenReply, rest, signature: signatureProp, autosave, autosaveDelayMs = AUTOSAVE_DELAY_MS, schedule,
+  undoSendSeconds: undoProp, reply: givenReply, rest, signature: signatureProp, autosave, autosaveDelayMs = AUTOSAVE_DELAY_MS, autosaveRetryMs, schedule,
   richEditor, senders, mailboxes, onMoved, onDiscarded, handle, sendAt: startSendAt = null, window: frame, failure,
 }: ComposerProps) {
   const t = useT();
@@ -1066,6 +1068,8 @@ export function Composer({
   const providerParts = useRef(new Map<string, DraftAttachment['part']>());
   // P12 review r2: the save whose turn came during a send; it runs if the message comes back instead of being queued.
   const providerHeld = useRef<(() => Promise<void>) | null>(null);
+  /** Ends the wait for another try of a save that did not get through (P23.19). */
+  const providerRetry = useRef<() => void>(() => undefined);
   const dirty = useRef(false);
   // The user's changes, numbered as they happen; the state is the number of the last one this render shows.
   const changes = useRef(0);
@@ -1407,6 +1411,7 @@ export function Composer({
       document.removeEventListener('visibilitychange', hidden);
       window.removeEventListener('pagehide', now);
       gone.current = true;
+      providerRetry.current();
       if (writing.current !== draftId) { // it goes on under another ID, which has its text
         void providerTurn.current.then(release, release);
         return;
@@ -1598,6 +1603,8 @@ export function Composer({
         if (writing.current !== draftId) return; // moved to another mailbox meanwhile
         const turn = ++providerNewest.current;
         const stopped = providerStopped.current;
+        providerRetry.current();
+        let tries = 0;
         const run = async () => {
           if (turn !== providerNewest.current) return; // a newer save is waiting and holds the later content
           if (providerStopped.current && !stopped) return; // stopped while this one waited: keep that note shown
@@ -1629,6 +1636,7 @@ export function Composer({
               unresolved: providerUnresolved.current,
               lost: providerLost.current,
               lostSaves: providerLostSaves.current,
+              note: (n) => store.call('noteDraftSave', draftId, providerState(n, local?.edit ?? 0, before), n.attachments ?? []),
             });
             const reached = providerState(done, local?.edit ?? 0, before);
             if (writing.current === draftId) providerSaved.current = reached;
@@ -1652,7 +1660,12 @@ export function Composer({
             }));
           }
           if (r.outcome === 'conflict' || r.outcome === 'held') providerStopped.current = true;
-          setAutosaveNote(r.outcome);
+          setAutosaveNote(r.tooLarge ? 'tooLarge' : r.outcome);
+          if ((r.outcome === 'failed' || r.outcome === 'offline') && !r.tooLarge && !gone.current && turn === providerNewest.current) {
+            providerRetry.current = retrySoon(() => {
+              providerTurn.current = providerTurn.current.then(run).catch(() => undefined);
+            }, tries++, autosaveRetryMs);
+          }
         };
         providerTurn.current = providerTurn.current.then(run).catch(() => undefined);
       }, () => {

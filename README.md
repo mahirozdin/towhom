@@ -5,9 +5,11 @@
 One fast, AI-native email client for all of your accounts — open source, self-hostable, and an auditable gateway
 for AI agents.
 
-> **Status: design / pre-alpha.** This repository currently contains the product blueprint, architecture
-> documents, Architecture Decision Records (ADRs) and the task plan. There is no working software yet, and no
-> benchmark has been measured. Everything below describes what ToWhom is designed to be.
+> **Status: pre-alpha.** The backend, the web client and the desktop app work together and can be
+> [self-hosted](docs/self-hosting/deployment.md). Their acceptance steps passed on a real Gmail account on 2026-12-29, on
+> the web and on the Linux desktop ([record](docs/quality/live-acceptance.md)). Not there yet: the decision model, so the
+> Important view stays hidden; mobile apps tried on a device; a published release. Do not make it your only mail client.
+> The text below describes what ToWhom is designed to be.
 
 ## What ToWhom is
 

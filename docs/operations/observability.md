@@ -43,6 +43,8 @@ Backend logs and telemetry are allowlisted, not redacted after the fact (I-10, I
   long it took; no argument, account or message. A large attachment can cause one; many short commands point to a slow provider.
   The API also names two steps of several commands, waits included: `account_open` (sign-in and folder list) and
   `headers_read` (sender and subject of new mail).
+- `provider.throttled` (P23.03): the mail provider asked for patience (IMAP `THROTTLED`); the account gets no short rounds for
+  5 minutes. No account or server text.
 
 ## Metrics
 

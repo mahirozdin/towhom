@@ -1,6 +1,6 @@
 # Sync and message operations
 
-> Last updated: 2026-12-29 — P23.17, P22.45, P22.39, P23.06, P22.36, P22.34, P22.33, P22.32, P20.31, P20 root cause
+> Last updated: 2026-12-29 — P23.18, P23.17, P22.45, P22.39, P23.06, P22.36, P22.34, P22.33, P22.32, P20.31, P20 root cause
 > Source: blueprint §8.1–§8.6 · Owner of: the two sync planes, initial and delta sync, jobs/idempotency, offline commands and conflicts, sending/scheduled send/snooze, local cache/search/threading/attachments
 
 Related decisions: [ADR-0006 canonical IDs, threading, draft and sync protocol](../adr/0006-canonical-ids-threading-sync-protocol.md) ·
@@ -304,15 +304,25 @@ Acceptance: E04 (offline + reconnect) in [acceptance-matrix.md](../quality/accep
 - **Who saves it (P21.05):** an open composer owns its draft (`OpenDrafts.own`) and saves it itself. Every run that reached
   the server saves the drafts that are due and that nobody has open ([`sync/draftSaves.ts`](../../apps/client/src/sync/draftSaves.ts)), beside the
   runs, so a large file never holds up the next action. Saves of one draft run one after the other. One that failed waits
-  1 min, doubled up to 1 h, or until the draft changes.
+  1 min, doubled up to 1 h, or until the draft changes. An open composer tries a save that did not get through again after
+  10 s, doubled up to 5 min, or as soon as the device is online (P23.19): before, it waited for the next edit, so an open
+  draft could stay on this device only (F7). One too large for the mailbox is not tried again and says so.
 - **An update whose answer is lost (P21.15)** is not another device's edit. The backend commits, with every revision an edit
   or an upload makes, the SHA-256 of the request that made it (`draft_upload_marks`: member, key, draft and base revision; an
-  edit's text is not in it), and finishes a save its caller hung up on, so no second copy stays in the provider's Drafts.
+  edit's text is not in it), and finishes a save its caller hung up on, the first one of a draft too (P23.20), so no second copy stays in the provider's Drafts.
   `GET /v1/drafts/{id}?save_key=<its Idempotency-Key>` names the parts of the current copy only when that update made it. The
   client asks at once, else before the next save (`provider.lostSaves` keeps the keys until a save gets its answer, because a
   late one may still arrive), and goes on from that revision under the same draft ID, also for a queued send. Without that
-  proof a copy that moved stays a conflict. An app closed while its update is on the way has not kept the key: a conflict then.
-- **Writers of one draft take turns (P21.16).** An update, upload, approval edit, delete or send of a draft waits in the API
+  proof a copy that moved stays a conflict.
+- **An app that ends during a save (P23.18)** goes on with its own copy too. Before each update and upload the client notes
+  what an answer would settle (`noteDraftSave`: the known revision, the key of the update, the file of the upload and where
+  the copy holds the others) in the small table `draft_saves`, sealed and without file bytes. The next write of the draft takes
+  the note into the draft; if there was none, the next start finds it and settles the save as above. Before, a save cut
+  between two files was taken for another device's: the send went on under a new ID and the first draft stayed in the
+  provider's Drafts (F6). An upload the backend finishes only after the start is settled by its key once the next update is
+  refused. Known limit: a file removed from the draft while the file before it uploads, and the app closed during its own
+  upload, still ends as a conflict, because its bytes are gone. Tests: `draft-saves.test.ts`, "the app is closed during a save".
+- **Writers of one draft take turns (P21.16).** A first save (P23.20), update, upload, approval edit, delete or send of a draft waits in the API
   process (`DraftTurns`) until a running save of it is recorded, also one whose caller hung up. So a retry sent meanwhile is
   a conflict before anything is written, and a delete takes the copy the save made. Two processes can still save at once:
   the store lets one win, and the other moves its own copy to Trash (best effort). It leaves that copy in Drafts when a send

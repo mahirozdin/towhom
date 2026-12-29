@@ -144,6 +144,51 @@ export interface DraftProvider {
   lostSaves?: readonly LostSave[];
 }
 
+type Placed = Pick<DraftAttachment, 'key' | 'part'>;
+
+/** P23.18: a save on its way to the provider, as `DraftProvider` tells it, without the bytes of any file. */
+export interface DraftSaveNote {
+  provider: DraftProvider;
+  /** Where the provider's copy holds the files. */
+  placed: Placed[];
+}
+
+/** `a` without its bytes. */
+export function bare(a: DraftAttachment): DraftAttachment {
+  const { data: _data, ...rest } = a;
+  void _data;
+  return rest;
+}
+
+export function saveNote(provider: DraftProvider, placed: readonly Placed[]): DraftSaveNote {
+  const { lost, ...rest } = provider;
+  return {
+    provider: { ...rest, ...(lost ? { lost: { ...bare(lost), beside: lost.beside.map(bare) } } : {}) },
+    placed: placed.map(({ key, part }) => ({ key, ...(part ? { part } : {}) })),
+  };
+}
+
+/** `list` with where the provider's copy holds its files. */
+export function placedAt(list: readonly DraftAttachment[] | undefined, placed: readonly Placed[]): DraftAttachment[] | undefined {
+  const at = new Map(placed.map((a) => [a.key, a.part] as const));
+  return list?.map((a) => {
+    const part = at.get(a.key);
+    return part ? { ...a, part } : a;
+  });
+}
+
+/** `d` with the note of the save that was on its way when the app ended. */
+export function withSaveNote(d: LocalDraft, note: DraftSaveNote): LocalDraft {
+  const { lost, unresolved, ...rest } = note.provider;
+  const attachments = placedAt(d.attachments, note.placed);
+  const file = lost && (d.attachments?.find((a) => a.key === lost.key) ?? (d.provider?.lost?.key === lost.key ? d.provider.lost : undefined));
+  return {
+    ...d, ...(attachments ? { attachments } : {}),
+    // The upload is asked for again with its bytes; without them it cannot be settled.
+    provider: { ...rest, ...(unresolved && lost && file?.data !== undefined ? { unresolved, lost: { ...lost, data: file.data } } : {}) },
+  };
+}
+
 export interface LocalDraft extends DraftInput {
   status: DraftStatus;
   /** P21.05: number of the content; grows with every save that changes it. */

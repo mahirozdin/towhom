@@ -89,6 +89,10 @@ describe('the mail tree follows the account list by itself (P20.05b)', () => {
   it('a mailbox connected in onboarding is there when the mail opens, without a tick', async () => {
     const b = await open([]);
     expect(b.el.querySelector('[data-screen="onboarding"]')).not.toBeNull();
+    // Without a mailbox these answer 404 (L17): nothing asks for them before there is one, then each is read once.
+    const asked = () => ['/v1/reminders', '/v1/sends/scheduled', '/v1/me/working-hours'].map((p) => b.seen.filter((s) => s.path.split('?')[0] === p).length);
+    await b.settle();
+    expect(asked()).toEqual([0, 0, 0]);
     await b.click('Gmail');
     await b.type('#gmail-email', 'ayse@gmail.com');
     await b.submit('#gmail-email');
@@ -101,9 +105,13 @@ describe('the mail tree follows the account list by itself (P20.05b)', () => {
     await b.until(() => (b.el.textContent ?? '').includes('Step 4 of 4'));
     await b.settle();
     expect(b.seen.filter((s) => s.path === '/v1/accounts' && s.method === 'GET').length).toBe(before + 1);
+    expect(asked()).toEqual([0, 0, 0]);
     await b.click('Continue to your inbox');
     await b.until(() => b.tree().includes(ACC2));
     expect(b.tree()).toEqual([ACC2]);
+    await b.until(() => asked().every((n) => n > 0));
+    await b.settle();
+    expect(asked()).toEqual([1, 1, 1]);
     expect(b.seen.filter((s) => s.path === '/v1/accounts' && s.method === 'GET').length).toBe(before + 1);
   });
 

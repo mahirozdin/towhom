@@ -2569,6 +2569,46 @@ async fn a_dropped_connection_does_not_leave_a_save_half_done() {
     assert!(text_of(&e.raw(D1).await).contains("kopan bağlantı"));
 }
 
+/// P23.20: the first save of a draft whose caller is gone (the app was closed, the network changed) is finished too. The
+/// client asks again with the same draft ID meanwhile: it waits, is told that the draft exists, and there is one copy.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_first_save_whose_caller_is_gone_leaves_one_copy() {
+    let e = env().await;
+    let org = Some(ORG_A);
+    // Reads go on, a new row waits: the provider has the copy, the store does not know it yet.
+    let held =
+        e.f.exec_held("LOCK TABLE provider_drafts IN EXCLUSIVE MODE")
+            .await;
+    let made = create(D1, ACCT_A, content(&[RECIPIENT], SUBJECT, BODY));
+    let first = wire::create_draft_request("c-1", None, org, &made);
+    let wait = std::time::Duration::from_secs(2);
+    let gone = tokio::time::timeout(wait, call(&e.app, first, U_OWNER_A)).await;
+    assert!(gone.is_err(), "the save waited for the store");
+    assert_eq!(e.mail.draft_count(ORG_A, ACCT_A), 1);
+
+    let again = wire::create_draft_request("c-2", None, org, &made);
+    let app = e.app.clone();
+    let second = tokio::spawn(async move { call(&app, again, U_OWNER_A).await });
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    assert!(!second.is_finished(), "it waits for the running save");
+    assert_eq!(e.mail.draft_count(ORG_A, ACCT_A), 1, "no second copy");
+    held.rollback().await.expect("unlock");
+    let r = tokio::time::timeout(std::time::Duration::from_secs(20), second)
+        .await
+        .expect("answered once the save is done")
+        .expect("join");
+    let code = r.code();
+    assert_eq!((r.status, code.as_str()), (409, "conflict"), "{}", r.show());
+    let r = call(
+        &e.app,
+        wire::get_draft_request(D1, None, None, org),
+        U_OWNER_A,
+    )
+    .await;
+    assert_eq!(r.json()["revision"], 1, "{}", r.show());
+    assert_eq!(e.mail.draft_count(ORG_A, ACCT_A), 1);
+}
+
 /// P21.16: what a second request finds while a save of the draft is still running: the provider has the new copy, the
 /// store does not know it yet, and the caller of the save is gone. Returns the answer to `request`, sent meanwhile.
 async fn during_a_running_save(e: &Env, key: &str, base: i64, request: wire::Request) -> Reply {

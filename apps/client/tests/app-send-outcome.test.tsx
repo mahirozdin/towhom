@@ -103,7 +103,10 @@ function hands(app: MountedApp, server: SendServer) {
   const has = (selector: string) => app.el.querySelector(selector) !== null;
   const shown = async (selector: string, there = true) => {
     for (let i = 0; i < 4 && has(selector) !== there; i++) await app.until(() => has(selector) === there);
-    expect(has(selector), selector).toBe(there);
+    // What there was instead: this test failed once in a full run and in none of 80 repeats (P23.22).
+    const states = [...app.el.querySelectorAll('.outgoing [data-send]')].map((x) => x.getAttribute('data-send'));
+    const stored = has(selector) === there ? [] : (await drafts()).map((d) => `${d.status}${d.waiting ? ', waiting' : ''}`);
+    expect(has(selector), `${selector}; shown: ${states.join(', ') || 'nothing'}; stored: ${stored.join('; ') || 'nothing'}`).toBe(there);
   };
   const tap = async (selector: string) => {
     await shown(selector);

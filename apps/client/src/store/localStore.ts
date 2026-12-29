@@ -36,7 +36,7 @@ import type { MailActionRequest } from '../generated/api';
 import { isDraftId, newDraftId } from '../composer/draftId';
 import {
   checkDraft, checkSendable, claimLive, DELETE_UNDO_MS, DraftError, holdRunning, holdUnstarted, MAX_SEND_HOLD_MS, sameContent, type DraftAttachment, type DraftInput, type DraftProvider,
-  type LocalDraft, NO_SEND, type SendAnswer, sendOutcome, type SendOutcome,
+  type DraftSaveNote, type LocalDraft, NO_SEND, placedAt, saveNote, type SendAnswer, sendOutcome, type SendOutcome, withSaveNote,
 } from './drafts';
 import {
   checkClassification, importanceOf, inboxWhere, type ClassificationInput, type Importance, type ImportanceDecision, type InboxCounts, type InboxQuery,
@@ -185,8 +185,9 @@ function newCopy(d: LocalDraft): LocalDraft {
   return { ...rest, draftId: newDraftId(), edit: 1, ...(files ? { attachments: files } : {}) };
 }
 
-/** A draft with the end of its Undo Send window, while that stands beside it (P22.16). */
-const SELECT_DRAFT = 'SELECT draft_id, content, (SELECT h.send_after FROM send_holds h WHERE h.draft_id = local_drafts.draft_id) FROM local_drafts';
+/** A draft with what stands beside it: the end of its Undo Send window (P22.16), a save on its way (P23.18). */
+const SELECT_DRAFT = `SELECT draft_id, content, (SELECT h.send_after FROM send_holds h WHERE h.draft_id = local_drafts.draft_id),
+  (SELECT s.note FROM draft_saves s WHERE s.draft_id = local_drafts.draft_id) FROM local_drafts`;
 
 /** A UUID of any version (a draft ID the store may have to re-key, P16.25); other local IDs are left alone. */
 const LEGACY_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -1236,12 +1237,19 @@ export class LocalStore {
     return this.serial(async () => {
       const prev = await this.readDraft(draftId);
       if (!prev) return;
-      const at = new Map(placed.map((a) => [a.key, a.part] as const));
-      const attachments = prev.attachments?.map((a) => {
-        const part = at.get(a.key);
-        return part ? { ...a, part } : a;
-      });
+      const attachments = placedAt(prev.attachments, placed);
       await this.writeDraft({ ...prev, provider, ...(attachments ? { attachments } : {}) });
+    });
+  }
+
+  /**
+   * P23.18: the same before a request of that save goes out. Should the app end before the answer, the next save knows
+   * by it that what the provider holds is this device's own. An unknown draft is ignored.
+   */
+  noteDraftSave(draftId: string, provider: DraftProvider, placed: readonly Pick<DraftAttachment, 'key' | 'part'>[] = []): Promise<void> {
+    return this.serial(async () => {
+      const note = await sealJson(this.keys, `draft_saves:${draftId}`, saveNote(provider, placed));
+      run(this.db, 'INSERT OR REPLACE INTO draft_saves (draft_id, note) SELECT draft_id, ? FROM local_drafts WHERE draft_id = ?', [note, draftId]);
     });
   }
 
@@ -1790,8 +1798,10 @@ export class LocalStore {
   }
 
   /** A row of SELECT_DRAFT. */
-  private async openDraft([id, blob, sendAfter]: unknown[]): Promise<LocalDraft> {
-    const d = await unsealJson<LocalDraft>(this.keys, `local_drafts:${String(id)}`, asBytes(blob) ?? new Uint8Array());
+  private async openDraft([id, blob, sendAfter, saving]: unknown[]): Promise<LocalDraft> {
+    let d = await unsealJson<LocalDraft>(this.keys, `local_drafts:${String(id)}`, asBytes(blob) ?? new Uint8Array());
+    const note = asBytes(saving);
+    if (note) d = withSaveNote(d, await unsealJson<DraftSaveNote>(this.keys, `draft_saves:${String(id)}`, note));
     return typeof sendAfter === 'string' ? { ...d, sendAfter } : d;
   }
 
@@ -1811,6 +1821,7 @@ export class LocalStore {
         ON CONFLICT (draft_id) DO UPDATE SET content = excluded.content, updated_at = excluded.updated_at`,
       [d.draftId, d.accountId, blob, d.updatedAt]);
       run(this.db, 'DELETE FROM send_holds WHERE draft_id = ?', [d.draftId]); // `d` holds its time now
+      run(this.db, 'DELETE FROM draft_saves WHERE draft_id = ?', [d.draftId]); // and what was noted
     });
   }
 

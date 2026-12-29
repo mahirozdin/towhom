@@ -2,15 +2,16 @@
 // P21.05: drafts that no composer holds reach the provider's Drafts (src/sync/draftSaves.ts, docs/architecture/sync.md
 // "Drafts"). Expected: only an editable draft whose content the provider lacks and whose addresses are whole; never one
 // a composer owns; a refused save waits, a changed text does not; one changed elsewhere is never written over.
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { AutosaveApi } from '../src/composer/autosave';
 import { newDraftId } from '../src/composer/draftId';
 import { OpenDrafts } from '../src/composer/openDrafts';
 import { ApiError } from '../src/generated/api';
-import { type DraftInput, MAX_RECIPIENTS, typedRecipients } from '../src/store/drafts';
+import { type DraftAttachment, type DraftInput, MAX_RECIPIENTS, SEND_CLAIM_MS, typedRecipients } from '../src/store/drafts';
 import { MemoryKeyStore } from '../src/store/keyStore';
 import { LocalStore } from '../src/store/localStore';
 import { DraftSaver } from '../src/sync/draftSaves';
+import { dispatchPendingSends, storeClientDraftQueue } from '../src/sync/drafts';
 import { account, memDb } from './store-support';
 
 const ACC = '01900000-0000-7000-8000-00000001a001';
@@ -211,5 +212,192 @@ describe('recipients as typed (P21.05)', () => {
     await expect(s.store.queueSend(ID)).rejects.toMatchObject({ problem: 'too_many_recipients' });
     await s.store.saveDraft(text('yarım', typedRecipients({ to: 'a@x.org, half@', cc: '', bcc: '' })));
     await expect(s.store.queueSend(ID)).rejects.toMatchObject({ problem: 'bad_address' });
+  });
+});
+
+/**
+ * P23.18: the app is closed (or killed) while a save is on its way. The backend finishes that request, this device never
+ * reads the answer. Expected: the next start goes on with the same draft, because what the backend holds is this device's
+ * own; before, it took it for another editor's, sent the text under a new ID and left the old draft at the provider.
+ */
+describe('the app is closed during a save (P23.18)', () => {
+  const file = (name: string): DraftAttachment => ({ key: `k-${name}`, name, type: 'text/plain', size: 3, data: btoa(name.slice(0, 3)) });
+
+  async function device() {
+    const at = { db: await memDb(), profile: { instanceId: 'https://x.example', organizationId: 'o' }, keyStore: new MemoryKeyStore() };
+    const server = { revision: 0, body: '', parts: [] as string[], madeBy: '', uploads: new Map<string, unknown>(), ops: [] as string[] };
+    /** The next request of this kind is never answered; `arrives`: the backend does it all the same. */
+    const cut = { op: '', arrives: true as boolean | 'late' };
+    /** Requests the backend is still working on: done just before it takes the next update. */
+    const late: (() => unknown)[] = [];
+    const answer = () => ({
+      draft_id: ID, account_id: ACC, revision: server.revision, held: false,
+      attachments: server.parts.map((filename, i) => ({ part_id: String(i + 2), filename, content_type: 'text/plain', size: 3 })),
+    });
+    const conflict = () => new ApiError({ status: 409, code: 'conflict', message: '', retryable: false } as never);
+    const request = async (op: string, run: () => unknown): Promise<never> => {
+      if (cut.op !== op) return run() as never;
+      cut.op = '';
+      if (cut.arrives === 'late') late.push(run);
+      else if (cut.arrives) run();
+      return new Promise<never>(() => undefined);
+    };
+    const kept = (refs: { source: string; part_id: string }[] | undefined) => (refs ?? []).map((r) => server.parts[Number(r.part_id) - 2] ?? '?');
+    const api: AutosaveApi = {
+      createDraft: ({ body }) => request('create', () => {
+        server.ops.push('create');
+        if (server.revision > 0) throw conflict();
+        Object.assign(server, { revision: 1, body: body.content.body_text });
+        return answer();
+      }),
+      getDraft: async ({ saveKey }) => {
+        const { attachments, ...bare } = answer();
+        return saveKey === server.madeBy ? { ...bare, attachments } : bare;
+      },
+      updateDraft: ({ body, idempotencyKey }) => request('update', () => {
+        for (const run of late.splice(0)) run();
+        server.ops.push(`update ${body.base_revision}`);
+        if (body.base_revision !== server.revision) throw conflict();
+        Object.assign(server, { revision: server.revision + 1, body: body.content.body_text, madeBy: idempotencyKey, parts: kept(body.attachments as never) });
+        return answer();
+      }),
+      addDraftAttachment: ({ baseRevision, idempotencyKey, attachmentName }) => request('upload', () => {
+        const done = server.uploads.get(idempotencyKey);
+        if (done) return done;
+        server.ops.push(`upload ${decodeURIComponent(attachmentName ?? '')} ${baseRevision}`);
+        if (baseRevision !== server.revision) throw conflict();
+        server.revision += 1;
+        server.parts.push(decodeURIComponent(attachmentName ?? ''));
+        server.madeBy = '';
+        server.uploads.set(idempotencyKey, answer());
+        return answer();
+      }),
+    };
+    const settled = async () => { for (let i = 0; i < 40; i++) await new Promise((res) => setTimeout(res, 1)); };
+    /** Opens the app; what ran before gets no answer any more. */
+    const start = async () => {
+      const store = await LocalStore.open(at);
+      await store.upsertAccount(account(ACC));
+      const call = (m: string, ...a: unknown[]) => (store[m as 'listDrafts'] as (...x: unknown[]) => Promise<unknown>).apply(store, a);
+      const saver = new DraftSaver({ api, store: { call } as never, open: new OpenDrafts(), accountId: ACC, now: () => new Date() });
+      return { store, call, save: async () => { saver.start(); await settled(); } };
+    };
+    return { server, cut, start, api, settled };
+  }
+
+  it.each([true, false])('during the upload after the first save (it arrived: %s)', async (arrives) => {
+    const d = await device();
+    const before = await d.start();
+    await before.store.saveDraft(text('bir', { attachments: [file('a.txt'), file('b.txt')] }));
+    Object.assign(d.cut, { op: 'upload', arrives });
+    await before.save();
+    const after = await d.start();
+    await after.save();
+    const kept = await after.store.getDraft(ID);
+    expect(kept?.provider).toEqual({ revision: d.server.revision, saved: 1 });
+    expect(d.server.parts).toEqual(['a.txt', 'b.txt']);
+    expect(kept?.attachments?.map((a) => a.part?.revision)).toEqual([d.server.revision, d.server.revision]);
+    expect((await after.store.queueSend(ID)).draftId).toBe(ID); // the draft at the provider is the one that is sent
+  });
+
+  it.each([false, true])('during an upload the backend finishes only after the start (closed again meanwhile: %s)', async (again) => {
+    const d = await device();
+    const before = await d.start();
+    await before.store.saveDraft(text('bir', { attachments: [file('a.txt'), file('b.txt')] }));
+    Object.assign(d.cut, { op: 'upload', arrives: 'late' });
+    await before.save();
+    let after = await d.start();
+    if (again) {
+      Object.assign(d.cut, { op: 'update', arrives: 'late' });
+      await after.save();
+      after = await d.start();
+    }
+    await after.save();
+    expect((await after.store.getDraft(ID))?.provider).toEqual({ revision: d.server.revision, saved: 1 });
+    expect(d.server.parts).toEqual(['a.txt', 'b.txt']);
+  });
+
+  it('the bytes of a file are not copied to the store for a note', async () => {
+    const d = await device();
+    const app = await d.start();
+    await app.store.saveDraft(text('bir', { attachments: [file('a.txt'), file('b.txt')] }));
+    const notes: string[] = [];
+    const call = (m: string, ...a: unknown[]) => {
+      if (m === 'noteDraftSave') notes.push(JSON.stringify(a));
+      return app.call(m, ...a);
+    };
+    new DraftSaver({ api: d.api, store: { call } as never, open: new OpenDrafts(), accountId: ACC, now: () => new Date() }).start();
+    await d.settled();
+    expect(d.server.parts).toEqual(['a.txt', 'b.txt']);
+    expect(notes).toHaveLength(2);
+    for (const n of notes) expect(n).not.toContain('"data"');
+  });
+
+  it('during the save of a changed text, and the text changes again after the start', async () => {
+    const d = await device();
+    const before = await d.start();
+    await before.store.saveDraft(text('bir', { attachments: [file('a.txt')] }));
+    await before.save();
+    await before.store.saveDraft(text('iki', { attachments: [file('a.txt')] }));
+    d.cut.op = 'update';
+    await before.save();
+    expect(d.server.body).toBe('iki');
+    const after = await d.start();
+    await after.store.saveDraft(text('üç', { attachments: [file('a.txt')] }));
+    await after.save();
+    expect((await after.store.getDraft(ID))?.provider).toEqual({ revision: d.server.revision, saved: 3 });
+    expect([d.server.body, d.server.parts]).toEqual(['üç', ['a.txt']]);
+  });
+
+  it('during the upload of a file added later', async () => {
+    const d = await device();
+    const before = await d.start();
+    await before.store.saveDraft(text('bir', { attachments: [file('a.txt')] }));
+    await before.save();
+    const placed = (await before.store.getDraft(ID))?.attachments ?? [];
+    await before.store.saveDraft(text('iki', { attachments: [...placed, file('b.txt')] }));
+    d.cut.op = 'upload';
+    await before.save();
+    const after = await d.start();
+    await after.save();
+    expect((await after.store.getDraft(ID))?.provider).toEqual({ revision: d.server.revision, saved: 2 });
+    expect([d.server.body, d.server.parts]).toEqual(['iki', ['a.txt', 'b.txt']]);
+  });
+
+  it('while a queued send saves its draft: one draft, sent once', async () => {
+    const d = await device();
+    const before = await d.start();
+    await before.store.saveDraft(text('bir', { attachments: [file('a.txt')] }));
+    await before.store.queueSend(ID);
+    d.cut.op = 'upload';
+    const sent: string[] = [];
+    const api = { ...d.api, sendDraft: async (o: { draftId: string }) => { sent.push(o.draftId); return { operation_id: 'op', status: 'accepted' } as never; } };
+    void dispatchPendingSends(storeClientDraftQueue({ call: before.call } as never), api, { accountId: ACC });
+    await d.settled();
+    expect(sent).toEqual([]);
+    const after = await d.start();
+    // The claim of the page that ended runs out first.
+    const row = await after.store.getDraft(ID);
+    vi.useFakeTimers({ now: Date.parse(row?.claimedAt ?? '') + SEND_CLAIM_MS + 1000, toFake: ['Date'] });
+    try {
+      await dispatchPendingSends(storeClientDraftQueue({ call: after.call } as never), api, { accountId: ACC });
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(sent).toEqual([ID]);
+    expect(d.server.parts).toEqual(['a.txt']);
+  });
+
+  it('one that another device changed meanwhile is still a conflict', async () => {
+    const d = await device();
+    const before = await d.start();
+    await before.store.saveDraft(text('bir', { attachments: [file('a.txt')] }));
+    d.cut.op = 'upload';
+    await before.save();
+    Object.assign(d.server, { revision: 7, body: 'başka', uploads: new Map() });
+    const after = await d.start();
+    await after.save();
+    expect((await after.store.getDraft(ID))?.provider).toMatchObject({ conflict: true });
+    expect(d.server.body).toBe('başka');
   });
 });
