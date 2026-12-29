@@ -1,6 +1,6 @@
 # P24 — Shared boxes and the sidebar: task specifications
 
-> Last updated: 2026-12-29 — P24.00
+> Last updated: 2026-12-29 — P24.05, P24.00
 > Source: owner decisions of 2026-12-29 ([KR46–KR51](../../reference/decisions.md#owner-decisions-after-the-blueprint)); [folders](../../product/folders.md); [ADR-0019](../../adr/0019-virtual-boxes-never-mutate-provider.md), [ADR-0031](../../adr/0031-gmail-one-message-one-row.md), [ADR-0037](../../adr/0037-user-folders-and-filters.md); code reading at `5ab2953c` · Owner of: the task specifications P24.01–P24.08, the meaning of shared Archive, Spam and Trash, the merge key of provider folders, the order of the sidebar in P24
 
 After P24 the user no longer walks through accounts: Archive, Spam and Trash are one row each, provider folders of the same name are one
@@ -348,10 +348,12 @@ message archived from Spam or `Faturalar` would stay there until the next sync.
 | 10a | Spam | Delete | leaves | leaves | leaves |
 | 11 | Trash | Move to Inbox | leaves | leaves | leaves |
 | 12 | Any | Star, read, unread | stays | stays | stays |
-| 13 | Starred, Sent | as in [P22.03](../live-mvp/p22-design.md#p2203--list-and-sidebar) | guard | guard | guard |
+| 13 | Starred, Sent | as in [P22.03](../live-mvp/p22-design.md#p2203--list-and-sidebar), except Archive in Sent | guard; Archive in Sent: leaves | guard | guard; Archive in Sent: leaves |
 
 And: (14) a selection of A and G in `Faturalar`, archived together: A's row leaves, G's stays, both are counted in one notice, and the open message moves on only if its own row left. (15) After the store answered and after the next sync no row comes back and none is missing. (16) Undo puts each row at its old place. (17) Offline
 the same. (18) A message without folders does not throw. (19) `applyIntent` and the SQL of P24.01 agree for every combination of inbox, archive, all, sent, drafts, junk, trash and a label, for each kind of account.
+
+**Archive in Sent.** P22.03 kept the row in every account. In A and J the provider moves the message out of Sent, so the row left after the sync; with the corrected projection it leaves at once.
 
 **Red first.** `T/mail-actions.test.ts` (table), `T/outbox.test.ts` (9: today the message is in Spam **and** Archive), `T/unified-views.test.ts` (19), `T/action-urgent-render.test.tsx` as a guard.
 

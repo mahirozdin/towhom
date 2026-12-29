@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-29 — P24.04, P24.02, P24.00, P22.47, P22.46, P22.44, P22.43, P22.41, P22.40, P22.38, P23.06, P22.37, P22.36, P22.35, P22.34, P22.33, P22.32, P22.31, P22.30, P22.22, P20.26, P22.21, P22.20, P22.19, P22.18, P22.17, P22.16, P22.15, P22.13, P22.12, P22.10, P20.25, P22.08, P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
+> Last updated: 2026-12-29 — P24.05, P24.04, P24.02, P24.00, P22.47, P22.46, P22.44, P22.43, P22.41, P22.40, P22.38, P23.06, P22.37, P22.36, P22.35, P22.34, P22.33, P22.32, P22.31, P22.30, P22.22, P20.26, P22.21, P22.20, P22.19, P22.18, P22.17, P22.16, P22.15, P22.13, P22.12, P22.10, P20.25, P22.08, P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -511,7 +511,7 @@ trash; then the rest by name), each a "Provider folder" — a Gmail folder calle
 mailbox is open at the start; the user's choice is kept on the device, and a closed mailbox shows its unread mail. Counts of
 mail are unread messages, counts of the other lists their entries; Starred and Sent have none. Starred holds flagged mail of
 every folder except Spam and Trash, Sent what is in a folder of that role; a row leaves them when its message no longer
-belongs there, so archive keeps it (`leavesView`, `apps/client/tests/{app-tree,app-starred,app-list-head}.test.tsx`). The list
+belongs there: archive keeps it in Starred, and in Sent only on Gmail (P24.05, `leavesShown`, `apps/client/tests/{app-tree,app-starred,app-list-head}.test.tsx`). The list
 head has the title (the `h1`), the account filter in a list over several mailboxes, and New message while the sidebar's own
 button is out of sight. All Inbox =
 every provider-inbox message of the active mailboxes, any decision; a folder lists what the provider holds there, and
@@ -857,6 +857,10 @@ Locked by `apps/client/tests/{app-states,app-waiting}.test.tsx`, `apps/client/e2
   of their text; where that does not decide, the line says so and offers the Drafts list instead of opening one by a guess. That
   includes a short draft whose whole text is the beginning that the server cut from a longer one (P22.38), and two that differ only in the
   signature or the quoted text, which the server leaves out of the beginning.
+- **Which row leaves the list (P24.05)** is decided for each message by the folders it has after the action. An archived message leaves
+  Spam, Sent and its own folder at once, because the provider moves it to Archive; on Gmail it keeps its labels, so its row stays in
+  them. In a selection over several accounts some rows may leave and others stay; the notice counts them all, and the open message
+  moves on only when its own row left (`leavesShown` in `mailActions.ts`, `belongsTo` in `store/importance.ts`).
 - **An action on a search result (P22.32)** takes the row away only when the message no longer fits: in one folder as in that
   folder's list, else only when it goes to Trash or Spam and those were not searched.
 - Shift with a second checkbox gives the rows between the state that one gets (P22.17).

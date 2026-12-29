@@ -99,7 +99,7 @@ import { ActionBar, BulkBar } from './MailActions';
 import { Notices } from '../shell/Notices';
 import { type MailNotices, queuedAccounts, useMailNotices } from '../shell/useMailNotices';
 import {
-  type ActionRequest, MARK_READ_SETTING, type MarkReadPreference, isDraft, leavesList, leavesSearch, leavesView, markReadDelay,
+  type ActionRequest, MARK_READ_SETTING, type MarkReadPreference, isDraft, leavesSearch, leavesShown, markReadDelay,
   markReadPreference, moveTargets, movedBy, nextOpen, optimisticState, runBatch,
 } from './mailActions';
 import { displayFolders } from './folderNames';
@@ -1240,10 +1240,9 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     if (request.kind === 'set_read' && open && targets.some((m) => m.messageId === open.messageId)) readDecided.current = opening.turn;
     const token = ++tokens.current;
     const ids = targets.map((m) => m.messageId);
-    // Starred and Sent decide by the message: the mailboxes differ (P22.03)
-    const view = current.kind === 'view' && (current.view === 'starred' || current.view === 'sent') && !searching ? current.view : null;
-    const everywhere = searching ? leavesSearch(request, query, folders) : view === null && leavesList(request, current.kind === 'folder' ? current : null, folders);
-    const leaving = new Set(targets.filter((m) => everywhere || (view !== null && leavesView(request, view, m, folders))).map((m) => m.messageId));
+    // each message by itself: the mailboxes differ (P24.05)
+    const list = current.kind === 'view' ? { view: current.view } : { folders: [current] };
+    const leaving = new Set(targets.filter((m) => (searching ? leavesSearch(request, query, m, folders) : leavesShown(request, list, m, folders))).map((m) => m.messageId));
     setLayer((prev) => {
       const next = new Map(prev);
       for (const id of ids) {

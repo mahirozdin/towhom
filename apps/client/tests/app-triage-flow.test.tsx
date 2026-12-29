@@ -6,7 +6,9 @@
 //     else the newer one, else none; the one-pane layout goes back to the list; the focus stays in the workspace;
 //   * a message opened this way was not chosen by the user: under "Mark it as read" it is marked only after 3 s;
 //   * "Report spam" moves to the mailbox's Spam folder and "Not spam" to its inbox; without a Spam folder, or for
-//     messages of two mailboxes, there is no such button.
+//     messages of two mailboxes, there is no such button;
+//   * P24.05 (docs/development/folders/p24-shared-boxes.md, cases 15-17): a message archived from Spam or from its own folder leaves that
+//     list at once, stays away after the sync, and Undo puts it back at its place; the same without a connection.
 import { act } from 'react';
 import { afterEach, describe, expect, it } from 'vitest';
 import { ACC, ACC2, cleanUpApps, mailbox, openApp, type Mail, type Net } from './app-support';
@@ -148,6 +150,26 @@ describe('the next message after one leaves (P21.02b)', () => {
     await other.requests(1);
     await other.reads('m-a');
   }, TIMEOUT);
+
+  it.each([['Spam', 'f-junk', true], ['Spam, offline', 'f-junk', false], ['its folder', 'f-user', true], ['its folder, offline', 'f-user', false]] as const)(
+    'archived from %s it leaves at once and for good, and Undo puts it back (P24.05)', async (_n, folderId, online) => {
+      const app = await start({ mails: ABC.map((m) => ({ ...m, folders: [folderId] })) });
+      const rows = () => [...app.el.querySelectorAll('.inbox-row')].map((x) => x.getAttribute('data-message-id'));
+      await app.show(`[data-folder-id="${folderId}"]`);
+      expect(rows()).toEqual(['m-a', 'm-b', 'm-c']);
+      await app.open('m-b');
+      app.net.online = online;
+      await app.press(`${IN_READER} [data-action="archive"]`);
+      expect(rows()).toEqual(['m-a', 'm-c']);
+      await app.reads('m-c');
+      if (online) await app.until(() => app.net.feeds?.get(ACC)?.messages.get('m-b')?.folder_ids[0] === 'f-archive');
+      await app.settle();
+      expect(rows()).toEqual(['m-a', 'm-c']);
+      await app.press('.mail-notice [data-action="undo"]');
+      await app.until(() => rows().length === 3);
+      await app.settle();
+      expect(rows()).toEqual(['m-a', 'm-b', 'm-c']);
+    }, TIMEOUT);
 
   it('two archives in quick succession are two messages, never one twice', async () => {
     const app = await start();

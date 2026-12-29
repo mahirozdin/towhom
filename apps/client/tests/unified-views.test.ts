@@ -11,11 +11,13 @@
 //   * Archive: a mailbox with a folder of role `archive` = that folder; Gmail (labels, no such folder) = All Mail without Inbox, Spam,
 //     Trash, Sent and Drafts; any other mailbox = nothing;
 //   * the Screener does not filter them; list and unread count follow pending changes together; the account filter narrows the list only.
+// P24.05 — `belongsTo`, the rules of the views in TypeScript, says of every combination of folders what the SQL lists (case 19).
 // P24.03 — One list over provider folders of several mailboxes (same document, "P24.03", cases 1, 2, 4–6 and 8): each message once, newest
 // first, paged without a double or a gap, on the pending state.
 import { describe, expect, it } from 'vitest';
 import { groupFolders } from '../src/store/folderGroups';
-import type { InboxView } from '../src/store/importance';
+import { foldersAfter } from '../src/features/mail/mailActions';
+import { type InboxView, belongsTo } from '../src/store/importance';
 import { type GroupListQuery, LocalStore } from '../src/store/localStore';
 import { type MailStoreCaller, MessagePager } from '../src/store/mailbox';
 import { MemoryKeyStore } from '../src/store/keyStore';
@@ -297,6 +299,56 @@ describe('Archive, Spam and Trash over every mailbox (P24.01)', () => {
     await gmail(store);
     await boxes(store);
     expect(await store.listActions()).toEqual([]);
+  });
+});
+
+describe('The rules of the views in TypeScript and in SQL (P24.05, case 19)', () => {
+  const ROLES = ['inbox', 'archive', 'all', 'sent', 'drafts', 'junk', 'trash', null] as const;
+  const VIEWS = ['archive', 'junk', 'trash', 'sent', 'starred', 'all'] as const;
+  // the folders of the mailbox; IMAP without labels has a message in one folder only
+  it.each([
+    ['Gmail', { provider_preset: 'gmail' }, ROLES.filter((r) => r !== 'archive'), false],
+    ['Gmail that hides All Mail', { provider_preset: 'gmail' }, ROLES.filter((r) => r !== 'archive' && r !== 'all'), false],
+    ['Gmail with an archive folder', { provider_preset: 'gmail' }, ROLES, false],
+    ['JMAP', { protocol: 'jmap' as const }, ROLES, false],
+    ['JMAP without an archive folder', { protocol: 'jmap' as const }, ROLES.filter((r) => r !== 'archive'), false],
+    ['IMAP', {}, ROLES, true],
+    ['IMAP without an archive folder', {}, ROLES.filter((r) => r !== 'archive'), true],
+  ])('%s', { timeout: 30_000 }, async (_name, over, roles, single) => {
+    const store = await LocalStore.open({ db: await memDb(), profile: { instanceId: 'https://mail.example.org', organizationId: 'org-1' }, keyStore: new MemoryKeyStore() });
+    await store.upsertAccount({ ...account('x'), ...over });
+    const id = (r: (typeof ROLES)[number]) => `x-${r ?? 'label'}`;
+    await store.upsertFolders('x', roles.map((r) => (r === null ? folder(id(r), 'Faturalar') : folder(id(r), r, r))));
+    const sets = Array.from({ length: 2 ** roles.length }, (_, bits) => roles.filter((_r, i) => (bits >> i) % 2 === 1).map(id)).filter((s) => !single || s.length <= 1);
+    const mails = sets.flatMap((s, i) => [message(`m${i}`, iso(i), s), message(`s${i}`, iso(i), s, star)]);
+    for (let i = 0; i < mails.length; i += 100) await store.upsertMessages('x', mails.slice(i, i + 100));
+    const folders = await store.listMailboxFolders();
+    const read = () => Promise.all(mails.map(async (m) => {
+      const x = await store.getMessage(m.message_id);
+      if (!x) throw new Error('no message');
+      return x;
+    }));
+    const agree = async (what: string) => {
+      const now = await read();
+      for (const view of VIEWS) {
+        const sql: string[] = [];
+        for (let last = null as { receivedAt: string; messageId: string } | null; ;) {
+          const page = await store.listInbox({ view, limit: 100, ...(last ? { before: last } : {}) });
+          sql.push(...page.map((m) => m.messageId));
+          const end = page.at(-1);
+          if (!end) break;
+          last = { receivedAt: end.receivedAt, messageId: end.messageId };
+        }
+        expect(now.filter((m) => belongsTo(view, m, folders)).map((m) => m.messageId).sort(), `${what}: ${view}`).toEqual(sql.sort());
+      }
+      return now;
+    };
+    const before = await agree('as synced');
+    expect(before.some((m) => belongsTo('trash', m, folders))).toBe(true);
+    // and what an action is said to do is what the store then has
+    for (let i = 0; i < mails.length; i += 100) await store.enqueueAction({ accountId: 'x', kind: 'archive', messageIds: mails.slice(i, i + 100).map((m) => m.message_id) });
+    const after = await agree('archived');
+    expect(after.map((m) => [...m.folderIds].sort())).toEqual(before.map((m) => [...foldersAfter({ kind: 'archive' }, m, folders)].sort()));
   });
 });
 

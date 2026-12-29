@@ -11,7 +11,7 @@
 // How results reach the store (sync of decisions + overrides) is the contract of TODO P10.01; `applyClassifications`
 // is the store side of it. P10.07: Action Required / Awaiting Reply select on the `action_required` / `reply_expected`
 // reason codes, "possibly missed" on the band just below the Important cut-off.
-import type { ConnectionState } from '../generated/api';
+import type { ConnectionState, FolderRole } from '../generated/api';
 import { SCREENER_DENIED, SCREENER_WAITING, screenerWaitingBind } from './screener';
 import type { SqlValue } from './sql';
 
@@ -241,6 +241,43 @@ export interface AllMailFolder {
 }
 /** What keeps a message of All Mail out of Archive (S2). Mail to oneself that was archived still has Sent, so it is out (S3). */
 const NOT_ARCHIVED = ['inbox', 'sent', 'drafts', 'junk', 'trash'] as const;
+
+/** What `belongsTo` looks at: of the message its star and folders, of its mailbox the folders with their roles. */
+export interface PlacedMessage {
+  accountId: string;
+  folderIds: readonly string[];
+  flags: { flagged: boolean };
+}
+export interface RoleFolder {
+  accountId: string;
+  folderId: string;
+  role: FolderRole | null;
+  /** The folders of the mailbox are labels (`foldersAreLabels`). */
+  labels?: true;
+}
+
+/**
+ * The rules of the SQL in this file, for one message and what an action can change of it (P24.05): whether its folders and its
+ * star have it in `view`. The views over the inboxes ask for more, which no action touches. A test compares the two.
+ */
+export function belongsTo(view: InboxView, m: PlacedMessage, folders: readonly RoleFolder[]): boolean {
+  const own = folders.filter((f) => f.accountId === m.accountId);
+  const has = (...roles: FolderRole[]) => own.some((f) => f.role !== null && roles.includes(f.role) && m.folderIds.includes(f.folderId));
+  switch (view) {
+    case 'starred':
+      return m.flags.flagged && m.folderIds.length > 0 && !has('junk', 'trash');
+    case 'sent':
+    case 'junk':
+    case 'trash':
+      return has(view);
+    case 'archive':
+      // `inArchive`: All Mail stands for the archive of a mailbox with labels and without an archive folder
+      return own.some((f) => f.labels) && !own.some((f) => f.role === 'archive') ? has('all') && !has(...NOT_ARCHIVED) : has('archive');
+    default:
+      return has('inbox');
+  }
+}
+
 // The unary + makes SQLite look the folders of the one message up instead of every folder of the role.
 const HAS_ROLE = (table: 'overlay_locations' | 'message_locations', roles: readonly string[]) =>
   `EXISTS (SELECT 1 FROM ${table} l WHERE l.message = m.id AND +l.folder_id IN (SELECT folder_id FROM folders WHERE role IN (${roles.map((r) => `'${r}'`).join(', ')})))`;

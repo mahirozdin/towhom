@@ -8,7 +8,7 @@
 //   * Escape clears the ticks, but not while a menu or a field has it.
 import { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ACC, ACC2, cleanUpApps, mailbox, openApp, threeMailboxes, type Mail, type Net } from './app-support';
+import { ACC, ACC2, cleanUpApps, mailbox, openApp, threeMailboxes, unmount, type Mail, type Net } from './app-support';
 import { folder } from './store-support';
 
 cleanUpApps();
@@ -162,6 +162,38 @@ describe('a selection over three mailboxes (P24.04)', () => {
     await app.settle();
     expect(app.places().slice(0, 2)).toEqual([['a-ju'], ['g-ju']]);
     expect([...app.el.querySelectorAll<HTMLElement>('.inbox-row')].map((x) => x.dataset['messageId'])).toEqual(['j1']);
+  }, TIMEOUT);
+
+  // P24.05, case 14, in a list of today where the accounts differ: a label keeps a sent message in Sent, a folder does not
+  it('one action, two answers: the row of IMAP leaves Sent, that of Gmail stays, and the open message moves on only with its own row', async () => {
+    window.innerWidth = 1440;
+    for (const open of ['a1', 'g1']) {
+      const net: Net = { online: true };
+      const { places } = threeMailboxes(net);
+      for (const [acc, x] of [[ACC, 'a'], [ACC2, 'g']] as const) {
+        const feed = net.feeds?.get(acc);
+        const m = feed?.messages.get(`${x}1`);
+        feed?.folders.set(`${x}-se`, folder(`${x}-se`, 'Sent', 'sent'));
+        if (m) m.folder_ids = x === 'g' ? ['g-all', 'g-se'] : ['a-se'];
+      }
+      const app = await openApp(net);
+      const rows = () => [...app.el.querySelectorAll<HTMLElement>('.inbox-row')].map((x) => x.dataset['messageId']);
+      const reading = () => app.el.querySelector('.reader-message')?.getAttribute('data-message-id');
+      await app.press('.tree-item[data-view="sent"]');
+      await app.until(() => rows().length === 2);
+      await app.press(`.inbox-row[data-message-id="${open}"]`);
+      await app.until(() => reading() === open);
+      for (const id of ['a1', 'g1']) await app.press(`[data-select="${id}"]`);
+      await app.onTicked('move');
+      await app.press(`[data-folder-target='${FATURALAR}']`);
+      expect(rows()).toEqual(['g1']);
+      await app.until(() => places()[0]?.[0] === 'a-fa' && places()[1]?.includes('g-fa') === true);
+      await app.settle();
+      expect(rows()).toEqual(['g1']);
+      expect(app.el.querySelector('.mail-notice [role="status"]')?.textContent).toMatch(/2/);
+      expect(reading()).toBe('g1');
+      await unmount();
+    }
   }, TIMEOUT);
 
   it.each([1440, 1024, 390])('at %d px every icon has a name and shows it to the pointer and to the keyboard; Move is there once', async (px) => {

@@ -168,9 +168,11 @@ export function applyIntent(
         // a message in Trash or Spam is not in INBOX: already archived
         return s.folders.some((f) => roles.alone.has(f)) ? s : { ...s, folders: relabelled(s.folders, roles, roles.all, roles.all) };
       }
-      const kept = s.folders.filter((f) => !roles.inbox.has(f) && f !== roles.trash);
-      if (roles.archive !== null && !kept.includes(roles.archive)) kept.push(roles.archive);
-      return { ...s, folders: kept.sort() };
+      // no folder to archive to: the server refuses it
+      if (roles.archive === null) return { ...s, folders: s.folders.filter((f) => !roles.inbox.has(f) && f !== roles.trash) };
+      // the provider moves the message there, out of every other folder (P24.05); archived already = nothing to do
+      const archived = s.folders.includes(roles.archive) && !s.folders.some((f) => roles.inbox.has(f) || roles.alone.has(f));
+      return archived ? s : { ...s, folders: [roles.archive] };
     }
     case 'trash':
       return { ...s, folders: roles.trash === null ? [] : [roles.trash] };

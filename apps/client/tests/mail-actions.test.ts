@@ -18,11 +18,12 @@
 //   * a message removed by sync meanwhile fails alone: the rest of its chunk still commits (partial success);
 //   * a move goes to the folder of each message's own mailbox (P24.04); a mailbox without a target is reported, not moved elsewhere;
 //   * P24.04 (docs/development/folders/p24-shared-boxes.md): the numbered cases of a selection over A (IMAP), G (Gmail), J (JMAP);
+//   * P24.05 (same document): the table of which row leaves the list. What `leavesShown` says is what the store's list then has;
 //   * the mark-read preference: at once (default), after a delay, never; unknown stored values fall back to default.
 import { describe, expect, it } from 'vitest';
 import type { FolderMeta, MessageFlags } from '../src/generated/api';
 import {
-  type BatchResult, destinationFolder, doneCount, failedCount, leavesList, leavesSearch, markReadDelay, markReadPreference, moveTargets, movedBy, optimisticState, runBatch, splitBatch,
+  type ActionRequest, type BatchResult, type ShownList, destinationFolder, doneCount, failedCount, leavesSearch, leavesShown, markReadDelay, markReadPreference, moveTargets, movedBy, optimisticState, runBatch, splitBatch,
   spamRequest, undoBatch,
 } from '../src/features/mail/mailActions';
 import { LocalStore, type StoredMessage } from '../src/store/localStore';
@@ -38,7 +39,7 @@ const iso = (i: number) => new Date(Date.parse('2026-12-01T00:00:00Z') + i * 60_
 const flags = (over: Partial<MessageFlags> = {}): MessageFlags => ({ seen: false, flagged: false, answered: false, draft: false, ...over });
 
 /**
- * A (Gmail-like): inbox a-in, label a-imp, archive a-ar, trash a-tr, user folder a-user.
+ * A (its folders are no labels, so an archive leaves a-imp too, P24.05): inbox a-in, label a-imp, archive a-ar, trash a-tr, user folder a-user.
  *   a1 inbox+label unread · a2 inbox seen+flagged · a3 inbox unread
  * B: inbox b-in, archive b-ar.   b1 inbox unread
  */
@@ -90,7 +91,7 @@ describe('undo (P11.06)', () => {
     const { store, caller } = await fixture();
     const msgs = [await get(store, 'a1'), await get(store, 'a3')];
     const r = await runBatch(caller, { kind: 'archive' }, msgs, ids);
-    expect(await state(store, 'a1')).toEqual({ seen: false, flagged: false, folders: ['a-ar', 'a-imp'], pending: true });
+    expect(await state(store, 'a1')).toEqual({ seen: false, flagged: false, folders: ['a-ar'], pending: true });
     expect(await undoBatch(caller, r)).toEqual({ undone: 2, notUndone: 0, movingBack: 0, left: [] });
     expect(await store.listActions()).toEqual([]);
     expect(await state(store, 'a1')).toEqual({ seen: false, flagged: false, folders: ['a-imp', 'a-in'], pending: false });
@@ -361,14 +362,17 @@ describe('batch actions (P11.06)', () => {
     expect((await state(store, 'b1')).folders).toEqual(['b-in']);
   });
 
-  it('rows leave the list for archive, delete and a move elsewhere; never for flag changes', () => {
-    expect(leavesList({ kind: 'archive' }, null)).toBe(true);
-    const list = (folderId: string) => ({ accountId: 'acc-a', folderId });
-    expect(leavesList({ kind: 'trash' }, list('a-in'))).toBe(true);
-    expect(leavesList({ kind: 'move', targets: { 'acc-a': 'a-user' } }, list('a-in'))).toBe(true);
-    expect(leavesList({ kind: 'move', targets: { 'acc-a': 'a-user' } }, list('a-user'))).toBe(false);
-    expect(leavesList({ kind: 'set_read', value: true }, null)).toBe(false);
-    expect(leavesList({ kind: 'set_flagged', value: false }, list('a-in'))).toBe(false);
+  it('rows leave the list for archive, delete and a move elsewhere; never for flag changes', async () => {
+    const { store } = await fixture();
+    const folders = await store.listMailboxFolders();
+    const list = (folderId: string) => ({ folders: [{ accountId: 'acc-a', folderId }] });
+    const leaves = async (r: ActionRequest, shown: ShownList, id: string) => leavesShown(r, shown, await get(store, id), folders);
+    expect(await leaves({ kind: 'archive' }, { view: 'all' }, 'a3')).toBe(true);
+    expect(await leaves({ kind: 'trash' }, list('a-in'), 'a3')).toBe(true);
+    expect(await leaves({ kind: 'move', targets: { 'acc-a': 'a-user' } }, list('a-in'), 'a3')).toBe(true);
+    expect(await leaves({ kind: 'move', targets: { 'acc-a': 'a-user' } }, list('a-user'), 'a3')).toBe(false);
+    expect(await leaves({ kind: 'set_read', value: true }, { view: 'all' }, 'a3')).toBe(false);
+    expect(await leaves({ kind: 'set_flagged', value: false }, list('a-in'), 'a2')).toBe(false);
   });
 
   // P20.11 (ADR-0031): on Gmail one message is in several folders; a row leaves the list only with its label.
@@ -377,8 +381,11 @@ describe('batch actions (P11.06)', () => {
   const gmail = plain.map((f) => ({ ...f, labels: true as const }));
   const at = (...folderIds: string[]) => ({ accountId: 'acc-g', messageId: folderIds.join(), folderIds, flags: flags() }) as unknown as StoredMessage;
 
+  /** The message is in the listed folder, and in All Mail where that is not alone. */
+  const listed = (folderId: string) => (['g-trash', 'g-junk', 'g-all'].includes(folderId) ? at(folderId) : at(folderId, 'g-all'));
+
   it('on Gmail a row stays in a label list that its message stays in', () => {
-    const leaves = (r: Parameters<typeof leavesList>[0], folderId: string) => leavesList(r, { accountId: 'acc-g', folderId }, gmail);
+    const leaves = (r: ActionRequest, folderId: string) => leavesShown(r, { folders: [{ accountId: 'acc-g', folderId }] }, listed(folderId), gmail);
     const toLabel = { kind: 'move', targets: { 'acc-g': 'g-label' } } as const;
     const toInbox = { kind: 'move', targets: { 'acc-g': 'g-inbox' } } as const;
     expect(['g-inbox', 'g-label', 'g-all'].map((f) => leaves({ kind: 'archive' }, f))).toEqual([true, false, false]);
@@ -386,11 +393,11 @@ describe('batch actions (P11.06)', () => {
     expect(['g-label', 'g-trash'].map((f) => leaves(toInbox, f))).toEqual([false, true]);
     expect(['g-inbox', 'g-label', 'g-all'].map((f) => leaves({ kind: 'trash' }, f))).toEqual([true, true, true]);
     expect(leaves({ kind: 'move', targets: { 'acc-g': 'g-junk' } }, 'g-label')).toBe(true);
-    expect(leavesList({ kind: 'archive' }, null, gmail)).toBe(true);
+    expect(leavesShown({ kind: 'archive' }, { view: 'all' }, listed('g-inbox'), gmail)).toBe(true);
   });
 
   it('outside Gmail an All Mail folder does not keep a row in the list, and archive is not said to go there (P20.23)', () => {
-    const leaves = (r: Parameters<typeof leavesList>[0], folderId: string) => leavesList(r, { accountId: 'acc-g', folderId }, plain);
+    const leaves = (r: ActionRequest, folderId: string) => leavesShown(r, { folders: [{ accountId: 'acc-g', folderId }] }, at(folderId), plain);
     expect(['g-label', 'g-all', 'g-sent'].map((f) => leaves({ kind: 'move', targets: { 'acc-g': 'g-inbox' } }, f))).toEqual([true, true, true]);
     expect(leaves({ kind: 'move', targets: { 'acc-g': 'g-label' } }, 'g-label')).toBe(false);
     expect(moveTargets([at('g-label')], plain).map((f) => f.key)).toEqual(['g-inbox', 'g-all', 'g-trash', 'g-junk', 'g-sent']);
@@ -420,7 +427,7 @@ describe('batch actions (P11.06)', () => {
   });
 
   it('a search result leaves only when it no longer fits the search (P22.32)', () => {
-    const leaves = (r: Parameters<typeof leavesList>[0], query: Parameters<typeof leavesSearch>[1]) => leavesSearch(r, query, gmail);
+    const leaves = (r: ActionRequest, query: Parameters<typeof leavesSearch>[1]) => leavesSearch(r, query, listed(query.folderId ?? 'g-inbox'), gmail);
     const move = (role: string) => ({ kind: 'move', targets: { 'acc-g': `g-${role}` } }) as const;
     const all = [{ kind: 'archive' as const }, { kind: 'trash' as const }, move('junk'), move('trash'), move('label'), { kind: 'set_read' as const, value: true }];
     expect(all.map((r) => leaves(r, {}))).toEqual([false, true, true, true, false, false]);
@@ -644,14 +651,116 @@ describe('a selection over several mailboxes (P24.04)', () => {
   });
 
   it('a list or search asks for the folder of its own mailbox', async () => {
-    const { folders } = await three();
+    const { folders, read } = await three();
+    const [a1, a2, g1] = await read('a1', 'a2', 'g1') as [StoredMessage, StoredMessage, StoredMessage];
     const spam = { kind: 'move', targets: { a: 'a-ju', g: 'g-ju' }, spam: true } as const;
     const label = { kind: 'move', targets: { a: 'a-fa', g: 'g-fa' } } as const;
-    expect([spam, label].map((r) => leavesSearch(r, {}, folders))).toEqual([true, false]);
-    expect(leavesList(label, { accountId: 'a', folderId: 'a-fa' }, folders)).toBe(false);
-    expect(leavesList(label, { accountId: 'a', folderId: 'a-in' }, folders)).toBe(true);
-    expect(leavesList(label, { accountId: 'g', folderId: 'g-fa' }, folders)).toBe(false);
-    expect(leavesList(label, null, folders)).toBe(true);
+    expect([spam, label].map((r) => leavesSearch(r, {}, a1, folders))).toEqual([true, false]);
+    // Spam of another mailbox: this message does not move
+    expect(leavesSearch({ kind: 'move', targets: { a: 'a-ju' } }, {}, g1, folders)).toBe(false);
+    const list = (accountId: string, folderId: string) => ({ folders: [{ accountId, folderId }] });
+    expect(leavesShown(label, list('a', 'a-fa'), a2, folders)).toBe(false);
+    expect(leavesShown(label, list('a', 'a-in'), a1, folders)).toBe(true);
+    expect(leavesShown(label, list('g', 'g-in'), g1, folders)).toBe(true);
+    expect(leavesShown(label, { view: 'all' }, g1, folders)).toBe(true);
+  });
+
+  describe('which row leaves the list (P24.05)', () => {
+    const FA = [{ accountId: 'a', folderId: 'a-fa' }, { accountId: 'g', folderId: 'g-fa' }, { accountId: 'j', folderId: 'j-fa' }];
+    const FATURALAR: ShownList = { folders: FA };
+    const [ARCHIVE, SPAM, TRASH, SENT, STARRED, INBOX] = (['archive', 'junk', 'trash', 'sent', 'starred', 'all'] as const).map((view) => ({ view }));
+    /** A move to `<account>-<id>`. */
+    const to = (id: string, spam?: boolean): ActionRequest =>
+      ({ kind: 'move', targets: { a: `a-${id}`, g: `g-${id}`, j: `j-${id}` }, ...(spam === undefined ? {} : { spam }) });
+    const archive: ActionRequest = { kind: 'archive' };
+    const trash: ActionRequest = { kind: 'trash' };
+    type Row = 'leaves' | 'stays' | 'not offered';
+    /** The folders of the message of A, G and J (`null`: no such case), and what happens to its row. */
+    type Case = [string, ShownList | undefined, ActionRequest, (string[] | null)[], (Row | null)[]];
+    const inFa = [['a-fa'], ['g-all', 'g-fa'], ['j-fa']];
+    const inAr = [['a-ar'], ['g-all'], ['j-ar']];
+    const inJu = [['a-ju'], ['g-ju'], ['j-ju']];
+    const inTr = [['a-tr'], ['g-tr'], ['j-tr']];
+    const all = (x: Row) => [x, x, x];
+    const flagCases = ([['Faturalar', FATURALAR, inFa], ['Archive', ARCHIVE, inAr], ['Spam', SPAM, inJu], ['Trash', TRASH, inTr],
+      ['Sent', SENT, [['a-se'], ['g-se', 'g-all'], ['j-se']]], ['All Inbox', INBOX, [['a-in'], ['g-in', 'g-all'], ['j-in']]]] as const).flatMap(([name, list, at]) =>
+      ([['star', { kind: 'set_flagged', value: true }], ['unstar', { kind: 'set_flagged', value: false }], ['read', { kind: 'set_read', value: true }], ['unread', { kind: 'set_read', value: false }]] as const)
+        .map(([what, r]): Case => [`12: ${name}, ${what}`, list, r, at.map((x) => [...x]), all('stays')]));
+
+    it.each<Case>([
+      ['1: Faturalar, Archive, also in the inbox', FATURALAR, archive, [null, ['g-all', 'g-fa', 'g-in'], ['j-fa', 'j-in']], [null, 'stays', 'leaves']],
+      ['2: Faturalar, Archive, only there', FATURALAR, archive, inFa, ['leaves', 'not offered', 'leaves']],
+      ['3: Faturalar, to Vergi', FATURALAR, to('ve'), inFa, ['leaves', 'stays', 'leaves']],
+      ['4: Faturalar, to Faturalar', FATURALAR, to('fa'), inFa, all('not offered')],
+      ['4: Faturalar, to Faturalar, also elsewhere', FATURALAR, to('fa'), [null, ['g-all', 'g-fa', 'g-in'], ['j-fa', 'j-ve']], [null, 'stays', 'stays']],
+      ['5: Faturalar, Delete', FATURALAR, trash, inFa, all('leaves')],
+      ['5: Faturalar, Report spam', FATURALAR, to('ju', true), inFa, all('leaves')],
+      ['5: Archive, Delete', ARCHIVE, trash, inAr, all('leaves')],
+      ['5: Archive, Report spam', ARCHIVE, to('ju', true), inAr, all('leaves')],
+      ['6: Archive, to Inbox', ARCHIVE, to('in'), inAr, all('leaves')],
+      ['7: Archive, to Faturalar', ARCHIVE, to('fa'), inAr, ['leaves', 'stays', 'leaves']],
+      ['8: Spam, Not spam', SPAM, to('in', false), inJu, all('leaves')],
+      ['9: Spam, Archive', SPAM, archive, inJu, ['leaves', 'not offered', 'leaves']],
+      ['10: Trash, Delete', TRASH, trash, inTr, all('not offered')],
+      ['10a: Spam, Delete', SPAM, trash, inJu, all('leaves')],
+      ['11: Trash, to Inbox', TRASH, to('in'), inTr, all('leaves')],
+      ['13: Sent, to Faturalar', SENT, to('fa'), [['a-se'], ['g-all', 'g-se'], ['j-se']], ['leaves', 'stays', 'leaves']],
+      ['13: Starred, Archive', STARRED, archive, [['a-in'], ['g-all', 'g-in'], ['j-in']], all('stays')],
+      ['13: Starred, Delete', STARRED, trash, [['a-in'], ['g-all', 'g-in'], ['j-in']], all('leaves')],
+      ['13: Starred, unstar', STARRED, { kind: 'set_flagged', value: false }, [['a-in'], ['g-all', 'g-in'], ['j-in']], all('leaves')],
+      ...flagCases,
+    ])('%s', async (_name, list, request, places, expected) => {
+      if (!list) throw new Error('no list');
+      const { store, caller, read } = await three();
+      for (const x of ['a', 'g', 'j']) await store.upsertFolders(x, [at(`${x}-ve`, ['Vergi']), at(`${x}-se`, ['Sent'], 'sent')]);
+      const inTable = ['a', 'g', 'j'].flatMap((x, i) => (places[i] ? [{ id: `${x}-row`, x, at: places[i], row: expected[i] }] : []));
+      for (const [i, m] of inTable.entries()) {
+        await store.upsertMessages(m.x, [message(m.id, iso(20 + i), m.at, { flags: flags({ flagged: list === STARRED }) })]);
+      }
+      const folders = await store.listMailboxFolders();
+      const shown = async () => ('view' in list ? await store.listInbox(list) : await store.listMessages(list)).map((m) => m.messageId);
+      const before = await shown();
+      const rows = inTable.map((m) => m.id);
+      expect(before.filter((id) => rows.includes(id)).sort()).toEqual([...rows].sort());
+      const messages = await read(...rows);
+      const flag = request.kind === 'set_read' || request.kind === 'set_flagged';
+      const moved = flag ? messages : movedBy(request, messages, folders);
+      const says = messages.map((m) => (!moved.includes(m) ? 'not offered' : leavesShown(request, list, m, folders) ? 'leaves' : 'stays'));
+      expect(says).toEqual(inTable.map((m) => m.row));
+      // what the store has afterwards is what was said: no row comes back, and none is missing
+      const r = await runBatch(caller, request, moved, ids);
+      expect([doneCount(r), failedCount(r)]).toEqual([moved.length, 0]);
+      const gone = inTable.filter((m) => m.row === 'leaves').map((m) => m.id);
+      expect(await shown()).toEqual(before.filter((id) => !gone.includes(id)));
+      if (list === SPAM && request.kind === 'archive') expect((await store.listInbox({ view: 'archive' })).map((m) => m.messageId)).toEqual(['j-row', 'a-row']);
+      // Undo puts each row at its old place (case 16)
+      await undoBatch(caller, r);
+      expect(await shown()).toEqual(before);
+    });
+
+    it('14: A and G archived together in Faturalar: only the row of A leaves, both count', async () => {
+      const { store, caller, folders } = await three();
+      await store.upsertMessages('g', [message('g2', iso(1), ['g-all', 'g-fa', 'g-in'])]);
+      const messages = await store.listMessages(FATURALAR as { folders: typeof FA });
+      expect(messages.map((m) => m.messageId)).toEqual(['a2', 'g2']);
+      expect(messages.map((m) => leavesShown({ kind: 'archive' }, FATURALAR, m, folders))).toEqual([true, false]);
+      expect(doneCount(await runBatch(caller, { kind: 'archive' }, messages, ids))).toBe(2);
+      expect((await store.listMessages({ folders: FA })).map((m) => m.messageId)).toEqual(['g2']);
+    });
+
+    it('18: a message without folders does not throw, nor does a mailbox whose folders are not known', async () => {
+      const { folders, read } = await three();
+      const [a1] = await read('a1') as [StoredMessage];
+      const requests = [archive, trash, to('fa'), { kind: 'set_read', value: true }] as const;
+      for (const list of [FATURALAR, { view: 'archive' }, { view: 'starred' }, { view: 'all' }] as ShownList[]) {
+        for (const r of requests) {
+          for (const [m, known] of [[{ ...a1, folderIds: [] }, folders], [a1, []], [{ ...a1, folderIds: ['gone'] }, folders]] as [StoredMessage, typeof folders][]) {
+            expect(typeof leavesShown(r, list, m, known)).toBe('boolean');
+          }
+        }
+      }
+      expect(leavesShown(to('fa'), FATURALAR, { ...a1, folderIds: [] }, folders)).toBe(false);
+    });
   });
 });
 
