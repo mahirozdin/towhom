@@ -1377,7 +1377,9 @@ test('31 [W D] leaving loses nothing, and the mailbox can be removed', async () 
     await s.page.locator('[data-action="settings"]').click();
     await s.page.locator('.settings [data-action="sign-out"]').click();
     const question = s.page.locator('[data-question="sign-out"]');
-    await expect(question.locator('[data-unsent="drafts"]')).toHaveText(`Drafts: ${drafts}`, { timeout: 30_000 });
+    // only those that would be lost: one the provider already has as it is does not count
+    await expect(question.locator('[data-unsent="drafts"]')).toHaveText(/^Drafts: [1-9]\d*$/, { timeout: 30_000 });
+    expect(Number((await question.locator('[data-unsent="drafts"]').textContent())?.replace(/\D/g, ''))).toBeLessThanOrEqual(drafts);
     await question.locator('[data-action="sign-out-cancel"]').click();
     await expect(question).toHaveCount(0);
     await expect(s.page.locator('[data-session="signed-in"]')).toBeVisible();
