@@ -3,32 +3,41 @@
 // requests in flight with ERR_NETWORK_CHANGED whenever an interface appears (a Docker network of the self-host e2e, or
 // of another project on the machine), and a page that lost one module never starts. That holds for a load the test asked
 // for and for one the page makes itself (the way back from the sign-in). Any other failure is the page's own and must stay
-// a failure.
+// a failure. What a page throws because a part of it was lost goes with that page: a test that collects page errors gets
+// those of the load it looks at only.
 import { EventEmitter } from 'node:events';
 import type { Page } from '@playwright/test';
 import { describe, expect, it } from 'vitest';
 import { ridesOutNetworkChange } from '../e2e/network-change';
 
 /** One page load: the error texts of its failed requests, what goto itself throws, and the error of a module that was
- * still in flight at the load event. */
-type Load = { failed?: string[]; throws?: string; late?: string };
+ * still in flight at the load event; what the old page still throws before this one is there, and what this one throws. */
+type Load = { failed?: string[]; throws?: string; late?: string; before?: string; error?: string };
 
 function fakePage(loads: Load[]) {
   const page = new EventEmitter();
   const urls: string[] = [];
   let afterLoad: (() => void) | null = null;
+  const mainFrame = {};
+  const throws = (message: string) => page.emit('pageerror', new Error(message));
   const load = (url: string) => {
     urls.push(url);
     const l = loads.shift() ?? {};
+    if (l.before !== undefined) {
+      page.emit('framenavigated', {}); // a frame inside the old page
+      throws(l.before);
+    }
+    page.emit('framenavigated', mainFrame);
     for (const errorText of l.failed ?? []) page.emit('requestfailed', { resourceType: () => 'script', url: () => '/x.js', failure: () => ({ errorText }) });
     if (l.late !== undefined) {
       const request = { resourceType: () => 'script', url: () => '/m.js', failure: () => ({ errorText: l.late }) };
       page.emit('request', request);
       afterLoad = () => page.emit('requestfailed', request);
     }
+    if (l.error !== undefined) throws(l.error);
     return l.throws === undefined ? Promise.resolve(`response ${String(urls.length)}`) : Promise.reject(new Error(l.throws));
   };
-  Object.assign(page, { goto: load, reload: () => load('(reload)'), waitForTimeout: () => {
+  Object.assign(page, { goto: load, reload: () => load('(reload)'), mainFrame: () => mainFrame, waitForTimeout: () => {
     afterLoad?.();
     afterLoad = null;
     return Promise.resolve();
@@ -38,7 +47,9 @@ function fakePage(loads: Load[]) {
   /** The page loads by itself and loses a file. */
   const loses = (errorText: string, resourceType = 'script', url = '/m.js') =>
     page.emit('requestfailed', { resourceType: () => resourceType, url: () => url, failure: () => ({ errorText }) });
-  return { page: wrapped, urls, emitter: page, idle, loses };
+  const errors: string[] = [];
+  wrapped.on('pageerror', (e) => errors.push(e.message));
+  return { page: wrapped, urls, emitter: page, idle, loses, throws, errors };
 }
 const CHANGED = 'net::ERR_NETWORK_CHANGED';
 const settle = () => new Promise((resolve) => { setTimeout(resolve, 20); });
@@ -114,5 +125,39 @@ describe('ridesOutNetworkChange', () => {
     const { page, urls } = fakePage(Array.from({ length: 50 }, () => ({ failed: [CHANGED] })));
     await expect(page.goto('/a')).rejects.toThrow('ERR_NETWORK_CHANGED');
     expect(urls.length).toBe(5);
+  });
+
+  // K2 of P24, round 1: the page lost /@react-refresh, was loaded again and was whole; the test still saw the first error
+  it('drops what a lost load threw, also when it throws while the next one starts', async () => {
+    const { page, errors } = fakePage([{ failed: [CHANGED], error: '$RefreshSig$ is not defined' }, { before: 'late, of the lost page' }]);
+    await page.goto('/a');
+    expect(errors).toEqual([]);
+  });
+
+  it('keeps every error of the page that stays', async () => {
+    const { page, errors, throws } = fakePage([{ error: 'first' }, { failed: [CHANGED], error: 'lost' }, { error: 'second' }, { before: 'third', failed: ['net::ERR_FAILED'], error: 'fourth' }]);
+    await page.goto('/a');
+    expect(errors).toEqual(['first']);
+    await page.goto('/b');
+    expect(errors).toEqual(['first', 'second']);
+    await page.goto('/c');
+    throws('fifth');
+    expect(errors).toEqual(['first', 'second', 'third', 'fourth', 'fifth']);
+  });
+
+  it('keeps the errors of a load that failed by itself', async () => {
+    const { page, errors } = fakePage([{ error: 'its own', throws: 'page.goto: Timeout 30000ms exceeded' }]);
+    await expect(page.goto('/a')).rejects.toThrow('Timeout');
+    expect(errors).toEqual(['its own']);
+  });
+
+  it('drops what a load of the page threw after it lost a part', async () => {
+    const { page, errors, loses, throws } = fakePage([{}, { error: 'of the whole page' }]);
+    await page.goto('/a');
+    throws('before the change');
+    loses(CHANGED);
+    throws('$RefreshSig$ is not defined');
+    await settle();
+    expect(errors).toEqual(['before the change', 'of the whole page']);
   });
 });

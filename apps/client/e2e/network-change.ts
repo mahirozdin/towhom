@@ -4,9 +4,11 @@
 // networks beside the browser lanes of verify:smoke, and other projects on the machine start theirs at any time; a page
 // that lost one module that way never mounts, and the test fails without a fault in the app. So exactly that error makes
 // `goto` and `reload` load the page again, and the page is loaded again when it loses a part of itself in a load no test
-// asked for, such as the way back from the sign-in; every other failure stays one. `test` is Playwright's with such a
+// asked for, such as the way back from the sign-in; every other failure stays one. What the lost page threw goes with it
+// (without /@react-refresh: "$RefreshSig$ is not defined"): a `pageerror` listener added to such a page with `on` hears of
+// errors when the load is whole, and never of those of a page that was replaced. `test` is Playwright's with such a
 // `page`; a spec that opens its own page wraps it with ridesOutNetworkChange. (Electron serves app:// without the network.)
-import { test as base, type Page, type Request } from '@playwright/test';
+import { test as base, type Frame, type Page, type Request } from '@playwright/test';
 
 const CHANGED = 'ERR_NETWORK_CHANGED';
 const TRIES = 5;
@@ -48,16 +50,41 @@ async function loadOnce<T>(page: Page, load: () => Promise<T>): Promise<{ respon
 }
 
 export function ridesOutNetworkChange(page: Page): Page {
-  const again = async <T>(load: () => Promise<T>): Promise<T> => {
+  /** What the page threw during a load, for the listeners of the test; null while no load is watched. */
+  let held: (() => void)[] | null = null;
+  const release = () => {
+    const errors = held ?? [];
+    held = null;
+    for (const tell of errors) tell();
+  };
+  /** `lost`: the page on screen lost a part already, so the first load replaces it too. */
+  const again = async <T>(load: () => Promise<T>, lost = false): Promise<T> => {
     for (let i = 0; i < TRIES; i++) {
-      const loaded = await loadOnce(page, load);
-      if (loaded) return loaded.response;
+      // the lost page may throw until the next one is there
+      let replaces = lost || i > 0;
+      const arrived = (f: Frame) => {
+        if (!replaces || f !== page.mainFrame()) return;
+        replaces = false;
+        held = [];
+      };
+      page.on('framenavigated', arrived);
+      try {
+        const loaded = await loadOnce(page, load);
+        if (loaded) return loaded.response;
+      } finally {
+        page.off('framenavigated', arrived);
+      }
       await page.waitForTimeout(250); // interfaces come in groups
     }
     throw new Error(`the page did not load in ${String(TRIES)} tries: the host's network kept changing (${CHANGED})`);
   };
   const goto = page.goto.bind(page);
   const reload = page.reload.bind(page);
+  const on = page.on.bind(page) as (event: string, listener: (...args: never[]) => void) => Page;
+  page.on = ((event: string, listener: (e: Error) => void) => on(event, event !== 'pageerror' ? listener : (e: Error) => {
+    if (held === null) listener(e);
+    else held.push(() => { listener(e); });
+  })) as Page['on'];
   /** Loads the test asked for and that still run: they look after themselves. */
   let asked = 0;
   let repair: Promise<void> | null = null;
@@ -65,9 +92,11 @@ export function ridesOutNetworkChange(page: Page): Page {
     asked += 1;
     try {
       await repair; // two loads at once would interrupt each other
+      held ??= [];
       return await again(load);
     } finally {
       asked -= 1;
+      if (asked === 0) release();
     }
   };
   page.goto = (url, options) => ask(() => goto(url, options));
@@ -75,9 +104,13 @@ export function ridesOutNetworkChange(page: Page): Page {
   page.on('requestfailed', (r) => {
     if (asked > 0 || repair !== null || !isPagePart(r) || !lostToChange(r)) return;
     console.log(`network change: ${r.url()} was lost in a load of the page's own; loading the page again`);
-    repair = page.waitForTimeout(250).then(() => again(() => reload())).then(() => undefined, (e: unknown) => {
+    held = [];
+    repair = page.waitForTimeout(250).then(() => again(() => reload(), true)).then(() => undefined, (e: unknown) => {
       if (!page.isClosed()) console.log(String(e)); // the test waits for the page and fails by itself
-    }).finally(() => { repair = null; });
+    }).finally(() => {
+      repair = null;
+      release();
+    });
   });
   return page;
 }
