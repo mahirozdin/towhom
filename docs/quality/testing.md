@@ -1,6 +1,6 @@
 # Testing strategy
 
-> Last updated: 2026-12-28 — P23.10, P23.09, P22.31, P23.05, P23.01, P22.08, P21.01, P17.29, P17.28
+> Last updated: 2026-12-28 — P23.11, P23.10, P23.09, P22.31, P23.05, P23.01, P22.08, P21.01, P17.29, P17.28
 > Source: blueprint §17.1 · Owner of: the test pyramid, test suites and fixtures every part of ToWhom must have
 
 End-to-end acceptance scenarios E01…E20 live in the [acceptance matrix](acceptance-matrix.md). Shared suites
@@ -328,7 +328,7 @@ audit snapshot                            # the state before the run
 bash infra/compose/live/live.sh walk web 0  # writes what the peer has to send to infra/compose/live/.state/for-the-peer/
 bash infra/compose/live/live.sh walk        # steps 9–31 on web, then desktop, then 32 (clean, list, compare); `walk web 14` repeats one
 audit clean                               # our tagged messages to Trash; exit 1 while one is in Spam: move it by hand
-audit compare                             # exit 1 = an untagged message changed
+audit compare                             # exit 1 = an untagged message changed or was lost
 bash infra/compose/live/live.sh down      # takes everything away; fails when anything is left
 ```
 

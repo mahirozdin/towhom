@@ -529,10 +529,12 @@ class FakeGmail:
         self.refuse_login = self.opened = None
         self.reads = {}
 
-    def add(self, subject, sender=f'Live <{OWNER}>', labels=('INBOX',), flags=(), place='All', raw=None):
+    def add(self, subject, sender=f'Live <{OWNER}>', labels=('INBOX',), flags=(), place='All', raw=None, days=0):
+        """`days`: how long ago the message arrived in the account."""
         uid = 100 + len(self.messages)
         header = raw if raw is not None else f'Subject: {subject}\r\nFrom: {sender}\r\nMessage-ID: <{uid}@towhom.test>\r\n\r\n'.encode()
-        self.messages[uid] = {'header': [header], 'labels': set(labels), 'flags': set(flags), 'place': place}
+        self.messages[uid] = {'header': [header], 'labels': set(labels), 'flags': set(flags), 'place': place,
+                              'date': imaplib.Time2Internaldate(time.time() - days * 86400)}
         return uid
 
     def within(self, role):
@@ -586,7 +588,7 @@ class FakeGmail:
             self.reads[uid] = self.reads.get(uid, 0) + ('HEADER' in args[1])
             header = m['header'][min(self.reads[uid], len(m['header'])) - 1]
             labels = b' '.join(b'"' + x.replace('\\', '\\\\').encode() + b'"' for x in sorted(m['labels']))
-            front = f'{n} (X-GM-MSGID {9000 + uid} X-GM-LABELS ('.encode() + labels + f') UID {uid} FLAGS ({" ".join(sorted(m["flags"]))}) '.encode()
+            front = f'{n} (X-GM-MSGID {9000 + uid} X-GM-LABELS ('.encode() + labels + f') UID {uid} FLAGS ({" ".join(sorted(m["flags"]))}) INTERNALDATE {m["date"]} '.encode()
             out += [(front + b'BODY[HEADER.FIELDS (SUBJECT FROM)] {%d}' % len(header), header), b')']
         return 'OK', out + [b'1 (FLAGS (\\Seen))']  # news of another session, without a UID
 
@@ -694,7 +696,7 @@ def compared(change, prepare=lambda box: None):
     box.read = box.add('Faturanız', 'Shop <shop@towhom.test>', flags=('\\Seen',))
     box.unread = box.add('Toplantı'.encode('ascii', 'ignore').decode(), 'Bora <bora@towhom.test>', labels=('INBOX', '\\Important', 'İş "özel" (a)'))
     box.tagged = box.add('[ToWhom test] A')
-    box.trashed = box.add('Old', 'x@towhom.test', labels=(), place='Trash')
+    box.trashed = box.add('Old', 'x@towhom.test', labels=(), place='Trash', days=40)
     prepare(box)
     with tempfile.TemporaryDirectory() as state:
         code, out = run_audit(box, 'snapshot', state=state)
@@ -737,8 +739,41 @@ def test_compare_finds_what_counts_alone_hide():
     assert code == 1 and 'changed 1' in out, out
     code, out = compared(lambda b: b.messages.pop(b.read))
     assert code == 1 and 'left All Mail 1' in out, out
-    code, out = compared(lambda b: b.messages.pop(b.trashed))  # Gmail empties Trash itself
-    assert code == 0 and 'gone from Trash or Spam 1' in out, out
+    code, out = compared(lambda b: b.messages.pop(b.trashed))  # 40 days: Gmail may have emptied it itself
+    assert code == 0 and 'lost from Trash or Spam 0, old enough to have expired there 1' in out, out
+
+
+def test_compare_tells_a_lost_message_from_an_expired_one():
+    def case(*days, place='Trash', ours=False, gone=-1, between=lambda box, state: None):
+        """Messages of these ages came into the folder in this order; the one at `gone` is no longer there."""
+        box = FakeGmail()
+        there = [box.add('[ToWhom test] A' if ours and i == 0 else 'Old', labels=(), place=place, days=d) for i, d in enumerate(days)]
+        with tempfile.TemporaryDirectory() as state:
+            assert run_audit(box, 'snapshot', state=state)[0] == 0
+            between(box, state)
+            box.messages.pop(there[gone])
+            code, out = run_audit(box, 'compare', state=state)
+        lost, expired = map(int, re.search(r'lost from Trash or Spam (\d+), old enough to have expired there (\d+)', out).groups())
+        assert lost + expired == 1 and code == lost, (code, out)
+        return bool(lost)
+
+    for place in ('Trash', 'Junk'):
+        assert case(2, place=place) and case(29.9, place=place), 'Gmail keeps a message there for 30 days'
+        assert not case(30.1, place=place) and not case(400, place=place)
+        # an old mail thrown away lately: it came into the folder after one that arrived two days ago
+        assert case(2, 400, place=place)
+        assert case(2, 400, place=place, ours=True), 'our own messages date the others too'
+        assert not case(400, 2, place=place, gone=0), 'what came in later says nothing'
+    # a snapshot that does not say when: not explained, so not passed over
+
+    def without_dates(box, state):
+        path = os.path.join(state, 'snapshot.json')
+        kept = json.loads(text(path))
+        del kept['entered']
+        with open(path, 'w') as f:
+            json.dump(kept, f)
+
+    assert case(400, between=without_dates)
 
 
 def test_compare_tells_arrived_mail_from_mail_the_app_made():

@@ -1,6 +1,6 @@
 # P23 — Live acceptance: task specifications
 
-> Last updated: 2026-12-28 — P23.10, P23.04, P23.09, P23.07, P23.06, P23.05, P23.01
+> Last updated: 2026-12-28 — P23.11, P23.10, P23.04, P23.09, P23.07, P23.06, P23.05, P23.01
 > Source: owner-approved live MVP plan and decisions of 2026-12-24; [live run of 2026-12-24](../../quality/live-gmail-2026-12-24.md); code at `b7cbe69` · Owner of: the scope, first red tests and acceptance of P23.01–P23.04, and the numbered live acceptance checklist
 
 P23 answers one question with evidence: can a person use ToWhom for a real mailbox for a day, without losing mail or
@@ -152,13 +152,18 @@ The tag in the middle of a subject does not count. A missing or undecodable subj
 **Snapshot and comparison.** Counts alone hide one message read and another unread, so the script compares messages.
 
 - Snapshot: per role `MESSAGES`, `UNSEEN`, `UIDVALIDITY`; for each untagged message in All Mail, Trash and Spam its
-  `X-GM-MSGID`, `\Seen`, `\Flagged` and a hash of its labels without `\Important` (Gmail may set that one itself). No subject,
-  address or label name. At most 500 messages per `FETCH`.
+  `X-GM-MSGID`, `\Seen`, `\Flagged` and a hash of its labels without `\Important` (Gmail may set that one itself);
+  for those in Trash and Spam also the earliest time they can have come in there. No subject, address or label name. At most 500 messages per `FETCH`.
 - `compare` prints the counts before and after, and fails when an untagged message of the snapshot changed its flags or
   labels, or left All Mail. It also fails when an untagged message that is new since the snapshot is in Drafts or Sent:
   the app, not the tester, made it.
-- New untagged mail elsewhere is normal and is counted as "arrived". An old message missing from Trash or Spam is
-  reported, not failed: Gmail removes those itself.
+- New untagged mail elsewhere is normal and is counted as "arrived".
+- An untagged message missing from Trash or Spam is `lost` (exit 1) unless Gmail can have deleted it itself, which it does
+  after 30 days in the folder. IMAP does not tell when a message came in, but UIDs grow in that order: it came in no earlier
+  than the newest `INTERNALDATE` among itself and the messages with a lower UID. Under 30 days since then is a loss; a snapshot
+  without these times counts as a loss too. From 30 days on it is reported as "old enough to have expired" and does not
+  fail. **Limit:** an old message moved to the folder lately, with no recent one before it, is in that second group although
+  it cannot have expired. When that number is not 0, look at it before step 32 is recorded as PASS.
 - The account's owner must not use the mailbox during a run; otherwise a real difference cannot be told from theirs.
 
 **Errors.** A refused login, a quota answer or "too many connections" ends the script at once with exit 3 and no retry.
@@ -178,6 +183,8 @@ It prints the error kind only: server texts can contain the address.
 | One untagged message became read while another became unread (equal counts) | Exit 1, 2 changed messages |
 | 3 untagged messages arrived in the inbox | Exit 0, "arrived 3" |
 | 1 untagged message appeared in Drafts | Exit 1 |
+| An untagged message gone from Trash or Spam: arrived 2 or 29.9 days ago; or 400 days ago, but came in after one that arrived 2 days ago; or the snapshot has no times | Exit 1, "lost from Trash or Spam 1" |
+| The same, arrived 30.1 or 400 days ago with nothing newer before it | Exit 0, "old enough to have expired there 1" |
 | Login refused | Exit 3 after exactly 1 login command; address and password are not in the output |
 
 **Acceptance**

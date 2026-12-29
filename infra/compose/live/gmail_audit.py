@@ -18,6 +18,7 @@ sender is the live account or the peer. Only `clean` writes, and only `UID MOVE 
 that message's header again. Nothing is expunged, flagged or stored; every other command opens folders read-only. Server
 texts are never printed: they can contain the address.
 """
+import datetime
 import email
 import email.errors
 import email.header
@@ -31,6 +32,7 @@ import re
 import secrets
 import ssl
 import sys
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATE = os.path.join(HERE, '.state')
@@ -42,6 +44,7 @@ PREFIX = re.compile('^(?:\\s*(?:re|fwd?|aw|wg|ynt|[i\u0130]\u0307?lt)\\s*(?:\\[\
 ROLES = ('INBOX', 'Drafts', 'Sent', 'All', 'Trash', 'Junk')
 EVERYTHING = ('All', 'Trash', 'Junk')  # each message of the account is in exactly one of them
 BATCH = 500
+KEPT = 30 * 86400  # Gmail deletes a message itself after 30 days in Trash or Spam, never sooner
 # what ends a run at once, by what Gmail says; the text itself is never shown
 STOP = [('throttled', re.compile(rb'THROTTLED', re.I)), ('quota', re.compile(rb'OVERQUOTA|quota|bandwidth', re.I)),
         ('too many connections', re.compile(rb'too many.{0,40}connections', re.I))]
@@ -234,22 +237,34 @@ class Mailbox:
 HEADERS = 'BODY.PEEK[HEADER.FIELDS (SUBJECT FROM)]'
 
 
+def arrived(date):
+    """INTERNALDATE as seconds since 1970."""
+    try:
+        return int(datetime.datetime.strptime(date.decode('ascii').strip(), '%d-%b-%Y %H:%M:%S %z').timestamp())
+    except ValueError:
+        raise Problem('Gmail answered a date this script does not understand') from None
+
+
 def state_of(box, folders, salt, roles):
-    """Gmail's message ID → its place, flags and a hash of its labels; and whether the message is ours."""
+    """Gmail's message ID → its place, flags and a hash of its labels; whether the message is ours; and the earliest time it
+    can have come into that folder. IMAP does not tell that time, but UIDs grow in the order of coming in: a message came
+    after every one with a lower UID, so not before the newest of them arrived in the account."""
     found = {}
     for role in roles:
         box.open(folders[role])
         uids = box.search('ALL')
-        seen_here = 0
-        for m in box.fetch(uids, f'(UID X-GM-MSGID FLAGS X-GM-LABELS {HEADERS})'):
-            if not {'X-GM-MSGID', 'FLAGS', 'X-GM-LABELS', 'HEADER'} <= m.keys():
+        seen_here = entered = 0
+        described = box.fetch(uids, f'(UID X-GM-MSGID FLAGS X-GM-LABELS INTERNALDATE {HEADERS})')
+        for m in sorted(described, key=lambda m: int(m['UID'])):
+            if not {'X-GM-MSGID', 'FLAGS', 'X-GM-LABELS', 'INTERNALDATE', 'HEADER'} <= m.keys():
                 raise Problem('Gmail left out a part of a message')
             flags = {f.lower() for f in m['FLAGS']}
             # \Important: Gmail may set it itself
             labels = sorted(label for label in m['X-GM-LABELS'] if label.lower() != b'\\important')
             digest = hmac.new(salt, b'\0'.join(labels), hashlib.sha256).hexdigest()[:32]
+            entered = max(entered, arrived(m['INTERNALDATE']))
             found[m['X-GM-MSGID'].decode('ascii')] = (
-                [role, b'\\seen' in flags, b'\\flagged' in flags, digest], is_ours(m['HEADER'], box.own))
+                [role, b'\\seen' in flags, b'\\flagged' in flags, digest], is_ours(m['HEADER'], box.own), entered)
             seen_here += 1
         if seen_here < len(uids):
             raise Problem(f'{role}: Gmail listed {len(uids)} messages and described {seen_here}; run it again')
@@ -266,10 +281,12 @@ def do_snapshot(box, args, state):
     folders = box.folders(ROLES)
     counts = {role: box.status(folders[role]) for role in ROLES}
     salt = secrets.token_bytes(32)
-    messages = {k: v for k, (v, ours) in state_of(box, folders, salt, EVERYTHING).items() if not ours}
+    others = {k: (v, entered) for k, (v, ours, entered) in state_of(box, folders, salt, EVERYTHING).items() if not ours}
+    messages = {k: v for k, (v, _) in others.items()}
+    in_bin = {k: entered for k, (v, entered) in others.items() if v[0] != 'All'}
     fd = os.open(path + '.new', os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, 'w') as f:
-        json.dump({'salt': salt.hex(), 'counts': counts, 'messages': messages}, f)
+        json.dump({'salt': salt.hex(), 'counts': counts, 'messages': messages, 'entered': in_bin}, f)
     os.replace(path + '.new', path)
     print(f'snapshot of {len(messages)} messages')
     return 0
@@ -291,21 +308,24 @@ def do_compare(box, args, state):
     if renumbered:
         raise Problem(f'UIDVALIDITY changed in {", ".join(renumbered)}: the two states cannot be compared')
     now = state_of(box, folders, bytes.fromhex(before['salt']), EVERYTHING)
-    changed = left = gone = 0
+    changed = left = lost = expired = 0
+    entered, today = before.get('entered', {}), time.time()
     for key, was in before['messages'].items():
         if key in now:
             changed += now[key][0] != was
         elif was[0] == 'All':
             left += 1
-        else:
-            gone += 1
-    new = {key for key, (_, ours) in now.items() if not ours and key not in before['messages']}
+        elif key in entered and entered[key] + KEPT <= today:
+            expired += 1
+        else:  # Gmail does not delete it this early
+            lost += 1
+    new = {key for key, (_, ours, _) in now.items() if not ours and key not in before['messages']}
     # what the user did not write and is new in Drafts or Sent, the app made
-    made = {key for key, (_, ours) in state_of(box, folders, bytes.fromhex(before['salt']), ('Drafts', 'Sent')).items()
+    made = {key for key, (_, ours, _) in state_of(box, folders, bytes.fromhex(before['salt']), ('Drafts', 'Sent')).items()
             if not ours and key not in before['messages']}
     print(f'changed {changed}, left All Mail {left}, made in Drafts or Sent {len(made)}, arrived {len(new - made)}, '
-          f'gone from Trash or Spam {gone}')
-    return 1 if changed or left or made else 0
+          f'lost from Trash or Spam {lost}, old enough to have expired there {expired}')
+    return 1 if changed or left or lost or made else 0
 
 
 def do_list(box, args, state):
