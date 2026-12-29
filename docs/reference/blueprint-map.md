@@ -1,6 +1,6 @@
 # Blueprint traceability matrix
 
-> Last updated: 2026-12-03 — P0.02
+> Last updated: 2026-12-29 — P24.00, P0.02
 > Source: frozen blueprint v2.0 ([docs/blueprint/email-client-blueprint-v2.0.md](../blueprint/email-client-blueprint-v2.0.md)) · Owner of: where every blueprint section lives in the living docs
 
 Every numbered section of the frozen blueprint maps to at least one living document. `npm run docs:check`
@@ -125,4 +125,4 @@ the blueprint disagree, the living document plus its ADR win (the blueprint is f
 | `R1…R20` references | [references.md](references.md) |
 | `I-01…I-18` invariants | [AGENTS.md](../../AGENTS.md) |
 | `ADR-0001…` decisions records | [adr/README.md](../adr/README.md) |
-| `P0…P23` phases, `M..` manual tasks, `MV-..` manual verification | [TODO.md](../../TODO.md) |
+| `P0…P27` phases, `M..` manual tasks, `MV-..` manual verification | [TODO.md](../../TODO.md) |

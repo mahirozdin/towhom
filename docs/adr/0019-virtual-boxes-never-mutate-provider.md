@@ -1,6 +1,6 @@
 # ADR-0019: Virtual boxes never mutate provider state
 
-- **Status:** Accepted
+- **Status:** Accepted — extended by [ADR-0037](0037-user-folders-and-filters.md) (folders and placements) on 2026-12-29
 - **Date:** 2026-12-03
 - **Sources:** blueprint §4.1, §4.3, §4.4, §3.3 (UX-02, UX-10), §3.4, §8.5, §10.3, §10.5, §2.2, §17.2 (E09), §19.2 (Smart mail exit gate); owner decision D-18
 - **Invariants:** I-07
@@ -23,6 +23,9 @@ Detail: [smart boxes](../product/smart-boxes.md), [UX](../product/ux.md), [sync 
 - **[DECISION] Physical mailbox ≠ virtual box.** Classification never changes provider folders, labels or
   flags. Virtual boxes are views computed from `decision model outputs + user overrides + query filters`; a
   message can appear in several boxes and is never copied. Boxes filter; they never delete.
+- **Folders of the user (added 2026-12-29, [ADR-0037](0037-user-folders-and-filters.md)).** A folder and its filter are such a view too, and so is a
+  placement, the place a user gave a message. The definition above reads `decision model outputs + user overrides + query filters +
+  placements`. Moving a message into a folder of ToWhom changes nothing at the provider; moving it to a provider folder is a real mutation.
 - **Smart boxes.** `view_only` is the only action a custom box can have; outbound automation is a separate
   policy system ([ADR-0011](0011-api-contracts-scopes-approvals.md)).
 - **Screener (UX-10, default off, D-18).** Allow/deny is a per-user sender decision stored as a user override

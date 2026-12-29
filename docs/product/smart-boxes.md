@@ -1,6 +1,6 @@
 # Smart boxes and views
 
-> Last updated: 2026-12-25 — P22.02, P21.11
+> Last updated: 2026-12-29 — P24.00, P22.02, P21.11
 > Source: blueprint §4.1–§4.4 · Owner of: virtual boxes vs provider folders, box groups, classification taxonomy as the user sees it, importance policy and natural-language custom boxes
 
 The model that answers every question on this page: [decision engine](../architecture/decision-engine.md) (I-05). Storage of model outputs, overrides and box definitions: [data model](../architecture/data-model.md).
@@ -24,7 +24,8 @@ This is invariant **I-07** ([ADR-0019](../adr/0019-virtual-boxes-never-mutate-pr
 
 Only a server with a decision model (`classification` in its capabilities) has Important, Needs review, Action Required,
 Awaiting Reply, Possibly missed and the Smart group; without one All Inbox is the default and custom boxes can only be
-deleted ([ADR-0030](../adr/0030-start-view-without-decision-model.md), P21.11).
+deleted ([ADR-0030](../adr/0030-start-view-without-decision-model.md), P21.11). Decided 2026-12-29, not built yet (P26): the start view on
+every server is **Primary**, and Important is a view beside it. Folders and filters of the user are no boxes of this page: [folders](folders.md).
 
 Users can hide, reorder and rename boxes. Spam and Trash are excluded from Important by default. Boxes filter; they never delete.
 

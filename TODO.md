@@ -1,7 +1,7 @@
-# ToWhom Master TODO — P0 → P23
+# ToWhom Master TODO — P0 → P27
 
 - **Plan sürümü:** 1.0 · **Baseline:** 2026-12-03 · **Kaynak blueprint:** v2.0 ([docs/blueprint/email-client-blueprint-v2.0.md](docs/blueprint/email-client-blueprint-v2.0.md))
-- **Genel durum:** P0–P9 under way, P11 started; manual items block P0, P2, P3; P20–P23 (live MVP round) come next (status summary below).
+- **Genel durum:** P0–P9 under way, P11 started; manual items block P0, P2, P3; P20–P23 (live MVP round) have small open tasks; P24–P27 (folders, filters, Primary) come next (status summary below).
 
 > Structural keywords stay Turkish because the task tooling parses them; all else is English. Phases are an order, not a schedule.
 
@@ -37,6 +37,10 @@
 | P21 | DONE | Live MVP: wiring | — |
 | P22 | IN_PROGRESS | Live MVP: design, direction B | P22.27 |
 | P23 | IN_PROGRESS | Live MVP: live acceptance | P23.08 |
+| P24 | NOT_STARTED | Folders: shared boxes, sidebar | P24.01 |
+| P25 | NOT_STARTED | Folders: folders and filters | P25.01 |
+| P26 | NOT_STARTED | Folders: Primary, strip, moving | P26.01 |
+| P27 | NOT_STARTED | Folders: extras, Gmail tabs | P27.01 (⏸M25) |
 
 ## Sıradaki iş
 
@@ -192,45 +196,8 @@ Foundation starts on the decided stack.
 - **Blueprint:** P2 Providers · docs: [sync](docs/architecture/sync.md), [ADR-0009](docs/adr/0009-provider-presets-and-auth.md)
 
 ### Alt işler
-Closed tasks keep their title here; full text: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
-- [x] **P8.01 — JMAP adapter.**
-- [x] **P8.02 — Presets.**
-- [x] **P8.03 — Connection manager.**
-- [x] **P8.04 — Connect and disconnect.**
-- [x] **P8.05 — XOAUTH2 flow.**
-- [x] **P8.06 — Initial sync (E05).**
-- [x] **P8.07 — Delta sync, backfill, batch.**
-- [x] **P8.08 — Threading and streaming.**
-- [x] **P8.09 — Drafts and send state machine.**
-- [x] **P8.10 — Scheduled send.**
-- [x] **P8.11 — Sync chaos suite.**
+- Closed (37): P8.01–.11, .13–.38 — [archive](docs/todo/archive.md#closed-titles-moved-from-todomd-size-budget-2026-12-29).
 - [ ] ⏸M05,M06 **P8.12 — Live contract suites (E02).** Opt-in runs for every §7.2 launch preset; no unsolicited mail; limits in ADR-0009. Kritik yol.
-- [x] **P8.13 — Mailbox OAuth endpoints.**
-- [x] **P8.14 — Sync worker wiring.**
-- [x] **P8.15 — Body and attachment stream endpoints.**
-- [x] **P8.16 — Draft and send endpoints.**
-- [x] **P8.17 — Concurrent idempotent send retry replays.**
-- [x] **P8.18 — Message location flags follow the message.**
-- [x] **P8.19 — Disconnect counts cancelled scheduled sends.**
-- [x] **P8.20 — Image proxy and unsubscribe endpoints.**
-- [x] **P8.21 — Provider search endpoint.**
-- [x] **P8.22 — IMAP/JMAP worker adapters.**
-- [x] **P8.23 — Backfill plan endpoint.**
-- [x] **P8.24 — API ports over the adapters.** Production stream/search/draft/remote sources (sync.md). Kaynak: P8.22. Kritik yol.
-- [x] **P8.25 — Per-server presets, worker OAuth.** Stored user-named servers + mailbox OAuth client (sync.md). Kaynak: P8.22. Kritik yol.
-- [x] **P8.26 — A lost JMAP submission response can send the same email twice.** Detail: [archive](docs/todo/archive.md#closed-task-detail). Kaynak: P8 faz review.
-- [x] **P8.27 — IMAP submission can delete the only sender-side copy.** Ayrıntı: [archive](docs/todo/archive.md#kapanmis-is-ayrintilari).
-- [x] **P8.28 — Consecutive IMAP flag actions reconcile the wrong final state.** Ayrıntı: [archive](docs/todo/archive.md#kapanmis-is-ayrintilari).
-- [x] **P8.29 — New provider folders stay missing during normal sync.** Ayrıntı: [archive](docs/todo/archive.md#kapanmis-is-ayrintilari).
-- [x] **P8.30 — IMAP search silently drops matches and reports complete coverage.** Ayrıntı: [archive](docs/todo/archive.md#kapanmis-is-ayrintilari).
-- [x] **P8.31 — Completing a backfill drops its final progress counters.** Detail: [docs/todo/archive.md](docs/todo/archive.md#p8--closed-task-detail-moved-from-todomd-size-budget). Kaynak: P8 faz review.
-- [x] **P8.32 — Provider search skips newly synced IMAP folders.** `backend/bin/worker/src/routing.rs:113`: after the API adapter is warm, a newly synced IMAP folder with a match is missing from the old folder map until the five-minute cache expires, yet the search reports complete. [Detail](docs/todo/archive.md).
-- [x] **P8.33 — Bilinen sorun: the shipped app still leaves offline sends queued.** Ayrıntı: [archive](docs/todo/archive.md#kapanmis-is-ayrintilari).
-- [x] **P8.34 — Bilinen sorun: Gmail provider search drops matches for synced messages.** Detail: [archive](docs/todo/archive.md#closed-task-detail). Kaynak: P8 faz review.
-- [x] **P8.35 — Sign-out wipe is skipped when the session never learned the organization.** Ayrıntı: [archive](docs/todo/archive.md#kapanmis-is-ayrintilari).
-- [x] **P8.36 — Offline sign-out leaves the cache of profiles opened before the record existed.** Detail: [docs/todo/archive.md](docs/todo/archive.md#p8--closed-task-detail-moved-from-todomd-size-budget). Kaynak: P8 faz review.
-- [x] **P8.37 — Bilinen sorun: SQLite still caches the rejected OPFS install.** [Detail](docs/todo/archive.md).
-- [x] **P8.38 — Bilinen sorun: offline sign-out retains the current server's legacy cache when it holds a draft.** [Detail](docs/todo/archive.md).
 
 ### Kabul kriterleri
 - Blueprint P2 exit gate: live suites green for all launch presets (unusable presets removed by ADR); chaos suite green.
@@ -303,30 +270,8 @@ P10 builds on classification events.
 - **Blueprint:** P3 Smart mail · docs: [smart boxes](docs/product/smart-boxes.md), [ADR-0019](docs/adr/0019-virtual-boxes-never-mutate-provider.md)
 
 ### Alt işler
-Closed tasks keep their title here; full text: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
-- [x] **P10.01 — Importance, overrides, virtual boxes.**
-- [x] **P10.02 — Provider-immutability test (I-07, E09).**
-- [x] **P10.03 — Custom box contract.**
-- [x] **P10.04 — Custom box scoring and API.** [Detail](docs/todo/archive.md).
-- [x] **P10.05 — Smart boxes UI (UX-07, E10).**
-- [x] **P10.06 — Screener (UX-10).**
-- [x] **P10.07 — Action views and safety net (UX-08).**
-- [x] **P10.08 — Push delivery (E07).**
+- Closed (22): P10.01–.08, .10–.23 — [archive](docs/todo/archive.md#closed-titles-moved-from-todomd-size-budget-2026-12-29).
 - [ ] ⏸M15 **P10.09 — EN+TR quality review.** Evaluator + latency run vs [TARGET] thresholds per language; report in `docs/benchmarks/` (E12 classification). Bilinen sorun P10-R1-4: `TODO.md:478` no evaluator/latency report in `docs/benchmarks/`, so "EN + TR quality/latency review recorded" is unmet; task failed in the phase run.
-- [x] **P10.10 — Classification to client.**
-- [x] **P10.11 — Box groups with consistent counts (§4.1).** [Detail](docs/todo/archive.md).
-- [x] **P10.12 — Worker runs classification and `box.rescore` jobs.** Ayrıntı: [archive](docs/todo/archive.md#kapanmis-is-ayrintilari).
-- [x] **P10.13 — Push registration API, real Web Push sender, client wake-up.** Detail: [docs/todo/archive.md](docs/todo/archive.md#p8--closed-task-detail-moved-from-todomd-size-budget).
-- [x] **P10.14 — Bilinen sorun: Smart Boxes and Screener have no shipped entry point.** Ayrıntı: [archive](docs/todo/archive.md#kapanmis-is-ayrintilari).
-- [x] **P10.15 — Clearing one sender override must not clear its opposite.** Ayrıntı: [archive](docs/todo/archive.md#kapanmis-is-ayrintilari).
-- [x] **P10.16 — Concurrent first push registrations must recover from the insert race.** Ayrıntı: [archive](docs/todo/archive.md#kapanmis-is-ayrintilari).
-- [x] **P10.17 — An exact threshold score must match a Smart Box.** Ayrıntı: [archive](docs/todo/archive.md#kapanmis-is-ayrintilari).
-- [x] **P10.18 — Classification pass must not outrun the account lease.** Ayrıntı: [archive](docs/todo/archive.md#kapanmis-is-ayrintilari).
-- [x] **P10.19 — A model mismatch must not requeue `box.rescore` forever.** Ayrıntı: [archive](docs/todo/archive.md#kapanmis-is-ayrintilari).
-- [x] **P10.20 — Do not leave deferred messages queued in the model pool.** Ayrıntı: [archive](docs/todo/archive.md#kapanmis-is-ayrintilari).
-- [x] **P10.21 — A timeout exactly at the pass deadline must still cancel its queued request.** [Detail](docs/todo/archive.md).
-- [x] **P10.22 — The worker budget regression test must wait for the model thread to take its first request.** [Detail](docs/todo/archive.md).
-- [x] **P10.23 — The serving regression test must not hang after its timeout.** [Detail](docs/todo/archive.md).
 
 ### Kabul kriterleri
 - Blueprint P3 exit gate: EN + TR quality/latency review recorded; E09 green (boxes never mutate the provider).
@@ -450,38 +395,9 @@ P17 runs E13/E14/E18 fully.
 - **Blueprint:** P6 Hosting + commerce · docs: [deployment](docs/self-hosting/deployment.md), [distribution](docs/self-hosting/distribution.md)
 
 ### Alt işler
-- [x] **P16.01 — Images and production compose.** Non-root pinned images (api serves web client) + §15.2 production compose; boot test.
-- [x] **P16.02 — Backup and restore CLI.** [Detail](docs/todo/archive.md).
-- [x] **P16.03 — Custom server address (E03, I-12).** [Detail](docs/todo/archive.md).
-- [x] ⛓P16.01,P16.16,P16.17 **P16.04 — Fresh self-host e2e.** [Detail](docs/todo/archive.md).
-- [x] **P16.05 — Push degraded mode.** [Detail](docs/todo/archive.md).
+- Closed (30): P16.01–.05, .07–.10, .12–.32 — [archive](docs/todo/archive.md#closed-titles-moved-from-todomd-size-budget-2026-12-29).
 - [ ] ⏸M17 **P16.06 — Push relay.** Chosen relay option per ADR-0013 (A: consent, opaque wake-ups, scoped installation token, rate limits); tests.
-- [x] **P16.07 — Web and desktop packaging.** [Detail](docs/todo/archive.md).
-- [x] **P16.08 — Release metadata.** [Detail](docs/todo/archive.md).
-- [x] **P16.09 — Store-ready apps.**
-- [x] **P16.10 — Config schema and admin bootstrap credential.** [Detail](docs/todo/archive.md).
 - [ ] ⏸M07,M09,M12 **P16.11 — Desktop installers and official feed.** P16.07 remainder: AppImage/deb/NSIS/dmg, signing, macOS/Windows self-install + rollback, feed host, I-12 check call, `autoUpdate` on.
-- [x] **P16.12 — Web app-shell service worker.** P16.07 remainder: precache the hashed build in the P16.05 worker; tests.
-- [x] ⛓P12.11 **P16.13 — In-app account deletion in the store builds.** [Detail](docs/todo/archive.md).
-- [x] **P16.14 — Guard repeated update installs.** Ayrıntı: [archive](docs/todo/archive.md#p16-closed-task-detail).
-- [x] **P16.15 — Worker passes backend paths through.** Ayrıntı: [archive](docs/todo/archive.md#p16-closed-task-detail).
-- [x] **P16.16 — Operator private-network allow list for egress.** Ayrıntı: [archive](docs/todo/archive.md#kapanmis-is-ayrintilari).
-- [x] **P16.17 — Operator CA files for mail and OIDC.** Ayrıntı: [archive](docs/todo/archive.md#p16-closed-task-detail).
-- [x] **P16.18 — Worker passes MCP OAuth routes through.** Ayrıntı: [archive](docs/todo/archive.md#p16-closed-task-detail).
-- [x] **P16.19 — CA file parser rejects encrypted private keys.** Ayrıntı: [archive](docs/todo/archive.md#p16-closed-task-detail).
-- [x] **P16.20 — CA file parser rejects non-CA trust anchors.** Ayrıntı: [archive](docs/todo/archive.md#p16-closed-task-detail).
-- [x] **P16.21 — Shipped desktop/mobile builds reach a custom server.** [Detail](docs/todo/open-detail.md#p1621). Kaynak: P16.04.
-- [x] **P16.22 — Production source of message envelopes.** [Detail](docs/todo/open-detail.md#p1622). Kaynak: P16.04. Kritik yol.
-- [x] **P16.23 — Smoke teardown never deletes an existing deployment.** Ayrıntı: [archive](docs/todo/archive.md#p16-closed-task-detail).
-- [x] **P16.24 — Smoke overlay pins the OIDC issuer flag.** Ayrıntı: [archive](docs/todo/archive.md#p16-closed-task-detail).
-- [x] **P16.25 — Local UUIDv4 drafts migrate to UUIDv7.** Ayrıntı: [archive](docs/todo/archive.md#p16-closed-task-detail).
-- [x] **P16.26 — Resumed server check keeps the sign-in callback error.** Ayrıntı: [archive](docs/todo/archive.md#p16-closed-task-detail).
-- [x] **P16.27 — Config checker matches the API's CORS origin normalization.** Ayrıntı: [archive](docs/todo/archive.md#p16-closed-task-detail).
-- [x] **P16.28 — Failed CSP write surfaces on server selection.** Ayrıntı: [archive](docs/todo/archive.md#p16-closed-task-detail).
-- [x] **P16.29 — Smoke teardown only removes what this run started.** [Detail](docs/todo/archive.md).
-- [x] **P16.30 — Self-hosted API accepts the iOS `capacitor://localhost` origin.** [Detail](docs/todo/archive.md).
-- [x] **P16.31 — Oversized JMAP header block no longer fails a header fetch.** [Detail](docs/todo/archive.md).
-- [x] **P16.32 — JMAP header truncation no longer depends on response chunk boundaries.** [Detail](docs/todo/archive.md).
 
 ### Kabul kriterleri
 - Blueprint P6 exit gate: fresh self-host works with official apps in `verify:smoke`; E03 green.
@@ -510,42 +426,11 @@ P17 hardens the packaged builds.
 - **Blueprint:** P7 Hardening + beta · docs: [testing](docs/quality/testing.md), [observability](docs/operations/observability.md)
 
 ### Alt işler
-- [x] **P17.01 — Load, capacity, chaos.** [Detail](docs/todo/archive.md).
-- [x] **P17.02 — Performance budget (E19).** All §16.1 metrics with recorded setup; mobile gates in MV-07; regressions block release. [Detail](docs/todo/archive.md).
-- [x] **P17.03 — Privacy lifecycle (E08).** [Detail](docs/todo/archive.md).
-- [x] **P17.04 — Restore-with-purge drill.** Backup → delete user → restore → purge re-applied; RPO/RTO 1 h / 4 h [PROPOSED] measured.
-- [x] **P17.05 — Security suite.** §17.1 security class in `tests/security` (SAST, scans, scopes, SSRF, replay, vault, leaks); signatures verified.
-- [x] **P17.06 — Observability, telemetry, environments (I-15).** §18.3 redacted OTel metrics, alerts, cost kill switches, runbooks; opt-in §1.6 telemetry allowlist (violation fails); env isolation, canaries. [Detail](docs/todo/archive.md).
-- [x] **P17.07 — Accessibility audit.** Full axe, keyboard-only and screen-reader scripts; fixes; VoiceOver/TalkBack/NVDA in MV-04. [Detail](docs/todo/archive.md).
+- Closed (32): P17.01–.07, .11–.13, .15–.36 — [archive](docs/todo/archive.md#closed-titles-moved-from-todomd-size-budget-2026-12-29).
 - [ ] ⏸M18 **P17.08 — Penetration test.** Scope document, external test, fixes and retest; no open critical vulnerability.
 - [ ] ⏸M22 **P17.09 — Staged beta.** Cohort rollout, crash-free and override-burden metrics, findings triaged into TODO.
 - [ ] ⏸M17,M18,M22,M23 ⛓P17.14 **P17.10 — E01–E20 run.** `docs/quality/acceptance-matrix.md` with pass/fail/approved exception; E19 passes only on a passing `perf:release --final` report (no unmeasured §16.1 metric); free-tier cost go/no-go data pack.
-- [x] **P17.11 — Message list at scale within the metadata budget.** [Detail](docs/todo/archive.md).
-- [x] **P17.12 — Start-up and desktop memory benches.** [Detail](docs/todo/archive.md).
-- [x] **P17.13 — Provider change → classified bench.** [Detail](docs/todo/archive.md).
 - [ ] ⏸M23 **P17.14 — Reference-device client run.** Client benches with `PERF_ENFORCE_BUDGET=1` on the §16.1 reference devices (Apple Silicon Mac, Windows x64, Linux x64, current Chrome/Safari/Firefox), the 1M-message complex search, keyboard-navigation frames and the 120 Hz track, action feedback and composer typing in real engines; the start-up benches (`playwright.startup.config.ts`) with Safari's warm start and the Electron idle/active memory on the Mac and Windows (the Linux development host measured 542 / 570 MB working-set sum, over the 300 / 500 MB budget: docs/benchmarks/startup-memory.md); records in docs/benchmarks/client-perf.md and startup-memory.md. Kaynak: P17.02 coverage.
-- [x] **P17.15 — Observability wiring.** [Detail](docs/todo/archive.md).
-- [x] **P17.16 — Reminder dialog keeps focus against workspace shortcuts.** [Detail](docs/todo/archive.md).
-- [x] **P17.17 — Restore keeps deletion requests of users with zero membership rows.** [Detail](docs/todo/archive.md).
-- [x] **P17.18 — Load record binds binary to its build configuration.** [Detail](docs/todo/archive.md).
-- [x] **P17.19 — Account erase unmarks the user inside the same transaction as the failed jobs.** [Detail](docs/todo/archive.md).
-- [x] **P17.20 — Web warm-start bench requires the app-shell worker.** [Detail](docs/todo/archive.md).
-- [x] **P17.21 — Provider connection gauge never publishes an older count.** [Detail](docs/todo/archive.md).
-- [x] **P17.22 — Warm-start gate requires app-shell cache hits.** [Detail](docs/todo/archive.md).
-- [x] **P17.23 — A replayed save never swaps an uploaded file for a forwarded one.** [Detail](docs/todo/archive.md).
-- [x] **P17.24 — Warm-start gate proves the worker served the files.** [Detail](docs/todo/archive.md).
-- [x] **P17.25 — Backup drill works or refuses clearly before Bash 5.** [Detail](docs/todo/archive.md).
-- [x] **P17.26 — Phase gate within 15 minutes.** [Detail](docs/todo/archive.md).
-- [x] **P17.27 — Attachment replay test independent of the autosave timer.** [Detail](docs/todo/archive.md).
-- [x] **P17.28 — Backup drill test passes on a real Bash 4.** [Detail](docs/todo/archive.md).
-- [x] **P17.29 — Bash 4 drill never passes an exceeded RTO.** [Detail](docs/todo/archive.md).
-- [x] **P17.30 — Red smoke lane shows every failure.** [Detail](docs/todo/archive.md).
-- [x] **P17.31 — Selfhost smoke survives the host's Docker idle stop.** [Detail](docs/todo/archive.md).
-- [x] **P17.32 — Old and new model fetch scripts never share a partial file.** [Detail](docs/todo/archive.md).
-- [x] **P17.33 — An old model build cannot remove the cache file a new build verified.** [Detail](docs/todo/archive.md).
-- [x] **P17.34 — Coloured Playwright output keeps its failure blocks in the smoke report.** [Detail](docs/todo/archive.md).
-- [x] **P17.35 — Chromium warm start marks the cached inbox on a loaded host.** [Detail](docs/todo/archive.md).
-- [x] **P17.36 — Smoke accepts every ready Electron path that Electron accepts.** [Detail](docs/todo/archive.md).
 
 ### Kabul kriterleri
 - Blueprint P7 exit gate: E01–E20 passed or explicitly approved; no critical vulnerability; restore-with-purge drill done.
@@ -679,6 +564,7 @@ Full specification per task: [p20-trust.md](docs/development/live-mvp/p20-trust.
 - [ ] **P20.34 — A read mark on the copy does not cause a second copy.** A retry rejects the `COPYUID` copy whose flags changed and copies again (`backend/crates/provider-imap/src/unfinished.rs:210`). Kaynak: P20 faz review. Kritik yol.
 - [ ] **P20.35 — A restart does not make a half-done move copy twice.** The note of the copy lives in memory only (`backend/crates/provider-imap/src/unfinished.rs:162`). Kaynak: P20 faz review. Kritik yol.
 - [x] **P20.36 — A request given up halfway leaves nothing for the next one.** [Detail](docs/todo/archive.md).
+- [ ] **P20.37 — The server never writes the sender rows that Screener allow/deny and VIP read (`participants`); such a choice is refused on a real installation.** `change_override` answers `NoSender` (`backend/crates/decision-engine/src/overrides.rs:757`, read at `:548`); the only `INSERT` outside tests is the test harness (`backend/crates/service/src/harness.rs:551`). Sender filters of boxes and automations read the same rows. ADR-0028 forbids storing senders, so first an ADR says where the keyed hash comes from. Seen in code, not live. Kaynak: 2026-12-29. Kritik yol.
 
 ### Kabul kriterleri
 - Every part is merged with its red-then-green tests; no open blocker or major finding.
@@ -712,53 +598,9 @@ P21.02 connects mail actions only after P20.09, P20.10 and P20.11.
 
 ### Alt işler
 Full specification per task: [p22-design.md](docs/development/live-mvp/p22-design.md).
-- [x] **P22.01 — Tokens, icons, controls.** [Detail](docs/todo/archive.md).
-- [x] ⛓P22.01 **P22.02 — App shell, one screen at a time.** [Detail](docs/todo/archive.md).
-- [x] ⛓P22.02 **P22.03 — List and sidebar.** [Detail](docs/todo/archive.md).
-- [x] ⛓P22.02 **P22.04 — Reader.** [Detail](docs/todo/archive.md).
-- [x] ⛓P22.02 **P22.05 — Composer.** [Detail](docs/todo/archive.md).
-- [x] ⛓P22.02 **P22.06 — Sign-in and onboarding.** [Detail](docs/todo/archive.md).
-- [x] ⛓P22.02 **P22.07 — Settings with appearance, language, density, devices, approvals.** [Detail](docs/todo/archive.md).
-- [x] ⛓P22.03,P22.04,P22.05,P22.06,P22.07 **P22.08 — Phone width and empty, loading, error, offline states.** [Detail](docs/todo/archive.md).
-- [x] **P22.09 — The merge gate is green on a busy machine.** [Detail](docs/todo/archive.md).
-- [x] **P22.10 — A first search that fails says "no results".** [Detail](docs/todo/archive.md).
-- [x] **P22.11 — The smoke run deletes the Vite cache of a running dev server.** [Detail](docs/todo/archive.md).
-- [x] **P22.12 — Undo pressed right after an action is not lost.** [Detail](docs/todo/archive.md).
-- [x] **P22.13 — Bilinen sorun: an undo started while the notice still says it is saving can overwrite a later action.** [Detail](docs/todo/archive.md).
-- [x] **P22.14 — Bilinen sorun: the last action can overtake a waiting bulk action.** [Detail](docs/todo/archive.md).
-- [x] **P22.15 — What is typed never acts on mail and never sends by accident.** [Detail](docs/todo/archive.md).
-- [x] ⛓P22.15 **P22.16 — A large attachment: Send says what it does, and the time to undo starts after the save.** [Detail](docs/todo/archive.md).
-- [x] ⛓P22.14 **P22.17 — Undo and the keys always mean the last action.** [Detail](docs/todo/archive.md).
-- [x] ⛓P22.16 **P22.18 — The composer in daily use.** [Detail](docs/todo/archive.md).
-- [x] **P22.19 — First sign-in and settings say what happened.** [Detail](docs/todo/archive.md).
-- [x] **P22.20 — Phone: gestures, targets and heads.** [Detail](docs/todo/archive.md).
-- [x] **P22.21 — Texts in English and Turkish.** [Detail](docs/todo/archive.md).
-- [x] **P22.22 — An answer reopened while its original loads lacks recipients, quote and forwarded files.** [Detail](docs/todo/archive.md).
-- [x] **P22.23 — The sign-out test does not prove that the question opens a second time.** [Detail](docs/todo/archive.md).
-- [x] **P22.24 — A long self-host lock wait can time out the performance tests.** [Detail](docs/todo/archive.md).
-- [x] **P22.25 — Another density keeps the place in a list that is still loading.** [Detail](docs/todo/archive.md).
-- [x] **P22.26 — The gate's own smoke test leaves no process behind.** [Detail](docs/todo/archive.md).
+- Closed (45): P22.01–.26, .29–.47 — [archive](docs/todo/archive.md#closed-titles-moved-from-todomd-size-budget-2026-12-29).
 - [ ] **P22.27 — Bilinen sorun: a SIGKILL while a smoke test starts can leave its processes running.** `infra/scripts/test_smoke.py:111`: the run starts before the watchdog has a session of its own. Kaynak: P22 faz review.
 - [ ] **P22.28 — A lock wait with a leading zero is refused.** `SELFHOST_LOCK_WAIT=060` exits 2 in `infra/compose/e2e/run.sh:57`; it waited 60 s before. Kaynak: P22 faz review.
-- [x] **P22.29 — A smaller window can leave the end of a loading list empty.** [Detail](docs/todo/archive.md).
-- [x] **P22.30 — Back closes what is open.** [Detail](docs/todo/archive.md).
-- [x] **P22.31 — The open message is whole at every width.** [Detail](docs/todo/archive.md). Kritik yol.
-- [x] **P22.32 — Lists tell the truth on Gmail.** [Detail](docs/todo/archive.md).
-- [x] ⛓P22.32 **P22.33 — Undo of a move takes the label away again.** [Detail](docs/todo/archive.md). Kritik yol.
-- [x] **P22.34 — What waits, what was sent, what failed.** [Detail](docs/todo/archive.md). Kritik yol.
-- [x] ⛓P22.31 **P22.35 — A conversation can be read and answered in place.** [Detail](docs/todo/archive.md).
-- [x] **P22.36 — The composer says the right thing.** [Detail](docs/todo/archive.md).
-- [x] **P22.37 — Snooze, sign-in and narrow heads.** [Detail](docs/todo/archive.md).
-- [x] **P22.38 — Bilinen sorun: Continue writing can open a shorter draft instead of the open one.** [Detail](docs/todo/archive.md).
-- [x] **P22.39 — A retry can skip the wait a 503 asked for.** [Detail](docs/todo/archive.md).
-- [x] **P22.40 — A reply in a conversation can dock under the wrong message.** [Detail](docs/todo/archive.md).
-- [x] **P22.41 — A confirmed snooze is lost by an offline restart.** [Detail](docs/todo/archive.md).
-- [x] **P22.42 — The sender name can move to another mailbox.** [Detail](docs/todo/archive.md).
-- [x] **P22.43 — An address with an apostrophe in plain text goes to someone else.** [Detail](docs/todo/archive.md).
-- [x] **P22.44 — What is ticked, sent and answered stays what the user meant.** [Detail](docs/todo/archive.md).
-- [x] **P22.45 — A sent message is in Sent at once.** [Detail](docs/todo/archive.md).
-- [x] **P22.46 — Writing on a small phone and with the largest text.** [Detail](docs/todo/archive.md).
-- [x] **P22.47 — Small truths.** [Detail](docs/todo/archive.md).
 - [ ] **P22.48 — A quoted HTML original loses characters.** U+E000 and U+E001 in its text are removed (`composer/reply.ts`). Kaynak: P22 faz review.
 - [ ] **P22.49 — Sent is late when SMTP ignores `QUIT`.** The sync waits for the send call to time out. Kaynak: P22 faz review.
 - [ ] **P22.50 — Another mail action removes the "not sent" notice.** It does not come back (`useMailNotices.ts`). Kaynak: P22 faz review.
@@ -837,6 +679,160 @@ Harm to a real mailbox → tag rule, snapshot and comparison, stop at the first 
 ### Handoff
 The owner tries it on a private address; a permanent installation is a later round.
 
+## P24 — Folders: shared boxes and the sidebar
+
+- **ID:** P24
+- **Durum:** NOT_STARTED
+- **Bağımlılık:** P21
+- **Amaç:** Archive, Spam, Trash and folders of the same name are one row over all accounts; an account only shows its state.
+- **Blueprint:** — · docs: [folders](docs/product/folders.md)
+
+### Alt işler
+Full specification per task: [p24-shared-boxes.md](docs/development/folders/p24-shared-boxes.md).
+- [ ] **P24.01 — Shared Archive, Spam and Trash in the store.** Lists and unread counts over all accounts; on Gmail, Archive is All Mail without the inbox. [Spec](docs/development/folders/p24-shared-boxes.md#p2401--shared-archive-spam-and-trash-in-the-store).
+- [ ] **P24.02 — The path of a provider folder.** The server sends the parents of a folder: one optional contract field, one migration. [Spec](docs/development/folders/p24-shared-boxes.md#p2402--the-path-of-a-provider-folder). Kritik yol.
+- [ ] ⛓P24.02 **P24.03 — Merge key and merged list.** "Faturalar" and "FATURALAR" are one row, "İş/Fatura" and "Kişisel/Fatura" two. [Spec](docs/development/folders/p24-shared-boxes.md#p2403--merge-key-and-merged-list).
+- [ ] ⛓P24.03 **P24.04 — Move, Spam and Undo over several accounts.** Each message goes to the folder of its own account; one Undo. [Spec](docs/development/folders/p24-shared-boxes.md#p2404--move-spam-and-undo-over-several-accounts).
+- [ ] ⛓P24.01,P24.03,P24.04 **P24.05 — Which row leaves the list.** One rule per message; an archived IMAP message leaves Spam and its folder at once. [Spec](docs/development/folders/p24-shared-boxes.md#p2405--which-row-leaves-the-list).
+- [ ] ⛓P24.01,P24.05 **P24.06 — The three shared rows in the app.** Archive, Spam and Trash open the mail of every account, with empty texts. [Spec](docs/development/folders/p24-shared-boxes.md#p2406--the-three-shared-rows-in-the-app).
+- [ ] ⛓P24.03,P24.06 **P24.07 — The new sidebar.** Boxes, folders in your accounts, then accounts with their connection state only. [Spec](docs/development/folders/p24-shared-boxes.md#p2407--the-new-sidebar).
+- [ ] ⛓P24.07 **P24.08 — Boxes on the phone, baselines, live kit.** Visible way out of Boxes, 44 px targets, pictures and live steps follow the new sidebar. [Spec](docs/development/folders/p24-shared-boxes.md#p2408--boxes-on-the-phone-baselines-live-kit).
+
+### Kabul kriterleri
+- A selection over three accounts can be archived, deleted, moved, reported and undone, each message in its own account.
+- No command that did not exist before goes to a provider (E09); `list` stays within its gate at 100,000 messages.
+
+### Doğrulama
+```bash
+npm run verify:batch && npm run verify:smoke
+```
+
+### Artifact'ler
+`apps/client/src/{store,features/mail,design}`, `backend/crates/{provider-imap,provider-jmap,provider-sync,service}`, `contracts/openapi.yaml`.
+
+### Riskler
+A wrong merge hides where mail is → an unknown path never merges.
+
+### Handoff
+P25 puts the user's folders into the room left in the sidebar.
+
+## P25 — Folders: folders and filters
+
+- **ID:** P25
+- **Durum:** NOT_STARTED
+- **Bağımlılık:** P24
+- **Amaç:** A user makes a folder, writes its filter with "and", "or" and "except", and changes it from the folder itself, without a model.
+- **Blueprint:** — · docs: [folders](docs/product/folders.md), [ADR-0037](docs/adr/0037-user-folders-and-filters.md)
+
+### Alt işler
+Full specification per task: [p25-folders-and-filters.md](docs/development/folders/p25-folders-and-filters.md).
+- [ ] **P25.01 — Contract and server-side meaning.** `folder-definition.v1`, its example file made from the scenario table, and evaluation, change and undo as pure functions. [Spec](docs/development/folders/p25-folders-and-filters.md#p2501--contract-and-server-side-meaning). Kritik yol.
+- [ ] ⛓P25.01 **P25.02 — The same meaning on the client.** The client passes the same example file; an unknown field is kept and turns editing off. [Spec](docs/development/folders/p25-folders-and-filters.md#p2502--the-same-meaning-on-the-client).
+- [ ] ⛓P25.01 **P25.03 — Folders on the server.** Encrypted per user, at most 8 pins also from two devices at once, invisible to others and agents. [Spec](docs/development/folders/p25-folders-and-filters.md#p2503--folders-on-the-server). Kritik yol.
+- [ ] ⛓P25.03 **P25.04 — Operations, history, undo, sync.** A permanent move is whole or absent; undo keeps what came later. Parts a, b. [Spec](docs/development/folders/p25-folders-and-filters.md#p2504--operations-history-undo-sync). Kritik yol.
+- [ ] ⛓P25.02,P25.04 **P25.05 — Folders in the local store.** Folders open offline; one queue sends operations and settings in order. [Spec](docs/development/folders/p25-folders-and-filters.md#p2505--folders-in-the-local-store). Kritik yol.
+- [ ] ⛓P25.05 **P25.06 — Membership, scan, counts.** Index walk, scan in chunks, progress and "at least"; speed and a new device are measured. Parts a, b. [Spec](docs/development/folders/p25-folders-and-filters.md#p2506--membership-scan-counts). Kritik yol.
+- [ ] ⛓P25.06 **P25.07 — Folders in the sidebar.** "+" makes a folder, with a suggestion from its name; rename, colour, order, delete with Undo. [Spec](docs/development/folders/p25-folders-and-filters.md#p2507--folders-in-the-sidebar).
+- [ ] ⛓P25.07 **P25.08 — Filter editor with live preview.** A readable sentence; what comes in and goes out is seen before saving. Parts a, b. [Spec](docs/development/folders/p25-folders-and-filters.md#p2508--filter-editor-with-live-preview).
+- [ ] ⛓P25.08 **P25.09 — The folder's page.** The filter under the title, edited in place; empty, scanning and paused states; list of changes. [Spec](docs/development/folders/p25-folders-and-filters.md#p2509--the-folders-page).
+
+### Kabul kriterleri
+- All 12 scenarios give the same result on server and client; another user or tenant gets `404` (E17).
+- No folder operation sends a provider command or writes a decision (E09, I-05, I-07).
+- First page ≤ 50 ms and a list request during a scan ≤ 100 ms (p95, bench), or the owner accepted the number. The owner is asked for MV-09 and MV-10 now; a value in the right column of ADR-0037 is a question to the owner.
+
+### Doğrulama
+```bash
+npm run verify:batch && npm run verify:smoke
+```
+
+### Artifact'ler
+`contracts/folder-schema/`, `backend/crates/{domain,service,server-api,storage}`, `apps/client/src/{store,sync,features/folders}`.
+
+### Riskler
+A new device fills slowly → the screen says what was scanned; a folder is never shown as empty too early.
+
+### Handoff
+Released to users only together with P26: moving into a folder is built there.
+
+## P26 — Folders: Primary, pinned strip, moving mail
+
+- **ID:** P26
+- **Durum:** NOT_STARTED
+- **Bağımlılık:** P25
+- **Amaç:** The app opens in Primary with up to 8 pinned folders above it; a move into a folder can become permanent in one gesture.
+- **Blueprint:** — · docs: [folders](docs/product/folders.md), [ADR-0037](docs/adr/0037-user-folders-and-filters.md)
+
+### Alt işler
+Full specification per task: [p26-primary-strip-drag.md](docs/development/folders/p26-primary-strip-drag.md).
+- [ ] **P26.01 — Primary: one condition for list and count.** The inbox without what pinned folders or a move by hand took; first page ≤ 50 ms at 100,000 messages [TARGET]. [Spec](docs/development/folders/p26-primary-strip-drag.md#p2601--primary-one-condition-for-list-and-count).
+- [ ] ⛓P26.01 **P26.02 — Start view, fallback, Back and notifications.** Primary on every server; a notice comes by the place of the message. [Spec](docs/development/folders/p26-primary-strip-drag.md#p2602--start-view-fallback-back-and-notifications).
+- [ ] ⛓P26.02 **P26.03 — The strip, overflow and the keys 1–9.** Primary and the pinned folders in one row at every width; `1` is Primary. [Spec](docs/development/folders/p26-primary-strip-drag.md#p2603--the-strip-overflow-and-the-keys-19).
+- [ ] ⛓P26.03 **P26.04 — Pin button, ninth pin, order.** Pin beside the name and in the editor; the ninth asks which one it replaces. [Spec](docs/development/folders/p26-primary-strip-drag.md#p2604--pin-button-ninth-pin-order).
+- [ ] ⛓P26.04 **P26.05 — The held move and its undo in the queue.** Move and answer leave as one operation; a refused one brings the message back. [Spec](docs/development/folders/p26-primary-strip-drag.md#p2605--the-held-move-and-its-undo-in-the-queue). Kritik yol.
+- [ ] ⛓P26.05 **P26.06 — Move to a folder once, by keyboard and button.** `V`, menu, first form of the panel, one Undo. [Spec](docs/development/folders/p26-primary-strip-drag.md#p2606--move-to-a-folder-once-by-keyboard-and-button).
+- [ ] ⛓P26.06 **P26.07 — Make it permanent, in the same panel.** Sender or domain, earlier mail with its number, no second window. [Spec](docs/development/folders/p26-primary-strip-drag.md#p2607--make-it-permanent-in-the-same-panel).
+- [ ] ⛓P26.07 **P26.08 — Dragging rows with the mouse.** Several messages, `Esc` cancels, 50 ms to feedback; folders are sorted the same way. Parts a, b. [Spec](docs/development/folders/p26-primary-strip-drag.md#p2608--dragging-rows-with-the-mouse).
+- [ ] ⛓P26.08 **P26.09 — Phone: long press, move sheet, the same question.** Everything works without dragging. [Spec](docs/development/folders/p26-primary-strip-drag.md#p2609--phone-long-press-move-sheet-the-same-question).
+
+### Kabul kriterleri
+- Primary and its count agree in every scenario; removing a pin brings filtered mail back.
+- Move, question and Undo work by mouse, keyboard and finger, in English and Turkish.
+- P26.09 hands the pictures of the new screens to the owner; P27 waits for M25.
+
+### Doğrulama
+```bash
+npm run verify:batch && npm run verify:smoke
+```
+
+### Artifact'ler
+`apps/client/src/{features/folders,features/mail,features/commands,store,sync}`.
+
+### Riskler
+A wrong permanent choice moves much mail → number and examples first, one Undo, list of changes.
+
+### Handoff
+P27 adds the extras to the Move menu, the panel and the folder head.
+
+## P27 — Folders: extras and Gmail tabs
+
+- **ID:** P27
+- **Durum:** NOT_STARTED
+- **Bağımlılık:** P26
+- **Amaç:** Five short ways to use folders, two more filter fields and ready folders for Gmail.
+- **Blueprint:** — · docs: [folders](docs/product/folders.md), [ADR-0038](docs/adr/0038-gmail-tabs-as-provider-facts.md)
+
+### Alt işler
+Full specification per task: [p27-extras-gmail-tabs.md](docs/development/folders/p27-extras-gmail-tabs.md).
+- [ ] ⏸M25 **P27.01 — Move menu: last used folders and new folder.** The last three folders first; a missing folder is made on the way. [Spec](docs/development/folders/p27-extras-gmail-tabs.md#p2701--move-menu-last-used-folders-and-new-folder).
+- [ ] ⛓P27.01 **P27.02 — Sender menu.** All mail of a sender, "Always put in…", copy, unsubscribe behind the name. [Spec](docs/development/folders/p27-extras-gmail-tabs.md#p2702--sender-menu).
+- [ ] ⏸M25 **P27.03 — Why here?.** The value that matched, and "Don't put this sender here anymore". [Spec](docs/development/folders/p27-extras-gmail-tabs.md#p2703--why-here).
+- [ ] ⛓P27.01 **P27.04 — Select all in view.** Shown rows, then the whole list with number, question, Stop and Undo. Parts a, b. [Spec](docs/development/folders/p27-extras-gmail-tabs.md#p2704--select-all-in-view).
+- [ ] ⏸M25 **P27.05 — Notifications per folder.** A bell in the folder; a message that may still go to a silent folder waits up to 5 s. [Spec](docs/development/folders/p27-extras-gmail-tabs.md#p2705--notifications-per-folder).
+- [ ] ⏸M25 **P27.06 — Newsletter condition.** Two more headers in the envelope, nothing stored on the server. [Spec](docs/development/folders/p27-extras-gmail-tabs.md#p2706--newsletter-condition). Kritik yol.
+- [ ] ⏸M25 **P27.07 — Gmail tabs on the server.** Five read-only searches per round, every 15 min while the app is open; whole or absent. Parts a, b. [Spec](docs/development/folders/p27-extras-gmail-tabs.md#p2707--gmail-tabs-on-the-server). Kritik yol.
+- [ ] ⛓P27.05,P27.07 **P27.08 — Gmail tab condition and the offer.** Ready folders for Promotions, Social, Updates; else the senders who write most. Parts a, b. [Spec](docs/development/folders/p27-extras-gmail-tabs.md#p2708--gmail-tab-condition-and-the-offer). Kritik yol.
+- [ ] ⛓P27.02,P27.03,P27.04,P27.08 **P27.09 — Measurement at 100,000 messages and on phones.** Benches with folders and a live fill against the thresholds of ADR-0037. [Spec](docs/development/folders/p27-extras-gmail-tabs.md#p2709--measurement-at-100000-messages-and-on-phones).
+
+### Kabul kriterleri
+- A Gmail round sends only `EXAMINE` and `UID SEARCH`; no category or importance changes with a tab (E09, E11).
+- Every number is measured or `NOT RUN` with its reason; the rows MV-09 to MV-14 say what is open.
+
+### Doğrulama
+```bash
+npm run verify:batch && npm run verify:smoke
+npm run perf:check
+```
+
+### Artifact'ler
+`apps/client/src/features/{folders,mail}`, `backend/crates/provider-imap`, `backend/bin/worker`, `docs/benchmarks/client-perf.md`.
+
+### Riskler
+Gmail does not answer or throttles → no offer of tabs, the other tasks do not need them.
+
+### Handoff
+The trial address moves to the new version only with the owner's word. What comes after P27, in order: [next round](docs/product/folders.md#next-round), first "turn a search into a folder".
+
 <a id="manuel-isler"></a>
 ## Manuel işler — sistem dışı
 
@@ -866,6 +862,7 @@ The owner tries it on a private address; a permanent installation is a later rou
 | M22 | Recruit staged-beta cohort | Real users | P17.09 | OPEN |
 | M23 | §16.1 reference devices online for benches: Windows x64 with SSH, a Linux x64 reference device, idle Mac mini | Reference-device perf, E19 | P17.14, P17.10 | OPEN |
 | M24 | Rotate the Gmail app password of the live runs, because it was shared in chat: remove it at Google, create a new one, put it only into the ignored `.env.live`. After P23 | A shared credential must not stay valid | — | OPEN |
+| M25 | Look at the pictures of Primary, strip, panel, dragging and phone that P26.09 hands over, and approve them ([list](docs/development/folders/p26-primary-strip-drag.md#end-of-the-phase)) | Owner's approval point after P26 | P27.01, P27.03, P27.05, P27.06, P27.07 | OPEN |
 
 ## Manuel doğrulama kuyruğu
 
@@ -879,6 +876,12 @@ The owner tries it on a private address; a permanent installation is a later rou
 | MV-06 | P10.08 | Real-device push: opaque lock screen, preview opt-in, delta on open | iOS, Android | OPEN |
 | MV-07 | P17.02 | Mobile scroll/start budgets on mid-range Android, older iPhone | iOS, Android | OPEN |
 | MV-08 | P23.04 | Handover of the trial after P23.03: first real `trial.sh up`, valid certificate and live updates on a second device, desktop app, no answer from outside the private network | Web, desktop | OPEN |
+| MV-09 | P25.06 | Mid-range Android phone, test mailbox of 20,000 messages, empty device: fill time, first page of a folder, lock 10 min and return; ask the owner at the end of P25 ([steps](docs/development/folders/p27-extras-gmail-tabs.md#p2709--measurement-at-100000-messages-and-on-phones)) | Android | OPEN |
+| MV-10 | P25.06 | Older iPhone, the same in Safari and as installed web app, plus a return after more than 7 days ([steps](docs/development/folders/p27-extras-gmail-tabs.md#p2709--measurement-at-100000-messages-and-on-phones)) | iOS | OPEN |
+| MV-11 | P26.09 | Long press, move sheet and question on real phones: no text loupe or link preview, the list still scrolls and swipes, the keyboard hides nothing | iOS, Android | OPEN |
+| MV-12 | P27.07 | Move a read message to another tab in Gmail: time until the app shows it, and whether `MODSEQ` reported it (ADR-0038) | Web, phone | OPEN |
+| MV-13 | P24.08 | Archive on a real Gmail account: ToWhom's number equals All Mail without inbox, Sent, Drafts, Spam and Trash; read-only, counts only | Web | OPEN |
+| MV-14 | P27.09 | Both phones: first page of Primary and a pinned folder; Move sheet, sender menu, Why here, Select all, bell, Gmail offer by touch only | iOS, Android | OPEN |
 
 ## Faz üstü yayın blokajları
 

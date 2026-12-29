@@ -950,3 +950,188 @@ P22 dresses behaviour that already works.
 - [x] **P23.19 — An open draft whose save failed reaches the mailbox without another edit.** Desktop step 25: not in Gmail's Drafts after 3 min (F7). Why the first try failed is not known yet; the walk now notes refused, lost and slow requests.
 - [x] **P23.18 — A draft whose save was cut by closing the app stays one draft.** Desktop step 23 sent the mail once but left its draft in Gmail's Drafts (F6). Kritik yol.
 - [x] **P23.17 — New mail never waits for the previews of other mail, and a slow provider names itself.** Step 28 took 83.8 s once (F5). Its headers are asked beside a running preview request; an IMAP command over 5 s is logged by name. Kritik yol.
+
+## Closed titles moved from TODO.md (size budget, 2026-12-29)
+
+The lines of closed tasks of the open phases P8, P10, P16, P17 and P22, as they stood in TODO.md.
+
+### P8 (closed titles)
+
+- [x] **P8.01 — JMAP adapter.**
+- [x] **P8.02 — Presets.**
+- [x] **P8.03 — Connection manager.**
+- [x] **P8.04 — Connect and disconnect.**
+- [x] **P8.05 — XOAUTH2 flow.**
+- [x] **P8.06 — Initial sync (E05).**
+- [x] **P8.07 — Delta sync, backfill, batch.**
+- [x] **P8.08 — Threading and streaming.**
+- [x] **P8.09 — Drafts and send state machine.**
+- [x] **P8.10 — Scheduled send.**
+- [x] **P8.11 — Sync chaos suite.**
+- [x] **P8.13 — Mailbox OAuth endpoints.**
+- [x] **P8.14 — Sync worker wiring.**
+- [x] **P8.15 — Body and attachment stream endpoints.**
+- [x] **P8.16 — Draft and send endpoints.**
+- [x] **P8.17 — Concurrent idempotent send retry replays.**
+- [x] **P8.18 — Message location flags follow the message.**
+- [x] **P8.19 — Disconnect counts cancelled scheduled sends.**
+- [x] **P8.20 — Image proxy and unsubscribe endpoints.**
+- [x] **P8.21 — Provider search endpoint.**
+- [x] **P8.22 — IMAP/JMAP worker adapters.**
+- [x] **P8.23 — Backfill plan endpoint.**
+- [x] **P8.24 — API ports over the adapters.** Production stream/search/draft/remote sources (sync.md). Kaynak: P8.22. Kritik yol.
+- [x] **P8.25 — Per-server presets, worker OAuth.** Stored user-named servers + mailbox OAuth client (sync.md). Kaynak: P8.22. Kritik yol.
+- [x] **P8.26 — A lost JMAP submission response can send the same email twice.** Detail: [archive](docs/todo/archive.md#closed-task-detail). Kaynak: P8 faz review.
+- [x] **P8.27 — IMAP submission can delete the only sender-side copy.** Ayrıntı: [archive](docs/todo/archive.md#kapanmis-is-ayrintilari).
+- [x] **P8.28 — Consecutive IMAP flag actions reconcile the wrong final state.** Ayrıntı: [archive](docs/todo/archive.md#kapanmis-is-ayrintilari).
+- [x] **P8.29 — New provider folders stay missing during normal sync.** Ayrıntı: [archive](docs/todo/archive.md#kapanmis-is-ayrintilari).
+- [x] **P8.30 — IMAP search silently drops matches and reports complete coverage.** Ayrıntı: [archive](docs/todo/archive.md#kapanmis-is-ayrintilari).
+- [x] **P8.31 — Completing a backfill drops its final progress counters.** Detail: [docs/todo/archive.md](docs/todo/archive.md#p8--closed-task-detail-moved-from-todomd-size-budget). Kaynak: P8 faz review.
+- [x] **P8.32 — Provider search skips newly synced IMAP folders.** `backend/bin/worker/src/routing.rs:113`: after the API adapter is warm, a newly synced IMAP folder with a match is missing from the old folder map until the five-minute cache expires, yet the search reports complete. [Detail](docs/todo/archive.md).
+- [x] **P8.33 — Bilinen sorun: the shipped app still leaves offline sends queued.** Ayrıntı: [archive](docs/todo/archive.md#kapanmis-is-ayrintilari).
+- [x] **P8.34 — Bilinen sorun: Gmail provider search drops matches for synced messages.** Detail: [archive](docs/todo/archive.md#closed-task-detail). Kaynak: P8 faz review.
+- [x] **P8.35 — Sign-out wipe is skipped when the session never learned the organization.** Ayrıntı: [archive](docs/todo/archive.md#kapanmis-is-ayrintilari).
+- [x] **P8.36 — Offline sign-out leaves the cache of profiles opened before the record existed.** Detail: [docs/todo/archive.md](docs/todo/archive.md#p8--closed-task-detail-moved-from-todomd-size-budget). Kaynak: P8 faz review.
+- [x] **P8.37 — Bilinen sorun: SQLite still caches the rejected OPFS install.** [Detail](docs/todo/archive.md).
+- [x] **P8.38 — Bilinen sorun: offline sign-out retains the current server's legacy cache when it holds a draft.** [Detail](docs/todo/archive.md).
+
+### P10 (closed titles)
+
+- [x] **P10.01 — Importance, overrides, virtual boxes.**
+- [x] **P10.02 — Provider-immutability test (I-07, E09).**
+- [x] **P10.03 — Custom box contract.**
+- [x] **P10.04 — Custom box scoring and API.** [Detail](docs/todo/archive.md).
+- [x] **P10.05 — Smart boxes UI (UX-07, E10).**
+- [x] **P10.06 — Screener (UX-10).**
+- [x] **P10.07 — Action views and safety net (UX-08).**
+- [x] **P10.08 — Push delivery (E07).**
+- [x] **P10.10 — Classification to client.**
+- [x] **P10.11 — Box groups with consistent counts (§4.1).** [Detail](docs/todo/archive.md).
+- [x] **P10.12 — Worker runs classification and `box.rescore` jobs.** Ayrıntı: [archive](docs/todo/archive.md#kapanmis-is-ayrintilari).
+- [x] **P10.13 — Push registration API, real Web Push sender, client wake-up.** Detail: [docs/todo/archive.md](docs/todo/archive.md#p8--closed-task-detail-moved-from-todomd-size-budget).
+- [x] **P10.14 — Bilinen sorun: Smart Boxes and Screener have no shipped entry point.** Ayrıntı: [archive](docs/todo/archive.md#kapanmis-is-ayrintilari).
+- [x] **P10.15 — Clearing one sender override must not clear its opposite.** Ayrıntı: [archive](docs/todo/archive.md#kapanmis-is-ayrintilari).
+- [x] **P10.16 — Concurrent first push registrations must recover from the insert race.** Ayrıntı: [archive](docs/todo/archive.md#kapanmis-is-ayrintilari).
+- [x] **P10.17 — An exact threshold score must match a Smart Box.** Ayrıntı: [archive](docs/todo/archive.md#kapanmis-is-ayrintilari).
+- [x] **P10.18 — Classification pass must not outrun the account lease.** Ayrıntı: [archive](docs/todo/archive.md#kapanmis-is-ayrintilari).
+- [x] **P10.19 — A model mismatch must not requeue `box.rescore` forever.** Ayrıntı: [archive](docs/todo/archive.md#kapanmis-is-ayrintilari).
+- [x] **P10.20 — Do not leave deferred messages queued in the model pool.** Ayrıntı: [archive](docs/todo/archive.md#kapanmis-is-ayrintilari).
+- [x] **P10.21 — A timeout exactly at the pass deadline must still cancel its queued request.** [Detail](docs/todo/archive.md).
+- [x] **P10.22 — The worker budget regression test must wait for the model thread to take its first request.** [Detail](docs/todo/archive.md).
+- [x] **P10.23 — The serving regression test must not hang after its timeout.** [Detail](docs/todo/archive.md).
+
+### P16 (closed titles)
+
+- [x] **P16.01 — Images and production compose.** Non-root pinned images (api serves web client) + §15.2 production compose; boot test.
+- [x] **P16.02 — Backup and restore CLI.** [Detail](docs/todo/archive.md).
+- [x] **P16.03 — Custom server address (E03, I-12).** [Detail](docs/todo/archive.md).
+- [x] ⛓P16.01,P16.16,P16.17 **P16.04 — Fresh self-host e2e.** [Detail](docs/todo/archive.md).
+- [x] **P16.05 — Push degraded mode.** [Detail](docs/todo/archive.md).
+- [x] **P16.07 — Web and desktop packaging.** [Detail](docs/todo/archive.md).
+- [x] **P16.08 — Release metadata.** [Detail](docs/todo/archive.md).
+- [x] **P16.09 — Store-ready apps.**
+- [x] **P16.10 — Config schema and admin bootstrap credential.** [Detail](docs/todo/archive.md).
+- [x] **P16.12 — Web app-shell service worker.** P16.07 remainder: precache the hashed build in the P16.05 worker; tests.
+- [x] ⛓P12.11 **P16.13 — In-app account deletion in the store builds.** [Detail](docs/todo/archive.md).
+- [x] **P16.14 — Guard repeated update installs.** Ayrıntı: [archive](docs/todo/archive.md#p16-closed-task-detail).
+- [x] **P16.15 — Worker passes backend paths through.** Ayrıntı: [archive](docs/todo/archive.md#p16-closed-task-detail).
+- [x] **P16.16 — Operator private-network allow list for egress.** Ayrıntı: [archive](docs/todo/archive.md#kapanmis-is-ayrintilari).
+- [x] **P16.17 — Operator CA files for mail and OIDC.** Ayrıntı: [archive](docs/todo/archive.md#p16-closed-task-detail).
+- [x] **P16.18 — Worker passes MCP OAuth routes through.** Ayrıntı: [archive](docs/todo/archive.md#p16-closed-task-detail).
+- [x] **P16.19 — CA file parser rejects encrypted private keys.** Ayrıntı: [archive](docs/todo/archive.md#p16-closed-task-detail).
+- [x] **P16.20 — CA file parser rejects non-CA trust anchors.** Ayrıntı: [archive](docs/todo/archive.md#p16-closed-task-detail).
+- [x] **P16.21 — Shipped desktop/mobile builds reach a custom server.** [Detail](docs/todo/open-detail.md#p1621). Kaynak: P16.04.
+- [x] **P16.22 — Production source of message envelopes.** [Detail](docs/todo/open-detail.md#p1622). Kaynak: P16.04. Kritik yol.
+- [x] **P16.23 — Smoke teardown never deletes an existing deployment.** Ayrıntı: [archive](docs/todo/archive.md#p16-closed-task-detail).
+- [x] **P16.24 — Smoke overlay pins the OIDC issuer flag.** Ayrıntı: [archive](docs/todo/archive.md#p16-closed-task-detail).
+- [x] **P16.25 — Local UUIDv4 drafts migrate to UUIDv7.** Ayrıntı: [archive](docs/todo/archive.md#p16-closed-task-detail).
+- [x] **P16.26 — Resumed server check keeps the sign-in callback error.** Ayrıntı: [archive](docs/todo/archive.md#p16-closed-task-detail).
+- [x] **P16.27 — Config checker matches the API's CORS origin normalization.** Ayrıntı: [archive](docs/todo/archive.md#p16-closed-task-detail).
+- [x] **P16.28 — Failed CSP write surfaces on server selection.** Ayrıntı: [archive](docs/todo/archive.md#p16-closed-task-detail).
+- [x] **P16.29 — Smoke teardown only removes what this run started.** [Detail](docs/todo/archive.md).
+- [x] **P16.30 — Self-hosted API accepts the iOS `capacitor://localhost` origin.** [Detail](docs/todo/archive.md).
+- [x] **P16.31 — Oversized JMAP header block no longer fails a header fetch.** [Detail](docs/todo/archive.md).
+- [x] **P16.32 — JMAP header truncation no longer depends on response chunk boundaries.** [Detail](docs/todo/archive.md).
+
+### P17 (closed titles)
+
+- [x] **P17.01 — Load, capacity, chaos.** [Detail](docs/todo/archive.md).
+- [x] **P17.02 — Performance budget (E19).** All §16.1 metrics with recorded setup; mobile gates in MV-07; regressions block release. [Detail](docs/todo/archive.md).
+- [x] **P17.03 — Privacy lifecycle (E08).** [Detail](docs/todo/archive.md).
+- [x] **P17.04 — Restore-with-purge drill.** Backup → delete user → restore → purge re-applied; RPO/RTO 1 h / 4 h [PROPOSED] measured.
+- [x] **P17.05 — Security suite.** §17.1 security class in `tests/security` (SAST, scans, scopes, SSRF, replay, vault, leaks); signatures verified.
+- [x] **P17.06 — Observability, telemetry, environments (I-15).** §18.3 redacted OTel metrics, alerts, cost kill switches, runbooks; opt-in §1.6 telemetry allowlist (violation fails); env isolation, canaries. [Detail](docs/todo/archive.md).
+- [x] **P17.07 — Accessibility audit.** Full axe, keyboard-only and screen-reader scripts; fixes; VoiceOver/TalkBack/NVDA in MV-04. [Detail](docs/todo/archive.md).
+- [x] **P17.11 — Message list at scale within the metadata budget.** [Detail](docs/todo/archive.md).
+- [x] **P17.12 — Start-up and desktop memory benches.** [Detail](docs/todo/archive.md).
+- [x] **P17.13 — Provider change → classified bench.** [Detail](docs/todo/archive.md).
+- [x] **P17.15 — Observability wiring.** [Detail](docs/todo/archive.md).
+- [x] **P17.16 — Reminder dialog keeps focus against workspace shortcuts.** [Detail](docs/todo/archive.md).
+- [x] **P17.17 — Restore keeps deletion requests of users with zero membership rows.** [Detail](docs/todo/archive.md).
+- [x] **P17.18 — Load record binds binary to its build configuration.** [Detail](docs/todo/archive.md).
+- [x] **P17.19 — Account erase unmarks the user inside the same transaction as the failed jobs.** [Detail](docs/todo/archive.md).
+- [x] **P17.20 — Web warm-start bench requires the app-shell worker.** [Detail](docs/todo/archive.md).
+- [x] **P17.21 — Provider connection gauge never publishes an older count.** [Detail](docs/todo/archive.md).
+- [x] **P17.22 — Warm-start gate requires app-shell cache hits.** [Detail](docs/todo/archive.md).
+- [x] **P17.23 — A replayed save never swaps an uploaded file for a forwarded one.** [Detail](docs/todo/archive.md).
+- [x] **P17.24 — Warm-start gate proves the worker served the files.** [Detail](docs/todo/archive.md).
+- [x] **P17.25 — Backup drill works or refuses clearly before Bash 5.** [Detail](docs/todo/archive.md).
+- [x] **P17.26 — Phase gate within 15 minutes.** [Detail](docs/todo/archive.md).
+- [x] **P17.27 — Attachment replay test independent of the autosave timer.** [Detail](docs/todo/archive.md).
+- [x] **P17.28 — Backup drill test passes on a real Bash 4.** [Detail](docs/todo/archive.md).
+- [x] **P17.29 — Bash 4 drill never passes an exceeded RTO.** [Detail](docs/todo/archive.md).
+- [x] **P17.30 — Red smoke lane shows every failure.** [Detail](docs/todo/archive.md).
+- [x] **P17.31 — Selfhost smoke survives the host's Docker idle stop.** [Detail](docs/todo/archive.md).
+- [x] **P17.32 — Old and new model fetch scripts never share a partial file.** [Detail](docs/todo/archive.md).
+- [x] **P17.33 — An old model build cannot remove the cache file a new build verified.** [Detail](docs/todo/archive.md).
+- [x] **P17.34 — Coloured Playwright output keeps its failure blocks in the smoke report.** [Detail](docs/todo/archive.md).
+- [x] **P17.35 — Chromium warm start marks the cached inbox on a loaded host.** [Detail](docs/todo/archive.md).
+- [x] **P17.36 — Smoke accepts every ready Electron path that Electron accepts.** [Detail](docs/todo/archive.md).
+
+### P22 (closed titles)
+
+- [x] **P22.01 — Tokens, icons, controls.** [Detail](docs/todo/archive.md).
+- [x] ⛓P22.01 **P22.02 — App shell, one screen at a time.** [Detail](docs/todo/archive.md).
+- [x] ⛓P22.02 **P22.03 — List and sidebar.** [Detail](docs/todo/archive.md).
+- [x] ⛓P22.02 **P22.04 — Reader.** [Detail](docs/todo/archive.md).
+- [x] ⛓P22.02 **P22.05 — Composer.** [Detail](docs/todo/archive.md).
+- [x] ⛓P22.02 **P22.06 — Sign-in and onboarding.** [Detail](docs/todo/archive.md).
+- [x] ⛓P22.02 **P22.07 — Settings with appearance, language, density, devices, approvals.** [Detail](docs/todo/archive.md).
+- [x] ⛓P22.03,P22.04,P22.05,P22.06,P22.07 **P22.08 — Phone width and empty, loading, error, offline states.** [Detail](docs/todo/archive.md).
+- [x] **P22.09 — The merge gate is green on a busy machine.** [Detail](docs/todo/archive.md).
+- [x] **P22.10 — A first search that fails says "no results".** [Detail](docs/todo/archive.md).
+- [x] **P22.11 — The smoke run deletes the Vite cache of a running dev server.** [Detail](docs/todo/archive.md).
+- [x] **P22.12 — Undo pressed right after an action is not lost.** [Detail](docs/todo/archive.md).
+- [x] **P22.13 — Bilinen sorun: an undo started while the notice still says it is saving can overwrite a later action.** [Detail](docs/todo/archive.md).
+- [x] **P22.14 — Bilinen sorun: the last action can overtake a waiting bulk action.** [Detail](docs/todo/archive.md).
+- [x] **P22.15 — What is typed never acts on mail and never sends by accident.** [Detail](docs/todo/archive.md).
+- [x] ⛓P22.15 **P22.16 — A large attachment: Send says what it does, and the time to undo starts after the save.** [Detail](docs/todo/archive.md).
+- [x] ⛓P22.14 **P22.17 — Undo and the keys always mean the last action.** [Detail](docs/todo/archive.md).
+- [x] ⛓P22.16 **P22.18 — The composer in daily use.** [Detail](docs/todo/archive.md).
+- [x] **P22.19 — First sign-in and settings say what happened.** [Detail](docs/todo/archive.md).
+- [x] **P22.20 — Phone: gestures, targets and heads.** [Detail](docs/todo/archive.md).
+- [x] **P22.21 — Texts in English and Turkish.** [Detail](docs/todo/archive.md).
+- [x] **P22.22 — An answer reopened while its original loads lacks recipients, quote and forwarded files.** [Detail](docs/todo/archive.md).
+- [x] **P22.23 — The sign-out test does not prove that the question opens a second time.** [Detail](docs/todo/archive.md).
+- [x] **P22.24 — A long self-host lock wait can time out the performance tests.** [Detail](docs/todo/archive.md).
+- [x] **P22.25 — Another density keeps the place in a list that is still loading.** [Detail](docs/todo/archive.md).
+- [x] **P22.26 — The gate's own smoke test leaves no process behind.** [Detail](docs/todo/archive.md).
+- [x] **P22.29 — A smaller window can leave the end of a loading list empty.** [Detail](docs/todo/archive.md).
+- [x] **P22.30 — Back closes what is open.** [Detail](docs/todo/archive.md).
+- [x] **P22.31 — The open message is whole at every width.** [Detail](docs/todo/archive.md). Kritik yol.
+- [x] **P22.32 — Lists tell the truth on Gmail.** [Detail](docs/todo/archive.md).
+- [x] ⛓P22.32 **P22.33 — Undo of a move takes the label away again.** [Detail](docs/todo/archive.md). Kritik yol.
+- [x] **P22.34 — What waits, what was sent, what failed.** [Detail](docs/todo/archive.md). Kritik yol.
+- [x] ⛓P22.31 **P22.35 — A conversation can be read and answered in place.** [Detail](docs/todo/archive.md).
+- [x] **P22.36 — The composer says the right thing.** [Detail](docs/todo/archive.md).
+- [x] **P22.37 — Snooze, sign-in and narrow heads.** [Detail](docs/todo/archive.md).
+- [x] **P22.38 — Bilinen sorun: Continue writing can open a shorter draft instead of the open one.** [Detail](docs/todo/archive.md).
+- [x] **P22.39 — A retry can skip the wait a 503 asked for.** [Detail](docs/todo/archive.md).
+- [x] **P22.40 — A reply in a conversation can dock under the wrong message.** [Detail](docs/todo/archive.md).
+- [x] **P22.41 — A confirmed snooze is lost by an offline restart.** [Detail](docs/todo/archive.md).
+- [x] **P22.42 — The sender name can move to another mailbox.** [Detail](docs/todo/archive.md).
+- [x] **P22.43 — An address with an apostrophe in plain text goes to someone else.** [Detail](docs/todo/archive.md).
+- [x] **P22.44 — What is ticked, sent and answered stays what the user meant.** [Detail](docs/todo/archive.md).
+- [x] **P22.45 — A sent message is in Sent at once.** [Detail](docs/todo/archive.md).
+- [x] **P22.46 — Writing on a small phone and with the largest text.** [Detail](docs/todo/archive.md).
+- [x] **P22.47 — Small truths.** [Detail](docs/todo/archive.md).

@@ -23,6 +23,7 @@ negatives are High risks ([risks](../reference/risks.md)).
   image. Model availability problems never hide mail: messages are `pending` and visible.
 - Clarifications: deterministic feature extraction is not a rule; user overrides (VIP, never-important, Screener allow/deny,
   corrections) are explicit user choices applied after the model; query filters are not classification.
+  The same holds for a filter the user writes for a folder: it gives no category or importance and never enters the engine ([ADR-0037](0037-user-folders-and-filters.md), 2026-12-29).
 - **[DESIGN]** Pipeline: transient fetch → deterministic preprocessing → serialized state (header facts + user-context facts +
   clean text) → fixed task set in one batched pass → custom box labels → calibration → user overrides → versioned commit.
   Fixed task set (taxonomy v1): `category` (multi-label), `sender_type`, `importance`, `action_required`, `reply_expected`,

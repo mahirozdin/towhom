@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-28 — P22.47, P22.46, P22.44, P22.43, P22.41, P22.40, P22.38, P23.06, P22.37, P22.36, P22.35, P22.34, P22.33, P22.32, P22.31, P22.30, P22.22, P20.26, P22.21, P22.20, P22.19, P22.18, P22.17, P22.16, P22.15, P22.13, P22.12, P22.10, P20.25, P22.08, P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
+> Last updated: 2026-12-29 — P24.00, P22.47, P22.46, P22.44, P22.43, P22.41, P22.40, P22.38, P23.06, P22.37, P22.36, P22.35, P22.34, P22.33, P22.32, P22.31, P22.30, P22.22, P20.26, P22.21, P22.20, P22.19, P22.18, P22.17, P22.16, P22.15, P22.13, P22.12, P22.10, P20.25, P22.08, P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -150,7 +150,8 @@ changes carry the user's classification; [classification in sync](../architectur
 
 **A server without a decision model or AI (P21.11, [ADR-0030](../adr/0030-start-view-without-decision-model.md)):** the
 app follows the server's `features` ([REST](../api/rest.md#endpoint-map)); a missing or unknown flag means "not offered".
-Without `classification` the start and fallback view is All Inbox, and there is no Important, Needs review, action view
+Without `classification` the start and fallback view is All Inbox (Primary on every server once P26 lands: [folders](folders.md), which also owns filters, pins
+and the question after a move), and there is no Important, Needs review, action view
 (UX-08) or Smart box, no such command or shortcut row, no row label and no "Why important?", also when an earlier model
 left results on the device. Custom boxes (UX-07) from before can only be deleted (`features/boxes/RemainingBoxes.tsx`);
 the section is absent when there is none. Settings (UX-12) says once that automatic sorting is off. Without `ai` Settings
