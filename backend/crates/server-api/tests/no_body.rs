@@ -199,6 +199,39 @@ async fn canaries_never_reach_the_database_jobs_logs_or_traces() {
     let accepted = send(&app, "POST", &req.path, &headers, Some(json.to_string())).await;
     assert!(matches!(accepted, 200..=202), "action answered {accepted}");
 
+    // P25.03: a folder whose name and filter are content; an accepted and a refused one.
+    for (key, senders, expected) in [
+        (
+            "nobody-folder-1",
+            serde_json::json!([{"kind":"address","value":SENDER}]),
+            200,
+        ),
+        (
+            "nobody-folder-2",
+            serde_json::json!([{"kind":"address","value":SENDER,"note":BODY}]),
+            422,
+        ),
+    ] {
+        let definition = serde_json::json!({"version":1,"senders":senders,
+            "cards":[{"id":"0193d3c2-7a10-7000-8000-00000000c001","rows":[{"field":"subject","any":[SUBJECT]}]}],
+            "except":{"senders":[],"rows":[]}});
+        let body = serde_json::json!({"folder_id":format!("01900000-0000-7000-8000-0000000f2{expected}"),"name":BODY,
+            "definition":definition.to_string()});
+        let headers = [
+            (wire::headers::IDEMPOTENCY_KEY, key.to_owned()),
+            (wire::headers::ORGANIZATION_ID, ORG_A.to_owned()),
+        ];
+        let status = send(
+            &app,
+            "POST",
+            "/v1/user-folders",
+            &headers,
+            Some(body.to_string()),
+        )
+        .await;
+        assert_eq!(status, expected, "{key}");
+    }
+
     // REST: a malformed body made of content, and a second key whose payload is content only.
     let broken =
         format!("{{\"account_id\": \"{ACCT_A}\", \"body\": \"{BODY}\", \"subject\": \"{SUBJECT}\"");

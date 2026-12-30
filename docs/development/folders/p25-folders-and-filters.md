@@ -1,6 +1,6 @@
 # P25 — Folders and filters: task specifications
 
-> Last updated: 2026-12-29 — P25.02, P25.01, P24.00
+> Last updated: 2026-12-30 — P25.03, P25.02, P25.01, P24.00
 > Source: owner-approved plan of 2026-12-29 (stage 2); [ADR-0037](../../adr/0037-user-folders-and-filters.md); [folders](../../product/folders.md); code reading at `5ab2953c` · Owner of: the task specifications P25.01–P25.09, the order and shape of their code, and the measures of the folder list, the filter editor and the folder page
 
 P25 lets a user create a folder, write its filter and open it. The meaning, the [scenarios](../../product/folders.md#scenarios) and the [texts](../../product/folders.md#texts)
@@ -252,6 +252,10 @@ phone. The scenario table becomes one file both sides run.
 - `pinned` with `replaces` swaps in one transaction. Reordering sends one folder and its new place; the server moves the others.
 - **Privacy:** `export_account`, `MEMBER_ROWS` and `ORGANIZATION_ROWS` (`S/src/privacy.rs`) get the four tables; `folder_requests` is erased, not exported. The export holds names, filters and the history in plain text, placements as IDs.
 
+- **As built:** migration `20261229020000_user_folders`. `user_folders` also has `base_paused_at`, because a pause that leaves the history has to stay in the start. `request_digest` is keyed. A code
+  (`name_in_use`, `id_in_use`, `stale_revision`, `too_many_pins`, …) is the `message` of `422 invalid_policy` or `409 conflict`, as for boxes. [DESIGN] Also: `invalid_name`; `not_pinned` for
+  `pin_position` of a folder without a pin; a save that changes nothing is no operation. The payload of an operation is written and read by `changes_to_json` and `changes_from_json` (`D/src/folder/payload.rs`).
+
 **Out of scope.** `POST /v1/folder-operations`, history and events (P25.04): until then create, save and delete write their operation row, but nobody can read or undo it. Screens. A plan limit: a folder
 is no custom box.
 
@@ -313,6 +317,8 @@ addresses).
 - **a.** T: a time in the future is replaced by the server's, once per operation, so both filters get the same T.
 - **a.** Undo of a deletion [DESIGN]: with the name in use meanwhile, the folder comes back as "{name} (2)"; with 8 pins in use it comes back unpinned, as every pin inside an operation; over 200 folders it is refused with
   `too_many_folders`. Undo of an operation that set a pin removes the pin only while `pinned_by` still names that operation; the pin button clears it.
+- **a.** A tombstone is never revived (row conventions), and `folder_id` is unique also for deleted folders. So the undo of a deletion removes the tombstone and inserts the folder again under a new row `id`,
+  encrypted for it, in one transaction; the foreign keys of `folder_placements` are checked at commit. `GET /v1/user-folders` then lists the accepted `changes` (empty since P25.03).
 - **a.** History: `TOWHOM_FOLDER_HISTORY_DAYS`, default 90. The next write of the user folds what is older into the start. A sweep for users who write no more runs beside `erase_until`
   (`backend/bin/api/src/privacy.rs`).
 - **b.** Two change kinds on the account feed (`storage::changes::append`), content-free, with `user_id` in the payload, as `PRIORITY_CHANGED` (`backend/crates/decision-engine/src/announce.rs`):

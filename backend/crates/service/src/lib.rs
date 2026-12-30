@@ -80,6 +80,7 @@ pub mod signin;
 pub mod smart_boxes;
 pub mod streams;
 pub mod sync;
+pub mod user_folders;
 pub mod webhook_http;
 pub mod webhooks;
 pub mod webpush;
@@ -148,6 +149,12 @@ pub enum ServiceError {
     InvalidBox(&'static str),
     /// An invalid automation policy definition (422 `invalid_policy`, P14.10); the detail is the policy error code.
     InvalidPolicy(&'static str),
+    /// A user folder that cannot be saved: its name, its filter or a limit (422 `invalid_policy`, P25.03); the detail is
+    /// the folder error code.
+    InvalidFolder(&'static str),
+    /// The folder changed since the revision in `If-Match`, or the ID of a new folder was used before (409 `conflict`,
+    /// P25.03); the detail is the folder error code.
+    FolderConflict(&'static str),
     /// The automation policy's state refuses the change: stale revision, revoked or expired (409 `conflict`).
     PolicyState(&'static str),
     /// AI is off, not configured, or no model can serve the request (403 `ai_unavailable`); the detail is static.
@@ -188,8 +195,10 @@ impl ServiceError {
             Self::DraftConflict | Self::DraftBusy | Self::TooLate => ApiErrorCode::Conflict,
             Self::WaitingForSync => ApiErrorCode::WaitingForSync,
             Self::NotOffered | Self::NoLiveBackfill => ApiErrorCode::Conflict,
-            Self::InvalidBox(_) | Self::InvalidPolicy(_) => ApiErrorCode::InvalidPolicy,
-            Self::PolicyState(_) => ApiErrorCode::Conflict,
+            Self::InvalidBox(_) | Self::InvalidPolicy(_) | Self::InvalidFolder(_) => {
+                ApiErrorCode::InvalidPolicy
+            }
+            Self::PolicyState(_) | Self::FolderConflict(_) => ApiErrorCode::Conflict,
             Self::AiUnavailable(_) => ApiErrorCode::AiUnavailable,
             Self::ConsentRequired => ApiErrorCode::ConsentRequired,
             Self::InsufficientCredits => ApiErrorCode::InsufficientCredits,
@@ -237,7 +246,11 @@ impl ServiceError {
             Self::WaitingForSync => "The draft is not at the provider yet; save it first",
             Self::NotOffered => "The message does not offer a verified one-click unsubscribe",
             Self::NoLiveBackfill => "The account has no running or paused backfill",
-            Self::InvalidBox(code) | Self::InvalidPolicy(code) | Self::PolicyState(code) => code,
+            Self::InvalidBox(code)
+            | Self::InvalidPolicy(code)
+            | Self::PolicyState(code)
+            | Self::InvalidFolder(code)
+            | Self::FolderConflict(code) => code,
             Self::AiUnavailable(detail) => detail,
             Self::ConsentRequired => "AI processing needs the user's consent",
             Self::InsufficientCredits => "Not enough AI credits for this request",

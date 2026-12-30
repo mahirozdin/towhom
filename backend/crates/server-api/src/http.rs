@@ -44,6 +44,8 @@
 //! * **Backfill** (P8.23) — `GET`/`PUT`/`PATCH /v1/accounts/{id}/backfill` read the history backfill's progress, set
 //!   its plan (RFC 3339 `recent_since`, optional `history_since`, `full_archive`) and pause, resume or cancel it
 //!   (`service::backfill`).
+//! * **User folders** (P25.03) — `/v1/user-folders` keeps the caller's own folders, filters, order and pins
+//!   (`service::user_folders`); first party only, and nothing reaches the provider (I-07).
 //! * **Overrides** (P10.01) — `POST /v1/classifications/{message_id}/override` sets or clears one of the caller's
 //!   VIP / never-important / Screener / correction choices and answers their priority of the message
 //!   (`service::overrides`); provider state is never touched (I-07).
@@ -95,7 +97,9 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, patch, post, put};
 use domain::error::ApiErrorCode;
-use domain::id::{DraftId, FolderId, MailboxAccountId, MessageId, OperationId, OrganizationId};
+use domain::id::{
+    DraftId, FolderId, MailboxAccountId, MessageId, OperationId, OrganizationId, UserFolderId,
+};
 use serde::Deserialize;
 use service::accounts::{ConnectNext, ConnectRequest, CredentialMethod, SecretBytes};
 use service::accounts::{ImapServer, JmapServer, ManualSettings, Security, SmtpServer};
@@ -112,6 +116,7 @@ use service::search::SearchRequest;
 use service::signin::{AuthorizeRequest, CallbackRequest, TokenGrant};
 use service::smart_boxes::{BoxPreview, BoxUpdate, SmartBoxView};
 use service::streams::GrantTarget;
+use service::user_folders::{FolderUpdate, FolderView, FoldersExport, NewFolder};
 use service::{Caller, Service, ServiceError};
 
 pub use crate::cors::{OFFICIAL_WEB_ORIGINS, parse_cors_origins, supported_api_minors};
@@ -119,6 +124,9 @@ use crate::generated as wire;
 
 /// Largest request body accepted (bytes).
 pub const MAX_BODY: usize = 64 * 1024;
+/// Largest folder request body (bytes): a filter of 64 KiB (`domain::folder::MAX_DEFINITION_BYTES`) travels as JSON inside
+/// a JSON string, so its quotes and backslashes double (P25.03).
+pub const MAX_FOLDER_BODY: usize = 160 * 1024;
 /// Largest draft request body (bytes): 1 MiB of subject, body and HTML (`service::drafts::MAX_CONTENT_BYTES`) at the
 /// JSON worst case of six bytes per byte (a control character such as U+0001 is written `\u0001`, and any character
 /// may be written as `\uXXXX` escapes; P12.28), room for 100 recipients and the other fields at that worst case too,
@@ -1648,6 +1656,7 @@ async fn export_account_data(
                 })
                 .collect(),
             byok_keys: e.byok_keys.into_iter().map(byok_key_wire).collect(),
+            folders: Some(exported_folders(e.folders)),
         })
     };
     run.await.map(Json).map_err(|e| fail(&rid, e))
@@ -4345,6 +4354,204 @@ async fn preview_smart_box(
     run.await.map(Json).map_err(|e| fail(&rid, e))
 }
 
+fn user_folder(v: FolderView) -> wire::UserFolder {
+    wire::UserFolder {
+        folder_id: v.folder.to_string(),
+        name: v.name,
+        icon: v.icon,
+        color: v.color,
+        definition: v.definition,
+        paused_at: v.paused_at_ms.map(service::streams::rfc3339_ms),
+        position: v.position,
+        pin_position: v.pin_position,
+        notify: v.notify,
+        revision: v.revision,
+    }
+}
+
+fn exported_folders(e: FoldersExport) -> wire::ExportedFolders {
+    let rfc = service::streams::rfc3339_ms;
+    wire::ExportedFolders {
+        folders: e
+            .folders
+            .into_iter()
+            .map(|f| wire::ExportedFolder {
+                folder_id: f.view.folder.to_string(),
+                name: f.view.name,
+                icon: f.view.icon,
+                color: f.view.color,
+                definition: f.view.definition,
+                paused_at: f.view.paused_at_ms.map(rfc),
+                pin_position: f.view.pin_position,
+                notify: f.view.notify,
+                created_at: rfc(f.created_at_ms),
+                deleted_at: f.deleted_at_ms.map(rfc),
+            })
+            .collect(),
+        placements: e
+            .placements
+            .into_iter()
+            .map(|(message, folder)| wire::ExportedPlacement {
+                message_id: message.to_string(),
+                folder_id: folder.map(|f| f.to_string()),
+            })
+            .collect(),
+        operations: e
+            .operations
+            .into_iter()
+            .map(|o| wire::ExportedFolderOperation {
+                operation_id: o.operation.to_string(),
+                applied_at: rfc(o.applied_at_ms),
+                undone_at: o.undone_at_ms.map(rfc),
+                changes: o.changes,
+            })
+            .collect(),
+    }
+}
+
+/// The revision in `If-Match`: `"7"` or `7`.
+fn if_match(headers: &HeaderMap) -> Result<i64, ServiceError> {
+    let value = headers
+        .get(wire::headers::IF_MATCH)
+        .ok_or(ServiceError::BadRequest("If-Match is required"))?;
+    let text = value.to_str().unwrap_or_default().trim();
+    let digits = text
+        .strip_prefix('"')
+        .and_then(|t| t.strip_suffix('"'))
+        .unwrap_or(text);
+    digits
+        .parse()
+        .map_err(|_| ServiceError::BadRequest("If-Match is not a revision"))
+}
+
+async fn list_user_folders(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+) -> Reply<Json<wire::UserFolderList>> {
+    use domain::folder as limits;
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let folders = state.service.list_user_folders(&c).await?;
+        Ok::<_, ServiceError>(wire::UserFolderList {
+            folders: folders.into_iter().map(user_folder).collect(),
+            limits: wire::UserFolderLimits {
+                folders: limits::MAX_FOLDERS as i64,
+                pinned: limits::MAX_PINNED as i64,
+                name_characters: limits::MAX_NAME_CHARS as i64,
+                definition_bytes: limits::MAX_DEFINITION_BYTES as i64,
+                senders: limits::MAX_SENDERS as i64,
+                cards: limits::MAX_CARDS as i64,
+                rows: limits::MAX_ROWS as i64,
+                values: limits::MAX_VALUES as i64,
+            },
+            history_days: i64::from(service::user_folders::HISTORY_DAYS),
+            fields: limits::FIELDS.iter().map(|f| (*f).to_owned()).collect(),
+            // P25.04 brings the endpoint that takes changes.
+            changes: Vec::new(),
+        })
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+async fn create_user_folder(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    body: Result<Json<wire::UserFolderCreate>, JsonRejection>,
+) -> Reply<Json<wire::UserFolder>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let key = idempotency_key(&headers)?;
+        let Json(body) = body.map_err(|_| ServiceError::BadRequest("malformed JSON body"))?;
+        let new = NewFolder {
+            folder: body
+                .folder_id
+                .parse()
+                .map_err(|_| ServiceError::BadRequest("folder_id is not a UUID"))?,
+            name: body.name,
+            icon: body.icon,
+            color: body.color,
+            definition: body.definition,
+            pinned: body.pinned.unwrap_or(false),
+        };
+        let folder = state.service.create_user_folder(&c, &key, &new).await?;
+        Ok::<_, ServiceError>(user_folder(folder))
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+async fn update_user_folder(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    body: Result<Json<wire::UserFolderUpdate>, JsonRejection>,
+) -> Reply<Json<wire::UserFolder>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let key = idempotency_key(&headers)?;
+        let id: UserFolderId = path_id(&id)?;
+        let Json(body) = body.map_err(|_| ServiceError::BadRequest("malformed JSON body"))?;
+        let update = FolderUpdate {
+            name: body.name,
+            icon: body.icon,
+            color: body.color,
+            position: body.position,
+            notify: body.notify,
+            pinned: body.pinned,
+            pin_position: body.pin_position,
+            replaces: body.replaces.as_deref().map(path_id).transpose()?,
+        };
+        let folder = state
+            .service
+            .update_user_folder(&c, id, &key, &update)
+            .await?;
+        Ok::<_, ServiceError>(user_folder(folder))
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+async fn save_user_folder_filter(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    body: Result<Json<wire::UserFolderFilter>, JsonRejection>,
+) -> Reply<Json<wire::UserFolder>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let key = idempotency_key(&headers)?;
+        let id: UserFolderId = path_id(&id)?;
+        let revision = if_match(&headers)?;
+        let Json(body) = body.map_err(|_| ServiceError::BadRequest("malformed JSON body"))?;
+        let folder = state
+            .service
+            .save_user_folder_filter(&c, id, &key, revision, &body.definition)
+            .await?;
+        Ok::<_, ServiceError>(user_folder(folder))
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+async fn delete_user_folder(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Reply<Json<wire::UserFolderDeleted>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let key = idempotency_key(&headers)?;
+        let id: UserFolderId = path_id(&id)?;
+        state.service.delete_user_folder(&c, id, &key).await?;
+        Ok::<_, ServiceError>(wire::UserFolderDeleted {
+            folder_id: id.to_string(),
+        })
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
 fn policy_status(s: service::automations::PolicyStatus) -> wire::AutomationPolicyStatus {
     use service::automations::PolicyStatus;
     match s {
@@ -5071,6 +5278,19 @@ pub fn router(service: Service, instance: InstanceConfig) -> Router {
                 .delete(delete_smart_box),
         )
         .route("/v1/smart-boxes/{box_id}/preview", get(preview_smart_box))
+        .route(
+            "/v1/user-folders",
+            get(list_user_folders)
+                .merge(post(create_user_folder).layer(DefaultBodyLimit::max(MAX_FOLDER_BODY))),
+        )
+        .route(
+            "/v1/user-folders/{folder_id}",
+            patch(update_user_folder).delete(delete_user_folder),
+        )
+        .route(
+            "/v1/user-folders/{folder_id}/filter",
+            put(save_user_folder_filter).layer(DefaultBodyLimit::max(MAX_FOLDER_BODY)),
+        )
         .route(
             "/v1/automations",
             get(list_automations).post(create_automation),

@@ -18,6 +18,7 @@
 # P8 review r1: the readable mailbox accounts (`GET /v1/accounts`) the client seeds its local store from.
 # P12.12: autodiscovery for the "Other" preset (`POST /v1/accounts/discovery`). P12.19: composer attachments (a
 # streamed `application/octet-stream` upload into a draft, the parts a draft keeps, forwarded original parts).
+# P25.03: the caller's own folders and filters (`/v1/user-folders`).
 # Further endpoints of the map in
 # docs/api/rest.md are added here first, additively, by the task that builds them. `WS /v1/live` is not an
 # OpenAPI operation; its frames are specified in docs/architecture/sync.md#live-channel.
@@ -54,6 +55,8 @@ tags:
     description: Message bodies and attachments, streamed provider → backend → client through short-lived grants.
   - name: boxes
     description: Custom smart boxes (view-only virtual boxes scored by the decision model; never a provider change).
+  - name: folders
+    description: The caller's own folders and filters (views of ToWhom; first party only, never a provider change).
   - name: automations
     description: Draft-only automation policies (explicit, revocable; nothing is sent in MVP, I-08).
   - name: auth
@@ -2029,6 +2032,237 @@ paths:
           $ref: '#/components/responses/NotFound'
         '429':
           $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/user-folders:
+    get:
+      operationId: listUserFolders
+      summary: List the caller's own folders.
+      description: >-
+        P25.03 (ADR-0037). A folder is a name plus an optional filter: a view of ToWhom over all mailboxes of the
+        caller, never a folder at a provider. The caller's folders in the request organization, in their order, with
+        their filters, the limits, and what this server accepts in a filter (`fields`) and in an operation
+        (`changes`). Which message is in a folder is computed by the client. First party only: no agent grant can hold
+        a folder scope.
+      tags: [folders]
+      x-scope: folders:read
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/XOrganizationId'
+      responses:
+        '200':
+          description: The caller's folders.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserFolderList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ProviderUnavailable'
+        default:
+          $ref: '#/components/responses/Error'
+    post:
+      operationId: createUserFolder
+      summary: Create a folder.
+      description: >-
+        P25.03. The client makes `folder_id` (a UUID, unique per user). An ID this user already gave to a folder, also
+        to a deleted one, is conflict `id_in_use`. A refused name, filter or limit is invalid_policy with the code as
+        message: `invalid_name`, `name_in_use` (compared without case and outer or double spaces), `too_many_folders`,
+        or a definition code. With all pins in use a folder asked to be pinned is made without a pin: the answer has no
+        `pin_position`. The same Idempotency-Key and request answers the folder as it is now; another request under the
+        key is conflict.
+      tags: [folders]
+      x-scope: folders:write
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UserFolderCreate'
+      responses:
+        '200':
+          description: The folder.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserFolder'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/InvalidPolicy'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ProviderUnavailable'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/user-folders/{folder_id}:
+    patch:
+      operationId: updateUserFolder
+      summary: Change the name, look, place or pin of a folder.
+      description: >-
+        P25.03. Only the given properties change; the last write wins. A move changes the places of the other folders
+        too. `pinned: true` with all pins in use is invalid_policy `too_many_pins` unless `replaces` names a pinned
+        folder: that one loses its pin and the folder takes its place in the order. `pin_position` moves the pin of a
+        pinned folder (`not_pinned` else). A repeat under the same Idempotency-Key answers the folder as it is now and
+        does not apply the old values again. Another user's, a deleted or an unknown folder is not_found.
+      tags: [folders]
+      x-scope: folders:write
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/UserFolderIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UserFolderUpdate'
+      responses:
+        '200':
+          description: The folder after the change.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserFolder'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/InvalidPolicy'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ProviderUnavailable'
+        default:
+          $ref: '#/components/responses/Error'
+    delete:
+      operationId: deleteUserFolder
+      summary: Delete a folder, never a message.
+      description: >-
+        P25.03. The folder goes, with what the caller put into it by hand; the messages stay where they are and other
+        filters decide about them. A repeat under the same Idempotency-Key answers the same; under another key the folder
+        is not_found.
+      tags: [folders]
+      x-scope: folders:write
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/UserFolderIdPath'
+      responses:
+        '200':
+          description: The folder is deleted.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserFolderDeleted'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ProviderUnavailable'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/user-folders/{folder_id}/filter:
+    put:
+      operationId: saveUserFolderFilter
+      summary: Save the filter of a folder.
+      description: >-
+        P25.03. `definition` is the JSON text of a filter (contracts/folder-schema folder-definition.v1), sent as a
+        string so the strict reader of the server sees it exactly. If-Match holds the `revision` the user started from
+        (bad_request without it); a folder that changed since, also only its name, is conflict `stale_revision`. An
+        invalid filter is invalid_policy with the definition code as message; an account without a live grant of the
+        caller is `account_not_granted`, like an unknown one. The Idempotency-Key is looked up before If-Match, so a
+        repeat after a lost answer is no conflict.
+      tags: [folders]
+      x-scope: folders:write
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/UserFolderIdPath'
+        - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UserFolderFilter'
+      responses:
+        '200':
+          description: The folder with the saved filter.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserFolder'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/InvalidPolicy'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ProviderUnavailable'
         default:
           $ref: '#/components/responses/Error'
   /v1/automations:
@@ -5192,6 +5426,14 @@ components:
       schema:
         type: string
         maxLength: 64
+    UserFolderIdPath:
+      name: folder_id
+      in: path
+      required: true
+      description: ID of one of the caller's own folders (UUID). Another user's folder is not_found.
+      schema:
+        type: string
+        maxLength: 64
     PolicyIdPath:
       name: policy_id
       in: path
@@ -5541,7 +5783,9 @@ components:
       name: If-Match
       in: header
       required: false
-      description: Conditional revision (ETag) of a revisioned resource; a stale value is 409 conflict.
+      description: >-
+        The `revision` of the resource the change starts from, as an entity tag (`"7"`; plain digits are accepted). A
+        stale value is 409 conflict; an operation that needs the header answers 400 without it.
       schema:
         type: string
         minLength: 1
@@ -8107,6 +8351,169 @@ components:
             $ref: '#/components/schemas/SmartBoxMatch'
         clarification:
           $ref: '#/components/schemas/SmartBoxClarification'
+    UserFolder:
+      type: object
+      description: One of the caller's own folders (P25.03, ADR-0037).
+      required: [folder_id, name, icon, color, definition, position, notify, revision]
+      properties:
+        folder_id:
+          type: string
+        name:
+          type: string
+          maxLength: 80
+        icon:
+          type: string
+          maxLength: 32
+          description: Name of an icon of the client; an unknown one is drawn as a folder.
+        color:
+          type: integer
+          minimum: 0
+          maximum: 6
+          description: 0 is none, 1 to 6 are the account colors.
+        definition:
+          type: string
+          maxLength: 65536
+          description: Canonical JSON text of the filter (contracts/folder-schema folder-definition.v1).
+        paused_at:
+          type: string
+          format: date-time
+          description: The filter counts only mail received before this; absent when it is not paused.
+        position:
+          type: integer
+          minimum: 1
+          description: Place in the caller's list.
+        pin_position:
+          type: integer
+          minimum: 1
+          maximum: 8
+          description: Place among the pinned folders; absent when the folder is not pinned.
+        notify:
+          type: boolean
+          description: Notification switch.
+        revision:
+          type: integer
+          minimum: 1
+          description: Grows with every change of the folder; the value for If-Match.
+    UserFolderLimits:
+      type: object
+      description: The limits of folders and filters on this server.
+      required: [folders, pinned, name_characters, definition_bytes, senders, cards, rows, values]
+      properties:
+        folders:
+          type: integer
+          description: Folders of one user.
+        pinned:
+          type: integer
+          description: Pinned folders of one user.
+        name_characters:
+          type: integer
+        definition_bytes:
+          type: integer
+          description: Bytes of one filter as text.
+        senders:
+          type: integer
+          description: Senders of one filter, the list and "Except" together.
+        cards:
+          type: integer
+        rows:
+          type: integer
+          description: Rows of one card, and rows under "Except".
+        values:
+          type: integer
+          description: Values of one row.
+    UserFolderList:
+      type: object
+      required: [folders, limits, history_days, fields, changes]
+      properties:
+        folders:
+          type: array
+          items:
+            $ref: '#/components/schemas/UserFolder'
+        limits:
+          $ref: '#/components/schemas/UserFolderLimits'
+        history_days:
+          type: integer
+          description: Days an operation on folders can be undone.
+        fields:
+          type: array
+          description: The fields of a filter row this server accepts. A client offers no other one.
+          items:
+            type: string
+        changes:
+          type: array
+          description: >-
+            The changes this server accepts in an operation on folders. Empty while it offers no operations. A client
+            offers no other one.
+          items:
+            type: string
+    UserFolderCreate:
+      type: object
+      required: [folder_id, name]
+      properties:
+        folder_id:
+          type: string
+          description: A UUID made by the client.
+        name:
+          type: string
+          description: 1 to 80 characters without outer spaces and control characters.
+        icon:
+          type: string
+          maxLength: 32
+          description: Letters, digits and hyphens; `folder` when absent.
+        color:
+          type: integer
+          minimum: 0
+          maximum: 6
+          description: 0 when absent.
+        definition:
+          type: string
+          description: JSON text of a filter (contracts/folder-schema folder-definition.v1); the empty one when absent.
+        pinned:
+          type: boolean
+          description: Pin the folder if a place is free.
+    UserFolderUpdate:
+      type: object
+      properties:
+        name:
+          type: string
+          description: 1 to 80 characters without outer spaces and control characters.
+        icon:
+          type: string
+          maxLength: 32
+        color:
+          type: integer
+          minimum: 0
+          maximum: 6
+        position:
+          type: integer
+          minimum: 1
+          description: New place in the list; a number behind the last folder is the end.
+        notify:
+          type: boolean
+        pinned:
+          type: boolean
+        pin_position:
+          type: integer
+          minimum: 1
+          maximum: 8
+          description: New place among the pinned folders; a number behind the last one is the end.
+        replaces:
+          type: string
+          description: With `pinned` true, the ID of the pinned folder that gives its place.
+    UserFolderFilter:
+      type: object
+      required: [definition]
+      properties:
+        definition:
+          type: string
+          minLength: 1
+          description: JSON text of the new filter, at most 65,536 bytes.
+    UserFolderDeleted:
+      type: object
+      required: [folder_id]
+      properties:
+        folder_id:
+          type: string
     AutomationPolicyStatus:
       type: string
       description: >-
@@ -8864,7 +9271,8 @@ components:
       type: object
       description: >-
         What ToWhom stores about the caller (P12.11): profile and memberships, granted mailbox accounts of the
-        request organization, consent records, live sessions and BYOK key metadata. Never a body, credential or key.
+        request organization, consent records, live sessions, BYOK key metadata and the caller's own folders there
+        (P25.03). Never a body, credential or key.
       required: [format, generated_at, profile, accounts, consents, sessions, byok_keys]
       properties:
         format:
@@ -8892,6 +9300,90 @@ components:
           description: Empty when this server does not offer BYOK.
           items:
             $ref: '#/components/schemas/ByokKey'
+        folders:
+          $ref: '#/components/schemas/ExportedFolders'
+    ExportedFolders:
+      type: object
+      description: The caller's own folders, where they put messages by hand, and the history (P25.03).
+      required: [folders, placements, operations]
+      properties:
+        folders:
+          type: array
+          items:
+            $ref: '#/components/schemas/ExportedFolder'
+        placements:
+          type: array
+          items:
+            $ref: '#/components/schemas/ExportedPlacement'
+        operations:
+          type: array
+          description: Oldest first.
+          items:
+            $ref: '#/components/schemas/ExportedFolderOperation'
+    ExportedFolder:
+      type: object
+      required: [folder_id, name, icon, color, definition, notify, created_at]
+      properties:
+        folder_id:
+          type: string
+        name:
+          type: string
+          maxLength: 80
+        icon:
+          type: string
+          maxLength: 32
+          description: Name of an icon of the client; an unknown one is drawn as a folder.
+        color:
+          type: integer
+          minimum: 0
+          maximum: 6
+          description: 0 is none, 1 to 6 are the account colors.
+        definition:
+          type: string
+          maxLength: 65536
+          description: Canonical JSON text of the filter (contracts/folder-schema folder-definition.v1).
+        paused_at:
+          type: string
+          format: date-time
+          description: The filter counts only mail received before this; absent when it is not paused.
+        pin_position:
+          type: integer
+          minimum: 1
+          maximum: 8
+        notify:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+        deleted_at:
+          type: string
+          format: date-time
+          description: Set for a deleted folder that the history still holds.
+    ExportedPlacement:
+      type: object
+      description: The one place the caller gave a message.
+      required: [message_id]
+      properties:
+        message_id:
+          type: string
+        folder_id:
+          type: string
+          description: The folder; absent when the message was put into Primary.
+    ExportedFolderOperation:
+      type: object
+      required: [operation_id, applied_at, changes]
+      properties:
+        operation_id:
+          type: string
+        applied_at:
+          type: string
+          format: date-time
+        undone_at:
+          type: string
+          format: date-time
+        changes:
+          type: string
+          description: JSON text of what was done to filters and messages.
     DeletionState:
       type: string
       enum:

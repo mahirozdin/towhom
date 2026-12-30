@@ -13,8 +13,9 @@ use domain::folder::{
     Card, Change, Entry, ErrorKind, ExceptRow, FIELDS, Facts, Folder, FolderDefinition,
     FolderState, MAX_ADDRESS_CHARS, MAX_CARDS, MAX_DEFINITION_BYTES, MAX_DOMAIN_CHARS, MAX_FOLDERS,
     MAX_JSON_DEPTH, MAX_NAME_CHARS, MAX_PINNED, MAX_ROWS, MAX_SENDERS, MAX_SIZE_BYTES, MAX_VALUES,
-    Operation, Pin, Place, Refusal, Sender, SenderEntry, TenantScope, Verdict, apply, evaluate,
-    is_public_mail_domain, is_shared_ending, name_key, replay, undo,
+    Operation, Pin, Place, Refusal, Sender, SenderEntry, TenantScope, Verdict, apply,
+    changes_from_json, changes_to_json, evaluate, folder_name, is_public_mail_domain,
+    is_shared_ending, name_key, replay, undo,
 };
 use domain::id::{MailboxAccountId, MessageId, OperationId, UserFolderId, Uuid};
 use domain::mail::Timestamp;
@@ -1607,4 +1608,106 @@ fn fuzz_mutated_texts_never_panic_and_accepted_ones_come_back_unchanged() {
         accepted > 300 && changed > 300,
         "{accepted} accepted, {changed} changed"
     );
+}
+
+// ── Kept on the server (P25.03) ───────────────────────────────────────────────────────────────────────────────
+
+#[test]
+fn changes_come_back_from_their_text() {
+    // Every operation of the scenarios, so every kind of change and entry the product knows.
+    let file = json_file("examples/scenarios.v1.json");
+    let mut ids = Ids::default();
+    let mut kinds = BTreeSet::new();
+    let mut all = Vec::new();
+    for case in arr(&file["cases"]) {
+        for step in arr(&case["steps"]) {
+            if let Some(o) = step.get("operation") {
+                all.extend(operation(o, &mut ids).changes);
+            }
+        }
+    }
+    let (f, m) = (ids.folder("A"), ids.message("x"));
+    let t = time(&json!("2026-12-29T09:20:00Z"));
+    let c = card_of(&card(
+        1,
+        json!([{"field":"subject","any":["a \"quoted\" text"]}]),
+    ));
+    let r = except_row_of(
+        &json!({"id":"0193d3c2-7a10-7000-8000-00000000c0ff","field":"size","larger_than":5,"before":"2026-12-29T09:20:00Z"}),
+    );
+    let e = SenderEntry::new(addr(S), Some(t), None).unwrap();
+    all.extend([
+        Change::Place {
+            messages: vec![m],
+            to: Place::Primary,
+        },
+        Change::Place {
+            messages: vec![m],
+            to: Place::Folder(f),
+        },
+        Change::Add {
+            folder: f,
+            sender: dom("firma.example"),
+            after: Some(t),
+        },
+        Change::Close {
+            folder: f,
+            sender: addr(S),
+            at: Some(t),
+            release: vec![m],
+        },
+        Change::Create {
+            folder: f,
+            definition: def(json!([a(S)]), json!([]), json!([])),
+        },
+        Change::Delete {
+            folder: f,
+            pinned: true,
+        },
+        Change::Edit {
+            folder: f,
+            removed: vec![Entry::Sender(e.clone()), Entry::Card(c.clone())],
+            added: vec![Entry::ExceptSender(e), Entry::ExceptRow(r), Entry::Card(c)],
+        },
+        Change::Pause { folder: f, at: t },
+        Change::Resume { folder: f },
+        Change::Pin { folder: f },
+    ]);
+    for one in &all {
+        let text = changes_to_json(std::slice::from_ref(one));
+        let v: Value = serde_json::from_str(&text).expect("JSON");
+        let change = &v["changes"][0];
+        kinds.insert(change.as_object().unwrap().keys().next().unwrap().clone());
+    }
+    assert_eq!(changes_from_json(&changes_to_json(&all)).unwrap(), all);
+    assert_eq!(kinds.len(), 9, "{kinds:?}");
+    for bad in [
+        r#"{"version":2,"changes":[]}"#,
+        r#"{"version":1,"changes":[{}]}"#,
+        r#"{"version":1,"changes":[{"send":{"folder":"0193d3c2-7a10-7000-8000-00000000a000"}}]}"#,
+        r#"{"version":1,"changes":[{"pin":{"folder":"A"}}]}"#,
+        r#"{"version":1,"changes":[{"pause":{"folder":"0193d3c2-7a10-7000-8000-00000000a000"}}]}"#,
+    ] {
+        assert!(changes_from_json(bad).is_err(), "{bad}");
+    }
+}
+
+/// Acceptance row 10 of P25.03.
+#[test]
+fn a_folder_name_has_1_to_80_characters_and_no_control_character() {
+    let long = "ş".repeat(80);
+    for (text, kept) in [
+        ("Faturalar", Some("Faturalar")),
+        ("  İşler  ", Some("İşler")),
+        (long.as_str(), Some(long.as_str())),
+        ("📁 Aile", Some("📁 Aile")),
+        ("\u{200f}شغل", Some("\u{200f}شغل")),
+        ("", None),
+        (" \t\u{a0}\u{feff} ", None),
+        (&"ş".repeat(81), None),
+        ("a\nb", None),
+        ("a\0b", None),
+    ] {
+        assert_eq!(folder_name(text).as_deref(), kept, "{text:?}");
+    }
 }

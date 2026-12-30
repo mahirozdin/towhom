@@ -16,6 +16,7 @@
 
 mod evaluate;
 mod operations;
+mod payload;
 
 pub use crate::strict_json::TenantScope;
 pub use evaluate::{Decider, Facts, Verdict, evaluate};
@@ -23,6 +24,7 @@ pub use operations::{
     Applied, Change, Entry, Folder, FolderState, Operation, Pin, Place, Refusal, apply, replay,
     undo,
 };
+pub use payload::{changes_from_json, changes_to_json};
 
 use crate::id::{FilterEntryId, MailboxAccountId};
 use crate::mail::Timestamp;
@@ -562,8 +564,11 @@ impl FolderDefinition {
     /// Reads a filter the server stored. It may name an account whose grant ended (the row matches nothing the user
     /// can see), and an undo may have left more in it than a user can save, so grants and counts are not checked.
     pub fn parse_stored(text: &str) -> Result<Self, DefinitionError> {
-        let json = Reader::new(text, MAX_JSON_DEPTH).document()?;
-        Decoder { scope: None }.definition(&json)
+        Self::from_stored_json(&Reader::new(text, MAX_JSON_DEPTH).document()?)
+    }
+
+    fn from_stored_json(json: &Json) -> Result<Self, DefinitionError> {
+        Decoder { scope: None }.definition(json)
     }
 
     /// The sender list.
@@ -591,27 +596,11 @@ impl FolderDefinition {
         let mut out = String::from("{\"version\":1,\"senders\":");
         write_list(&mut out, &self.senders, write_sender_entry);
         out.push_str(",\"cards\":");
-        write_list(&mut out, &self.cards, |out, c| {
-            let _ = write!(out, "{{\"id\":\"{}\"", c.id);
-            write_window(out, c.window);
-            out.push_str(",\"rows\":");
-            write_list(out, &c.rows, |out, r| {
-                out.push('{');
-                write_row(out, r);
-                out.push('}');
-            });
-            out.push('}');
-        });
+        write_list(&mut out, &self.cards, write_card);
         out.push_str(",\"except\":{\"senders\":");
         write_list(&mut out, &self.except_senders, write_sender_entry);
         out.push_str(",\"rows\":");
-        write_list(&mut out, &self.except_rows, |out, r| {
-            let _ = write!(out, "{{\"id\":\"{}\"", r.id);
-            write_window(out, r.window);
-            out.push(',');
-            write_row(out, &r.row);
-            out.push('}');
-        });
+        write_list(&mut out, &self.except_rows, write_except_row);
         out.push_str("}}");
         out
     }
@@ -649,6 +638,26 @@ fn write_sender(out: &mut String, s: &Sender) {
 fn write_sender_entry(out: &mut String, e: &SenderEntry) {
     write_sender(out, &e.sender);
     write_window(out, e.window);
+    out.push('}');
+}
+
+fn write_card(out: &mut String, c: &Card) {
+    let _ = write!(out, "{{\"id\":\"{}\"", c.id);
+    write_window(out, c.window);
+    out.push_str(",\"rows\":");
+    write_list(out, &c.rows, |out, r| {
+        out.push('{');
+        write_row(out, r);
+        out.push('}');
+    });
+    out.push('}');
+}
+
+fn write_except_row(out: &mut String, r: &ExceptRow) {
+    let _ = write!(out, "{{\"id\":\"{}\"", r.id);
+    write_window(out, r.window);
+    out.push(',');
+    write_row(out, &r.row);
     out.push('}');
 }
 
@@ -1032,6 +1041,15 @@ pub fn name_key(name: &str) -> String {
         .filter(|w| !w.is_empty())
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// A folder name as it is kept: without outer spaces, 1 to [`MAX_NAME_CHARS`] characters, no control character.
+/// `None` when the text is no name.
+pub fn folder_name(text: &str) -> Option<String> {
+    let name = trimmed(text);
+    let ok =
+        (1..=MAX_NAME_CHARS).contains(&name.chars().count()) && !name.chars().any(char::is_control);
+    ok.then(|| name.to_owned())
 }
 
 /// A letter or mark of any script (general categories L and M), an ASCII digit, `-` or `.`.

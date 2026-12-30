@@ -6,7 +6,8 @@
 //! **Export** ([`Service::export_account`]): what ToWhom stores about the caller — profile and memberships
 //! ([`Service::me`]), the request organization's mailbox accounts the caller holds a grant on
 //! ([`Service::list_accounts`]), the caller's consent records there, their live sessions and their BYOK key metadata
-//! (never a key; empty without BYOK). Mail stays at the provider and the backend never stores bodies (I-06), so none
+//! (never a key; empty without BYOK), and their own folders there with filters, placements and history
+//! ([`FoldersExport`], P25.03). Mail stays at the provider and the backend never stores bodies (I-06), so none
 //! is exported. Read-only, audited `privacy.export`.
 //!
 //! **Deletion** ([`Service::request_account_deletion`]): high-risk, so it needs a recent authentication (step-up;
@@ -26,6 +27,7 @@ use crate::accounts::DEFAULT_STEP_UP_MAX_AGE_S;
 use crate::byok::{ByokFailure, ByokKeyInfo};
 use crate::sessions::SessionView;
 use crate::sync::AccountSummary;
+use crate::user_folders::FoldersExport;
 use crate::{Caller, Me, Service, ServiceError, now_ms, now_s};
 
 /// The export document's format token.
@@ -62,6 +64,8 @@ pub struct AccountExport {
     pub sessions: Vec<SessionView>,
     /// BYOK key metadata (never a key).
     pub byok_keys: Vec<ByokKeyInfo>,
+    /// The caller's own folders in the request organization.
+    pub folders: FoldersExport,
 }
 
 /// `DELETE /v1/me`.
@@ -175,6 +179,7 @@ impl Service {
                 recorded_at_ms: at as i64,
             })
             .collect();
+        let folders = self.export_folders(&mut auth).await?;
         let mut event = AuditEvent::new(
             organization,
             crate::agents::audit_actor(caller.user),
@@ -217,6 +222,7 @@ impl Service {
             consents,
             sessions,
             byok_keys,
+            folders,
         })
     }
 
@@ -432,6 +438,10 @@ const MEMBER_ROWS: &[&str] = &[
     "DELETE FROM push_events WHERE user_id = $1::uuid",
     "DELETE FROM override_requests WHERE user_id = $1::uuid",
     "DELETE FROM working_hours WHERE user_id = $1::uuid",
+    "DELETE FROM folder_placements WHERE user_id = $1::uuid",
+    "DELETE FROM folder_operations WHERE user_id = $1::uuid",
+    "DELETE FROM folder_requests WHERE user_id = $1::uuid",
+    "DELETE FROM user_folders WHERE user_id = $1::uuid",
     "UPDATE devices SET revoked_at = now() WHERE user_id = $1::uuid AND revoked_at IS NULL",
 ];
 
@@ -464,6 +474,10 @@ const ORGANIZATION_ROWS: &[&str] = &[
     "DELETE FROM push_events",
     "DELETE FROM override_requests",
     "DELETE FROM working_hours",
+    "DELETE FROM folder_placements",
+    "DELETE FROM folder_operations",
+    "DELETE FROM folder_requests",
+    "DELETE FROM user_folders",
     "DELETE FROM jobs",
     "DELETE FROM job_dead_letters",
     "DELETE FROM team_members",

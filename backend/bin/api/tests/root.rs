@@ -905,9 +905,10 @@ async fn the_real_provider_process_enables_the_mailbox_services() {
     );
     wait_health(&addr, &mut child);
     let health = http(&addr, "GET", "/health", &[]).expect("health");
-    // P21.11 (ADR-0030): everything this process can be configured with today offers neither sorting nor AI.
+    // P21.11 (ADR-0030): everything this process can be configured with today offers neither sorting nor AI. The mail
+    // configuration brings the field keys, so it offers folders (P25.03).
     let caps = http(&addr, "GET", "/v1/capabilities", &[]).expect("capabilities");
-    assert_eq!(caps.body["features"], serde_json::json!([]));
+    assert_eq!(caps.body["features"], serde_json::json!(["user_folders"]));
     let draft = get(
         &addr,
         "/v1/drafts/01900000-0000-7000-8000-0000000d0001",

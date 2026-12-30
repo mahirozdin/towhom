@@ -717,6 +717,8 @@ fn app_pool_options(max_connections: u32) -> PgPoolOptions {
 /// environment variable alone. They say what the instance is configured for, not whether it is healthy right now.
 ///
 /// - `ai`: a registered provider can serve AI requests ([`Service::offers_ai`]).
+/// - `user_folders`: the caller's own folders (P25.03); their names and filters need the field keys of the accounts
+///   configuration ([`Service::offers_folders`]).
 /// - `classification`: the deployment has a selected decision model and its calibration record. No setting for either
 ///   exists yet (G-06, M15), so this function has nothing to derive it from and never reports it. The setting that binds
 ///   the model in the worker must be the one read here: the app shows Important only on this flag.
@@ -724,6 +726,9 @@ fn offered_features(service: &Service) -> Vec<String> {
     let mut features = Vec::new();
     if service.offers_ai() {
         features.push("ai".to_owned());
+    }
+    if service.offers_folders() {
+        features.push("user_folders".to_owned());
     }
     features
 }
