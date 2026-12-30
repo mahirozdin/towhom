@@ -40,6 +40,16 @@ export interface InUserFolders {
   readonly folders: readonly string[];
 }
 
+/** In which lists a message is (P26.02): what decides whether new mail is announced. */
+export interface MailPlace {
+  /** The list of Primary has it, whatever a snooze hides. */
+  readonly primary: boolean;
+  /** The user's folders that have it, with their notification switch. */
+  readonly folders: readonly { readonly folderId: string; readonly notify: boolean }[];
+  /** False: a filter still waits for something of the message, so this can change. */
+  readonly settled: boolean;
+}
+
 /** One step of the scan. */
 export interface ScanChunk {
   /** Something is left to do. */
@@ -266,6 +276,20 @@ export function userFolderPage(db: SqlDb, q: UserFolderQuery, limit: number, scr
 export function foldersOfPage(db: SqlDb, rows: readonly number[]): Map<number, InUserFolders> {
   return new Map(db.selectArrays(`SELECT m.id, ${PLACED}, ${WAYS[0].others} FROM messages m WHERE m.id IN (SELECT value FROM json_each(?))`, [JSON.stringify(rows)])
     .map(([id, placed, folders]) => [Number(id), { byHand: placed === 1, folders: placed === 1 || folders === null ? [] : String(folders).split(',') }]));
+}
+
+/** The user's folders that have the message, by the clause of their lists, and whether a filter still waits for a part of it. */
+export function foldersOfMessage(db: SqlDb, messageId: string, filters: readonly FolderFilter[], screenerSince: string | null): Omit<MailPlace, 'primary'> {
+  const shown = shownWhere(screenerSince, undefined);
+  const folders = db.selectArrays(`SELECT u.folder_id, u.notify FROM messages m LEFT JOIN message_overlay o ON o.message = m.id CROSS JOIN user_folders u
+    WHERE m.message_id = ? AND u.shown = 1 AND CASE WHEN ${PLACED}
+      THEN EXISTS (SELECT 1 FROM folder_placements p WHERE p.message = m.id AND p.placed = 1 AND p.folder_id = u.folder_id)
+      ELSE EXISTS (SELECT 1 FROM folder_matches f WHERE f.message = m.id AND f.folder_id = u.folder_id) END
+    AND ${shown.sql} ORDER BY u.position`, [messageId, ...shown.bind]).map(([id, notify]) => ({ folderId: String(id), notify: Number(notify) === 1 }));
+  const waits = filters.some(asksForAttachments) ? `${NO_HEADERS}, ${NO_PREVIEW}` : NO_HEADERS;
+  const settled = filters.length === 0
+    || db.selectValue(`SELECT 1 FROM messages m WHERE m.message_id = ? AND m.envelope_state IN (${waits}) AND NOT ${PLACED}`, [messageId]) === undefined;
+  return { folders, settled };
 }
 
 /** All messages of one folder, by the clause of its list; what a live snooze hides is in it too. */

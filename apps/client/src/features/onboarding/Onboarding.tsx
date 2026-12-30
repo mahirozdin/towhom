@@ -159,6 +159,8 @@ export function InboxIntro({ back, onOpen }: PageProps) {
   return (
     <Screen step={4} title={t('onboarding.intro.title')} back={back} data={{ 'data-step': 'intro' }}>
       <div className="panel onboarding-text">
+        <h2>{t('mail.tree.primary')}</h2>
+        <p>{t('onboarding.intro.primary')}</p>
         <h2>{t('onboarding.intro.importantTitle')}</h2>
         <p>{t('onboarding.intro.important')}</p>
         <h2>{t('onboarding.intro.allTitle')}</h2>

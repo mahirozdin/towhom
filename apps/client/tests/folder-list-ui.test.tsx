@@ -152,7 +152,7 @@ describe('11: the keyboard alone', () => {
     expect(ui.q('.workspace')?.dataset['selection']).toBe('user-folder:B');
     await act(async () => ui.q('[data-action="boxes"]')?.click());
     await remove('B');
-    expect([ui.q('.workspace')?.dataset['stage'], ui.q('.workspace')?.dataset['selection'], ui.at().id]).toEqual(['list', 'view:all', 'workspace-list-title']);
+    expect([ui.q('.workspace')?.dataset['stage'], ui.q('.workspace')?.dataset['selection'], ui.at().id]).toEqual(['list', 'view:primary', 'workspace-list-title']);
   });
 });
 

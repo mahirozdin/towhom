@@ -71,6 +71,7 @@ import { I18nProvider, useLoadedLocale } from '../i18n/I18nProvider';
 import { type MessageKey, resolveLocale, translate } from '../i18n';
 import { applyDocumentLanguage } from '../i18n/document';
 import { NEW_MAIL_SETTING, NOTIFY_ASKED_SETTING, announcesNewMail } from '../features/settings/notificationMode';
+import type { ListOnScreen } from '../features/mail/MailWorkspace';
 import type { SignedInOnboarding } from '../features/signin/SignedInView';
 import type { DeviceSecurityProps } from '../features/security/DeviceSecurity';
 import type { ApprovalQueueProps } from '../features/approvals/ApprovalQueue';
@@ -244,10 +245,10 @@ class RuntimeKick {
   /** P20.08: the messages on screen now. */
   readonly showing = (messageIds: readonly string[]): void => this.current?.showing(messageIds);
 
-  /** P21.09: whose inbox is on screen: a mailbox, 'all', or null. */
-  inbox: string | null = null;
-  readonly showingInbox = (inbox: string | null): void => {
-    this.inbox = inbox;
+  /** P26.02: the list on screen that new mail can come into, with its account filter, or null. */
+  list: ListOnScreen | null = null;
+  readonly showingList = (list: ListOnScreen | null): void => {
+    this.list = list;
   };
 }
 
@@ -694,7 +695,7 @@ export function App({
   const mailHealth = useMemo(() => ({ runtimes: mailRuntimes, storage: () => surface.storageStatus(), filling: runner.filling }), [mailRuntimes, surface, runner]);
   // P21.09: what a clicked new-mail notification asks for, until the mail area took it (it may be behind the app lock).
   const [arrival, setArrival] = useState<{ messageId: string | null } | null>(null);
-  const arrivals = useMemo(() => ({ wanted: arrival, done: () => setArrival(null), showing: runner.showingInbox }), [arrival, runner]);
+  const arrivals = useMemo(() => ({ wanted: arrival, done: () => setArrival(null), showing: runner.showingList }), [arrival, runner]);
   // The answer to "Turn on notifications", until the store has it: that may still be opening then.
   const [notifyAnswer, setNotifyAnswer] = useState<{ newMail: boolean } | null>(null);
   // P22.02: new messages came in this session: the shell may ask about notifications.
@@ -747,7 +748,7 @@ export function App({
               if (!ended) setMailArrived(true);
             },
             active: () => announces.current,
-            watching: (id) => globalThis.document.hasFocus() && (runner.inbox === 'all' || runner.inbox === id),
+            watching: () => (globalThis.document.hasFocus() ? runner.list : null),
             notify: (n) => surface.notify({ ...n, background: true }),
             text: (key, params) => translate(localeNow.current, key, params),
             open: (messageId) => {

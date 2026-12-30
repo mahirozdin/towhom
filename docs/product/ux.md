@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-30 — P25.09, P25.08, P25.07, P24.08, P24.07, P24.06, P24.05, P24.04, P24.02, P24.00, P22.47, P22.46, P22.44, P22.43, P22.41, P22.40, P22.38, P23.06, P22.37, P22.36, P22.35, P22.34, P22.33, P22.32, P22.31, P22.30, P22.22, P20.26, P22.21, P22.20, P22.19, P22.18, P22.17, P22.16, P22.15, P22.13, P22.12, P22.10, P20.25, P22.08, P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
+> Last updated: 2026-12-30 — P26.02, P25.09, P25.08, P25.07, P24.08, P24.07, P24.06, P24.05, P24.04, P24.02, P24.00, P22.47, P22.46, P22.44, P22.43, P22.41, P22.40, P22.38, P23.06, P22.37, P22.36, P22.35, P22.34, P22.33, P22.32, P22.31, P22.30, P22.22, P20.26, P22.21, P22.20, P22.19, P22.18, P22.17, P22.16, P22.15, P22.13, P22.12, P22.10, P20.25, P22.08, P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -105,7 +105,7 @@ goes to step 3 with an empty form while the first one keeps syncing; Back there 
 recipients"** (P22.36), as in Settings: empty, because the server knows no name of the member, and never required. A typed name stays over the
 other pages and is saved at the latest by "Continue to your inbox", which waits at most 3 s [PROPOSED] for it and goes on after a refusal too. **What the server lacks is
 not mentioned (P21.11, [ADR-0030](../adr/0030-start-view-without-decision-model.md)):** only with the `classification`
-flag step 4 links to the introduction (Important, All Inbox, categories, VIP, visible pending classification), only with `ai` to the AI page (BYOK pointer, the plan's trial,
+flag step 4 links to the introduction (Primary as the start, Important, All Inbox, categories, VIP, visible pending classification), only with `ai` to the AI page (BYOK pointer, the plan's trial,
 consent only on an explicit click). Locked by
 `apps/client/tests/onboarding.test.ts` and `onboarding-ui.test.tsx` (journeys against a fake API). **What happened is said where the
 user looks (P22.19):** the reason of a refusal stands in the panel of the password, directly above it; an empty or wrong field takes the focus and
@@ -150,11 +150,11 @@ changes carry the user's classification; [classification in sync](../architectur
 
 **A server without a decision model or AI (P21.11, [ADR-0030](../adr/0030-start-view-without-decision-model.md)):** the
 app follows the server's `features` ([REST](../api/rest.md#endpoint-map)); a missing or unknown flag means "not offered".
-Without `classification` the start and fallback view is All Inbox (Primary on every server once P26 lands: [folders](folders.md), which also owns filters, pins
-and the question after a move), and there is no Important, Needs review, action view
+The start and fallback view is Primary on every server, with and without `classification` (P26.02: [folders](folders.md), which also owns filters, pins
+and the question after a move). Without `classification` there is no Important, Needs review, action view
 (UX-08) or Smart box, no such command or shortcut row, no row label and no "Why important?", also when an earlier model
 left results on the device. Custom boxes (UX-07) from before can only be deleted (`features/boxes/RemainingBoxes.tsx`);
-the section is absent when there is none. Settings (UX-12) says once that automatic sorting is off. Without `ai` Settings
+the section is absent when there is none. Settings (UX-12) says once that automatic sorting is off and that new mail is in Primary and in the user's folders. Without `ai` Settings
 says that the server does not offer AI and shows only what the user can take back: a recorded consent and stored keys.
 The plan panel has no row, and agent access no scope, for what is not offered. With a flag the documented screens are
 back without a new client. Locked by `apps/client/tests/app-without-model.test.tsx` and an axe and keyboard case in
@@ -168,7 +168,7 @@ order). Details: [smart boxes](smart-boxes.md#smart-boxes-ui-p1005-ux-07-e10).
 
 **UX-06 in code (P12.03):** `apps/client/src/features/commands/` wired into the mail workspace (`commands` prop with
 the PlatformAdapter's `devicePlatform()`). The palette (Mod+K; every command has its own control on the screen too) lists only the commands
-available now (those of the key table below, Important / All Inbox, one "Show only <mailbox>" per mailbox, all
+available now (those of the key table below, Primary / Important / All Inbox, one "Show only <mailbox>" per mailbox, all
 mailboxes) and matches without case or accents, Turkish i forms folded, the other language's label as a
 keyword. Mod = Cmd on macOS/iOS (also in a browser there), Ctrl elsewhere; letters come from the physical key (Turkish layouts, Alt on macOS);
 single-key shortcuts never fire in a text field or during IME composition, and no shortcut fires while a modal
@@ -195,6 +195,7 @@ button. Locked by `apps/client/tests/commands.test.ts` and `apps/client/tests/co
 | Snooze | `B` |
 | Send, in the composer | `Mod+Enter` |
 | Commands / shortcut list | `Mod+K` / `?` |
+| Primary (P26.02) | `1`, unless the user gave that key to another command |
 | Needs review (a server that sorts mail) | `Shift+R` |
 | Open settings (P22.02) | `Mod+,`; none in a browser on a Mac, which keeps it |
 | All Inbox, Drafts, Important, all mailboxes | none, in the palette |
@@ -502,14 +503,14 @@ message leaves only that view and stays in Important. Semantics: [smart boxes �
 
 **UX-02 and the layouts in code (P11.02):** `apps/client/src/features/mail/MailWorkspace.tsx` with the sidebar
 `MailboxTree.tsx` ([client](../architecture/client.md#client-rules)). The tree (P22.03) starts with the boxes over every mailbox:
-Not sent (while there is one), **All Inbox**, **Starred**, Snoozed, Drafts, **Sent**, Scheduled, Follow-ups (while there is
+Not sent (while there is one), **Primary** (the start view), **All Inbox**, **Starred**, Snoozed, Drafts, **Sent**, Scheduled, Follow-ups (while there is
 one), **Archive**, **Spam**, **Trash** (P24.06) and the Screener's; **Focus** follows with the views of a decision model, then Smart and Library. What ToWhom computes is
 marked "View" for screen readers, with the note that it never changes mail at the provider. **Folders in your accounts** (P24.07) holds the
 provider folders that no box shows: the provider's Drafts ("Drafts in your accounts"), Important, All Mail, then the others by name, each a
 "Provider folder" — a Gmail folder called "Important" stays a folder. Folders of the same role or path in several mailboxes are one row
 ([merge key](../development/folders/p24-shared-boxes.md#merge-key)) with the sum of their unread mail; with several mailboxes its title, and a tooltip for the
 keyboard focus, say in which it is. The heading folds the list; the choice is kept on the device, and without an entry the section is
-absent. An open row stays while one of its folders is left, else All Inbox opens.
+absent. An open row stays while one of its folders is left, else Primary opens.
 **Folders** (P25.07, only on a server that keeps them) stand before those: the user's own, in the user's order, each with its icon in its colour, the name and the number of unread messages. Their hidden
 badge says "Folder", so a provider folder of the same name is told apart. "+" opens the filter editor for a new folder; it opens at once when it was made, and the focus goes to its heading.
 The "…" of a row (on hover, on focus, always without a hover and on a phone) has Edit filter (or Add filter), Pause filter (or Resume), Rename, Icon and color, Changes, Move earlier, Move later and Delete folder with the line "Your messages are not deleted". A deletion asks with the number of messages, and

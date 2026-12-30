@@ -219,6 +219,11 @@ describe('resolveBindings (stored remaps)', () => {
     expect(b['compose.new']).toBe('E');
   });
 
+  it('1 opens Primary; a command the user put on 1 before keeps it, and Primary has no key then (P26.02)', () => {
+    expect(resolveBindings(null, WEB_WIN)).toMatchObject({ 'nav.primary': '1', 'nav.all': null });
+    expect(resolveBindings({ 'nav.all': '1' }, WEB_WIN)).toMatchObject({ 'nav.all': '1', 'nav.primary': null });
+  });
+
   it('keeps one command per chord when the setting holds a duplicate', () => {
     const b = resolveBindings({ 'compose.new': 'Y', 'search.focus': 'Y' }, WEB_WIN);
     expect(b['compose.new']).toBe('Y');

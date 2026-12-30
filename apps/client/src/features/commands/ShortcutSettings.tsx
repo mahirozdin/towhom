@@ -36,6 +36,7 @@ export const COMMAND_LABEL: Readonly<Record<CommandId, MessageKey>> = {
   'nav.previous': 'commands.cmd.previous',
   'nav.open': 'commands.cmd.open',
   'nav.back': 'commands.cmd.back',
+  'nav.primary': 'commands.cmd.primary',
   'nav.important': 'commands.cmd.important',
   'nav.review': 'commands.cmd.review',
   'nav.all': 'commands.cmd.all',

@@ -121,7 +121,7 @@ const approvals: Route = { method: 'GET', path: '/v1/approvals', answer: () => (
 
 const REGISTRY: Record<Capability | ReaderCapability | AreaCapability, Entry> = {
   // the server's flag, not a source: it decides the start view
-  classification: { probe: (app) => need(app, '.tree-item[data-view="important"][aria-current="page"]') },
+  classification: { probe: (app) => need(app, '.tree-item[data-view="important"]') },
   bodySource: { async probe(app) {
     await tap(app, row(TASK));
     await sent(app, 'GET', new RegExp(`/messages/${TASK}/stream-grant\\?target=body$`));

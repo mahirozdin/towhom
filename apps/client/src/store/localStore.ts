@@ -57,8 +57,8 @@ import {
 import { parseMailbox } from '../reader/sender';
 import { evaluate, mailFacts } from './folderFilter';
 import {
-  type FolderFilter, type FolderScanProgress, type HiddenMail, type InUserFolders, type PreviewChunk, type PreviewRow, type ScanChunk, type UserFolderQuery, PREVIEW_ROWS, asksForAttachments, filterChangedTx, folderFilter,
-  foldersOfMail, foldersOfPage, hasFilter, mailArrives, messagesInFolder, nextScanStep, previewOf, previewStep, scanProgress, unreadByFolder, userFolderPage, writeMatchesTx, writeScanStepTx,
+  type FolderFilter, type FolderScanProgress, type HiddenMail, type InUserFolders, type MailPlace, type PreviewChunk, type PreviewRow, type ScanChunk, type UserFolderQuery, PREVIEW_ROWS, asksForAttachments, filterChangedTx, folderFilter,
+  foldersOfMail, foldersOfMessage, foldersOfPage, hasFilter, mailArrives, messagesInFolder, nextScanStep, previewOf, previewStep, scanProgress, unreadByFolder, userFolderPage, writeMatchesTx, writeScanStepTx,
 } from './folderMembers';
 import {
   type EnqueuedFolderOp, type FolderOp, type FolderOpOutcome, type Folders, type QueuedFolderOp, type SealedOp, type UndoneMessages, type UserFolderView,
@@ -1420,6 +1420,17 @@ export class LocalStore {
   /** Unread messages of each of the user's folders over every active mailbox, by the clause of `listUserFolder`. */
   userFolderCounts(snoozed?: HiddenMail): Promise<Record<string, number>> {
     return this.serial(async () => unreadByFolder(this.db, (await this.readScreener()).since, snoozed));
+  }
+
+  /** In which lists the message is now (P26.02): Primary and the user's folders, by the clauses of their lists; null = it is gone. */
+  mailPlace(messageId: string): Promise<MailPlace | null> {
+    return this.serial(async () => {
+      if (this.db.selectValue('SELECT 1 FROM messages WHERE message_id = ?', [messageId]) === undefined) return null;
+      const { since } = await this.readScreener();
+      const { where, bind } = inboxWhere({}, 'primary', since);
+      const primary = this.db.selectValue(`SELECT 1 FROM ${MSG_FROM} WHERE m.message_id = ? AND ${where}`, [messageId, ...bind]) !== undefined;
+      return { primary, ...foldersOfMessage(this.db, messageId, await this.readFilters(), since) };
+    });
   }
 
   /** How much of the mail each filter has seen: until it is `complete`, a number reads "at least". */

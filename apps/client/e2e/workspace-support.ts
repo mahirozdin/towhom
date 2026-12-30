@@ -69,9 +69,12 @@ export const SCENARIOS: Scenario[] = [
       await expect(page.locator('.tree-item[data-view="important"] [data-count]')).toHaveText('2');
       await expect(page.locator('.tree-item[data-view="all"] [data-count]')).toHaveText('4');
 
-      // Important view (default), then All Inbox: every inbox message of the active mailboxes, any decision
+      // Primary (the start view on every server, P26.02), then Important and All Inbox: every inbox message of the active mailboxes, any decision
+      await expect(ws).toHaveAttribute('data-selection', 'view:primary');
+      expect(await rowIds(page)).toEqual(['b1', 'a1', 'a2', 'a3', 'a4', 'b2']);
+      await page.locator('.tree-item[data-view="important"]').click();
       await expect(ws).toHaveAttribute('data-selection', 'view:important');
-      expect(await rowIds(page)).toEqual(['b1', 'a1']);
+      await expect.poll(() => rowIds(page)).toEqual(['b1', 'a1']);
       await expect(page.locator('.pane-kind')).toHaveText('View · computed by ToWhom');
       await page.locator('.tree-item[data-view="all"]').click();
       await expect(ws).toHaveAttribute('data-selection', 'view:all');
@@ -156,7 +159,7 @@ export const SCENARIOS: Scenario[] = [
       await expect(page.locator('[data-action="folder-cancel"]')).toBeFocused();
       await page.locator('[data-action="folder-delete"]').click();
       await expect(names).toHaveText(['Faturalar', 'Projeler/2026', 'Sonra']);
-      await expect(page.locator('#workspace-list-title')).toHaveText('Important'); // the start view of this server
+      await expect(page.locator('#workspace-list-title')).toHaveText('Primary'); // the start view
       await page.locator('[data-notice="folder"] [data-action="undo"]').click();
       await expect(names).toHaveText(['Faturalar', 'Projeler/2026', 'Sonra', 'Vergi']);
 
@@ -232,7 +235,7 @@ export const SCENARIOS: Scenario[] = [
       await expect(page.locator('.workspace-sidebar')).toBeVisible();
       await expect(page.locator('.mail-list')).toHaveAttribute('inert', '');
       await expect(page.locator('.mail-detail')).toHaveAttribute('inert', '');
-      await expect(page.locator('.tree-item[data-view="important"]')).toBeFocused();
+      await expect(page.locator('.tree-item[data-view="primary"]')).toBeFocused();
       await page.locator('.tree-item[data-folder-id="a-user"]').click();
       await expect(page.locator('.workspace-sidebar')).toHaveCount(0);
       await expect(page.locator('[data-action="toggle-sidebar"]')).toBeFocused();
@@ -250,7 +253,7 @@ export const SCENARIOS: Scenario[] = [
       const ws = page.locator('.workspace');
       await expect(ws).toHaveAttribute('data-layout', 'one');
       await expect(page.locator('.workspace-pane')).toHaveCount(1);
-      await expect(page.locator('#workspace-list-title')).toHaveText('Önemli');
+      await expect(page.locator('#workspace-list-title')).toHaveText('Birincil');
       await page.locator('.inbox-row[data-message-id="a1"]').click();
       await expect(ws).toHaveAttribute('data-stage', 'reader');
       await expect(page.locator('.workspace-pane')).toHaveCount(1);

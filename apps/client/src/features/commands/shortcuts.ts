@@ -32,7 +32,7 @@ export const COMMAND_IDS = [
   'palette.open', 'compose.new', 'compose.send', 'search.focus',
   'mail.archive', 'mail.trash', 'mail.move', 'mail.reply', 'mail.replyAll', 'mail.forward', 'mail.star',
   'mail.markRead', 'mail.markUnread', 'mail.toggleRead', 'mail.snooze', 'mail.undo',
-  'nav.next', 'nav.previous', 'nav.open', 'mail.select', 'nav.back', 'nav.important', 'nav.review', 'nav.all', 'nav.drafts', 'filter.allAccounts',
+  'nav.next', 'nav.previous', 'nav.open', 'mail.select', 'nav.back', 'nav.primary', 'nav.important', 'nav.review', 'nav.all', 'nav.drafts', 'filter.allAccounts',
   'settings.open', 'shortcuts.open',
 ] as const;
 export type CommandId = (typeof COMMAND_IDS)[number];
@@ -59,6 +59,7 @@ export const DEFAULT_BINDINGS: Readonly<Record<CommandId, string | null>> = {
   'nav.previous': 'K',
   'nav.open': 'O',
   'nav.back': 'U',
+  'nav.primary': '1',
   'nav.important': null,
   'nav.review': 'Shift+R',
   'nav.all': null,

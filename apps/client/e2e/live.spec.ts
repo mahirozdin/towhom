@@ -681,7 +681,7 @@ test('11 [W D] opening a message will not mark it read', async () => {
 test('12 [W D] the first screen', async () => {
   test.setTimeout(300_000);
   await walk(async (_, page) => {
-    await expect(page.locator('.workspace')).toHaveAttribute('data-selection', 'view:all', { timeout: 60_000 });
+    await expect(page.locator('.workspace')).toHaveAttribute('data-selection', 'view:primary', { timeout: 60_000 });
     await expect(page.locator(MAILBOX)).toHaveAttribute('data-state', 'connected', { timeout: 60_000 });
     await expect(page.locator(`${MAILBOX} .tree-mailbox-name`)).toHaveText(accountAddress());
     await expect(page.locator('.mail-list .inbox-row').first()).toBeVisible({ timeout: 60_000 });

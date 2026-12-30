@@ -3,7 +3,7 @@
 // P22.03b, P24.07 — the sidebar of the shipped app (docs/development/folders/p24-shared-boxes.md, docs/product/ux.md UX-02, UX-13).
 // Expected:
 //   * provider folders of the same name are one row with the sum of their numbers and the mail of all its mailboxes; it says in
-//     which mailboxes it is; the account filter narrows it without leaving it; without its last folder All Inbox opens;
+//     which mailboxes it is; the account filter narrows it without leaving it; without its last folder Primary opens;
 //   * the list of provider folders folds, by keyboard too; the choice is kept over a reload, a damaged one means open;
 //   * a mailbox is one row with its address and its state in words, and opens the details of the sync; without folders;
 //   * a mailbox whose sign-in was refused says so, in the tree and over the list, with the way to renew it;
@@ -158,7 +158,7 @@ describe('folders in your accounts (P24.07)', () => {
     await app.lists('g1');
   }, TIMEOUT);
 
-  it('an open row stays with its other folders; without any All Inbox opens under its title', async () => {
+  it('an open row stays with its other folders; without any Primary opens under its title', async () => {
     const app = await three(BILLS);
     await app.press(group('faturalar'));
     await app.lists('g-f', 'j-f', 'a-f');
@@ -173,8 +173,8 @@ describe('folders in your accounts (P24.07)', () => {
     expect(app.selection()).toBe('group:path:["faturalar"]');
     j.deleteFolder('j-fa');
     await app.sync();
-    await app.until(() => app.selection() === 'view:all');
-    expect([app.selection(), app.title()]).toEqual(['view:all', 'All Inbox']);
+    await app.until(() => app.selection() === 'view:primary');
+    expect([app.selection(), app.title()]).toEqual(['view:primary', 'Primary']);
     await app.lists('a1', 'g1', 'j1');
   }, TIMEOUT);
 
@@ -184,8 +184,8 @@ describe('folders in your accounts (P24.07)', () => {
     await app.lists('a-v');
     app.net.routes?.unshift({ method: 'GET', path: '/v1/accounts', answer: () => ({ accounts: [ACC2, ACC3].map((id) => feedOf(app.net, id).account) }) });
     await app.sync();
-    await app.until(() => app.title() === 'All Inbox');
-    expect(app.title()).toBe('All Inbox');
+    await app.until(() => app.title() === 'Primary');
+    expect(app.title()).toBe('Primary');
     await app.lists('g1', 'j1');
     expect(app.q(group('vergi'))).toBeNull();
     expect(app.q(group('faturalar'))?.textContent).toContain('1 unread');
@@ -356,7 +356,7 @@ describe('offline and before the first folders (P24.07)', () => {
     await app.settle();
     expect([...app.el.querySelectorAll('.tree-section')].map((x) => x.getAttribute('data-section'))).toEqual(['views', 'accounts']);
     expect(app.tree()).toEqual([ACC]);
-    expect(h.title()).toBe('All Inbox');
+    expect(h.title()).toBe('Primary');
     expect(waiting(app.el)).toEqual([]);
   }, TIMEOUT);
 });
@@ -449,7 +449,7 @@ describe('sections and counts of the tree (P22.03b)', () => {
     await app.press('[data-action="dismiss-send"]');
     await app.press('[data-action="dismiss-send-confirm"]');
     await app.shown('[data-library="unsent"]', false);
-    expect(app.q('.workspace')?.getAttribute('data-selection')).toBe('view:all');
+    expect(app.q('.workspace')?.getAttribute('data-selection')).toBe('view:primary');
   }, TIMEOUT);
 
   it('with a decision model its views stand under Focus', async () => {

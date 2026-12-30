@@ -1,9 +1,9 @@
 # Folders, filters and Primary
 
-> Last updated: 2026-12-30 — P26.01, P25.09, P25.08, P25.07, P25.01, P24.00
+> Last updated: 2026-12-30 — P26.02, P26.01, P25.09, P25.08, P25.07, P25.01, P24.00
 > Source: owner decisions 2026-12-29 (KR46–KR51), [ADR-0037](../adr/0037-user-folders-and-filters.md), [ADR-0038](../adr/0038-gmail-tabs-as-provider-facts.md) · Owner of: folders of the user, filters, Primary, pins and the question after a move: their meaning, scenarios and texts
 
-**Status: folders and filters are built (P25), and the list Primary with its number (P26.01); its place as the start view, pins and moving by hand are not (P26).** Phases P24–P27 build it. The sidebar has folders since P25.07 ([UX](ux.md), UX-02): make, rename, icon and color, order, delete, open. The filter is written in an editor that shows what comes in and goes out before it is saved (P25.08). The folder has its page with the filter, its states and its changes (P25.09). There is no move by hand yet (P26) and no "Why here?" (P27). Where data lives, where membership is computed,
+**Status: folders and filters are built (P25), and Primary as list, number and start view with the notifications by place (P26.01, P26.02); the strip, pins and moving by hand are not (P26).** Phases P24–P27 build it. The sidebar has folders since P25.07 ([UX](ux.md), UX-02): make, rename, icon and color, order, delete, open. The filter is written in an editor that shows what comes in and goes out before it is saved (P25.08). The folder has its page with the filter, its states and its changes (P25.09). There is no move by hand yet (P26) and no "Why here?" (P27). Where data lives, where membership is computed,
 how undo works and all limits are in [ADR-0037](../adr/0037-user-folders-and-filters.md). Values marked [PROPOSED] can change without a new decision.
 
 ## The rule in three sentences
@@ -151,7 +151,8 @@ Rules around the table:
 
 ## Primary and the strip
 
-- The app opens in Primary on every server. All Inbox stays in the sidebar.
+- The app opens in Primary on every server. All Inbox stays in the sidebar. What takes a list away leads to Primary: Back, a deleted folder, a view the server no longer fills.
+- While a filter has not seen all mail, Primary says under its title how far the slowest one is, once that has lasted for 1.5 s [PROPOSED]: the headers of new mail take a moment, and the list would jump each time.
 - Above the list stands one strip: Primary first, then the pinned folders in the user's order, which never changes by itself. Without a pinned folder there is no strip.
 - Every folder in the sidebar has a pin button, with a name and a tooltip. At most 8 are pinned. The ninth asks which one it replaces, with a visible way to close the question; nothing is replaced without an answer.
 - What does not fit goes behind "{n} more". The selected folder is always in view. A name is cut after 16 characters, with the whole name in its tooltip.
@@ -195,7 +196,7 @@ Every message in it answers "Why here?": the value that matched, or "Moved by ha
 
 Each folder has a switch, **off** for a new folder. On a server without a decision model, new mail in Primary is announced, and mail in a folder when its switch is on; a message in several
 places is announced once. Mail in a pinned folder with the switch off is silent. When, how many and with which text: [client](../architecture/client.md#notifications). With a decision model
-the rule of [ADR-0030](../adr/0030-start-view-without-decision-model.md) stays. Nothing arrives while the app is closed.
+the rule of [ADR-0030](../adr/0030-start-view-without-decision-model.md) stays. Nothing arrives while the app is closed. The switch is read since P26.02; the bell that sets it comes with P27.
 
 ## Keyboard, phone and screen reader
 
@@ -228,6 +229,7 @@ Every text in English and Turkish (I-14). The word is **filter / filtre**; the u
 | Where | English | Turkish |
 |---|---|---|
 | Sidebar | Primary · All Inbox · Folders · Accounts | Birincil · Tüm Gelen Kutusu · Klasörler · Hesaplar |
+| Start view: command, introduction, line in Settings | Go to Primary · You start here: new mail that is in none of your pinned folders. All Inbox always shows everything. · Automatic sorting is off on this server. New mail is in Primary and in your folders. | Birincil'e git · Buradan başlarsınız: sabit klasörlerinize düşmeyen yeni iletiler. Tüm Gelen Kutusu her zaman hepsini gösterir. · Bu sunucuda otomatik sıralama kapalı. Yeni iletiler Birincil'de ve klasörlerinizde. |
 | Create | New folder · Folder name · Icon and color | Yeni klasör · Klasör adı · Simge ve renk |
 | Name refused | Enter a name for the folder. · A folder name can have up to {limit} characters. · This name can't be used. · You can have up to {limit} folders. | Klasör için bir ad yazın. · Klasör adı en çok {limit} karakter olabilir. · Bu ad kullanılamaz. · En çok {limit} klasörünüz olabilir. |
 | Refused later, what | The folder {folder} was not created. · … was not renamed. · … was not deleted. · … could not be brought back. · The change to the folder {folder} was not saved. | {folder} klasörü oluşturulamadı. · … yeniden adlandırılamadı. · … silinemedi. · … geri getirilemedi. · {folder} klasöründeki değişiklik kaydedilemedi. |

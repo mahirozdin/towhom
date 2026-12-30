@@ -55,7 +55,9 @@ test('web: Screener off by default; on, first-time senders wait for allow/deny; 
   await expect(page.locator('.tree-count[data-count="screener"]')).toHaveText('3');
   await expect(view(page, 'screener')).toHaveAccessibleName(/3 waiting for your decision/);
 
-  // Important and All Inbox keep first-time senders out; the known correspondent and the friend stay
+  // Primary (the start view), Important and All Inbox keep first-time senders out; the known correspondent and the friend stay
+  await expect.poll(() => rowIds(page)).toEqual(['f1', 'k2', 'k1']);
+  await view(page, 'important').click();
   await expect.poll(() => rowIds(page)).toEqual(['k2']);
   await view(page, 'all').click();
   await expect.poll(() => rowIds(page)).toEqual(['f1', 'k2', 'k1']);

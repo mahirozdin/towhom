@@ -13,7 +13,7 @@ import { trapTab } from '../../design/focusTrap';
 import { Icon, type IconShape } from '../../design/Icon';
 import { x } from '../../design/icons/entry';
 import {
-  alarmClock, archive, filePen, folderInput, forward, inbox, list, mailOpen, reply, replyAll, search, send, settings, squarePen, star, trash2,
+  alarmClock, archive, filePen, folderInput, forward, inbox, list, mail, mailOpen, reply, replyAll, search, send, settings, squarePen, star, trash2,
 } from '../../design/icons/mail';
 import { useT } from '../../i18n/I18nProvider';
 import { type PaletteCommand, type PaletteGroup, filterCommands, groupCommands } from './palette';
@@ -22,7 +22,7 @@ import { type Bindings, type CommandId, type KeyPlatform, formatChord } from './
 const ICON: Partial<Record<CommandId, IconShape>> = {
   'compose.new': squarePen, 'compose.send': send, 'search.focus': search, 'mail.archive': archive, 'mail.trash': trash2, 'mail.move': folderInput,
   'mail.reply': reply, 'mail.replyAll': replyAll, 'mail.forward': forward, 'mail.star': star, 'mail.markRead': mailOpen, 'mail.snooze': alarmClock,
-  'nav.all': inbox, 'nav.drafts': filePen, 'settings.open': settings,
+  'nav.primary': inbox, 'nav.all': mail, 'nav.drafts': filePen, 'settings.open': settings,
 };
 
 export interface CommandPaletteProps {

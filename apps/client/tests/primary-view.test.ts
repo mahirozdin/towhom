@@ -229,3 +229,38 @@ describe('what Primary holds', () => {
     await same(d, all.slice(3), hidden());
   });
 });
+
+describe('where a message is, for its notification (P26.02)', () => {
+  const where = async (d: Device, id: string) => {
+    const p = await d.store.mailPlace(id);
+    return p && [p.primary, p.folders.map((f) => `${f.folderId}${f.notify ? '+' : ''}`), p.settled];
+  };
+
+  it('Primary and the folders say what their lists hold; not settled while a filter waits for the headers', async () => {
+    const d = await mailboxes({ ...own('A', filterOf(S), 1, 1), notify: true }, own('B', filterOf(M), 2), own('C', EMPTY, 3));
+    await mail(d, { x: {}, y: { from: M }, z: { from: 'z@baska.example' }, late: { from: null }, spam: { at: ['a-ju'] } });
+    expect(await where(d, 'x')).toEqual([false, ['A+'], true]);
+    expect(await where(d, 'y')).toEqual([true, ['B'], true]);
+    expect(await where(d, 'z')).toEqual([true, [], true]);
+    expect(await where(d, 'spam')).toEqual([false, [], true]);
+    expect(await where(d, 'late')).toEqual([true, [], false]);
+    await d.store.putEnvelopes([letter('late', S)]);
+    expect(await where(d, 'late')).toEqual([false, ['A+'], true]);
+    expect(await where(d, 'none')).toBeNull();
+    await d.does(operation(place('C', 'x')));
+    expect(await where(d, 'x')).toEqual([false, ['C'], true]);
+  });
+
+  it('without a filter nothing is waited for; one that asks for attachments waits for the second envelope step', async () => {
+    const plain = await mailboxes(own('C', EMPTY, 1));
+    await mail(plain, { late: { from: null } });
+    expect(await where(plain, 'late')).toEqual([true, [], true]);
+    const files = '{"version":1,"senders":[],"cards":[{"id":"0193d3c2-7a10-7000-8000-00000000c001","rows":[{"field":"has_attachment","is":true}]}],"except":{"senders":[],"rows":[]}}';
+    const d = await mailboxes(own('A', files, 1, 1));
+    await mail(d, { x: { from: null } });
+    await d.store.putEnvelopes([{ ...letter('x', S), state: 'headers' }]);
+    expect(await where(d, 'x')).toEqual([true, [], false]);
+    await d.store.putEnvelopes([{ ...letter('x', S), envelope: { sender: S, subject: 'Konu', snippet: '', hasAttachments: true } }]);
+    expect(await where(d, 'x')).toEqual([false, ['A'], true]);
+  });
+});

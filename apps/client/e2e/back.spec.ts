@@ -81,7 +81,7 @@ for (const width of [390, 1440]) {
       await expect(page.locator(SUBJECT)).toHaveCount(0);
       await expect(page.locator('.workspace')).toHaveAttribute('data-selection', 'view:starred');
       await back(page, 0);
-      await expect(page.locator('.workspace')).toHaveAttribute('data-selection', 'view:all');
+      await expect(page.locator('.workspace')).toHaveAttribute('data-selection', 'view:primary');
     });
 
     test('a search and a result', async ({ page }) => {

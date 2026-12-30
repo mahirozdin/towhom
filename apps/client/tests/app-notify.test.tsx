@@ -14,7 +14,9 @@ import { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MailStoreCaller } from '../src/store/mailbox';
 import type { PlatformAdapter } from '../src/platform/adapter';
-import { ACC, ACC2, cleanUpApps, connectivity, mailbox, notifications, openApp, signedIn, unmount, type Mail, type Net } from './app-support';
+import { ACC, ACC2, cleanUpApps, connectivity, mailbox, notifications, openApp, signedIn, unmount, type Mail, type Net, type SignInOptions } from './app-support';
+import type { FolderOp } from '../src/store/userFolders';
+import { FakeFolderServer, filterOf, folderRoutes } from './folder-support';
 import { FakeLive } from './live-support';
 import { folder } from './store-support';
 
@@ -46,17 +48,27 @@ interface Options {
   previews?: { granted: boolean; allowed_by_policy: boolean };
   push?: Record<string, unknown>;
   adapter?: Partial<PlatformAdapter>;
+  /** The user's own folders. */
+  has?: FolderOp[];
+  /** Wraps the device's store. */
+  store?: SignInOptions['store'];
 }
 
 async function start(o: Options = {}) {
-  const net: Net = { online: true, accounts: [ACC], ...(o.features ? { features: o.features } : {}), ...(o.push ? { push: o.push } : {}) };
+  const features = [...(o.features ?? []), ...(o.has ? ['user_folders'] : [])];
+  const net: Net = { online: true, accounts: [ACC], ...(features.length > 0 ? { features } : {}), ...(o.push ? { push: o.push } : {}) };
+  if (o.has) {
+    const server = new FakeFolderServer();
+    for (const op of o.has) server.other(op);
+    folderRoutes(net, server);
+  }
   const box = mailbox(net, ACC, { folders: FOLDERS, mails: [mail('m-1', { receivedAt: OLD })] });
   if (o.previews) net.routes?.push({ method: 'GET', path: '/v1/me/notification-previews', answer: () => ({ ...o.previews, version: 'v1' }) });
   const n = notifications(o.permission ?? 'granted', o.answer);
   if (o.push) n.adapter.capabilities = { ...n.adapter.capabilities, webPush: true };
   Object.assign(n.adapter, o.adapter);
   const live = new FakeLive();
-  const app = await openApp(net, { adapter: n.adapter, webSocket: live.ctor });
+  const app = await openApp(net, { adapter: n.adapter, webSocket: live.ctor, ...(o.store ? { store: o.store } : {}) });
   const store = app.store as unknown as MailStoreCaller;
   const has = (s: string) => app.el.querySelector(s) !== null;
   await app.until(() => has('.tree-item[data-view="all"]'));
@@ -210,6 +222,137 @@ describe('when nothing is announced (P21.09b)', () => {
   }, TIMEOUT);
 });
 
+describe('by the place of the message (P26.02)', () => {
+  const A = 'a@firma.example';
+  const B = 'b@banka.example';
+  /** A pinned folder A, an unpinned folder B, and their switches. */
+  const own = (a: boolean, b = false, more: FolderOp[] = []): FolderOp[] => [
+    { kind: 'create', folder: 'A', name: 'Firma', definition: filterOf(A) }, { kind: 'setting', folder: 'A', set: { pinned: true } },
+    { kind: 'create', folder: 'B', name: 'Banka', definition: filterOf(B) },
+    ...(a ? [{ kind: 'setting', folder: 'A', set: { notify: true } } as const] : []), ...(b ? [{ kind: 'setting', folder: 'B', set: { notify: true } } as const] : []), ...more,
+  ];
+  const from = (id: string, address: string, over: Partial<Mail> = {}) => mail(id, { from: { name: '', address }, ...over });
+  /** With the folders there and `list` on screen. */
+  const placed = async (has: FolderOp[], list: string, o: Options = {}) => {
+    const app = await start({ ...o, has });
+    await app.until(() => app.has('[data-user-folder="B"]'));
+    await app.press(list);
+    await app.settle();
+    /** New mail, given the time to be read and tested. */
+    const comes = async (...mails: Mail[]) => {
+      app.box.deliver(...mails);
+      await app.sync();
+      await app.until(() => app.shown.length > 0);
+      await app.settle();
+    };
+    /** New mail that nothing should come of, and one that has to be announced after it. */
+    const silent = async (...mails: Mail[]) => {
+      app.box.deliver(...mails);
+      await app.sync();
+      await act(() => new Promise((res) => setTimeout(res, 300)));
+      expect(app.shown.map((s) => s.tag)).toEqual([]);
+      focused = false;
+      await comes(from('m-proof', 'can@baska.example'));
+      expect(app.shown.map((s) => s.tag)).toEqual(['m-proof']);
+    };
+    return Object.assign(app, { comes, silent, tags: () => app.shown.map((s) => s.tag) });
+  };
+  const PRIMARY = '.tree-item[data-view="primary"]';
+  const ALL = '.tree-item[data-view="all"]';
+
+  it('5: Primary has the focus and the message lands there: none', async () => {
+    const app = await placed(own(true), PRIMARY);
+    focused = true;
+    await app.silent(from('m-2', 'can@baska.example'));
+  }, TIMEOUT);
+
+  it('6: Primary has the focus, the message is for a pinned folder: one with its switch on, none with it off', async () => {
+    const on = await placed(own(true), PRIMARY);
+    focused = true;
+    await on.comes(from('m-2', A));
+    expect(on.tags()).toEqual(['m-2']);
+    await unmount();
+    focused = false;
+    const off = await placed(own(false), PRIMARY);
+    focused = true;
+    await off.silent(from('m-2', A));
+  }, TIMEOUT);
+
+  it('7: All Inbox has the focus: the list on screen holds it, none; so does the folder itself', async () => {
+    const all = await placed(own(true), ALL);
+    focused = true;
+    await all.silent(from('m-2', A));
+    await unmount();
+    const folder = await placed(own(true), '[data-user-folder="A"]');
+    focused = true;
+    await folder.silent(from('m-2', A));
+  }, TIMEOUT);
+
+  it('8: in two folders with their switches on: one', async () => {
+    const app = await placed(own(true, true, [{ kind: 'create', folder: 'C', name: 'Aynı', definition: filterOf(A) }, { kind: 'setting', folder: 'C', set: { pinned: true } }, { kind: 'setting', folder: 'C', set: { notify: true } }]), ALL);
+    await app.comes(from('m-2', A));
+    await app.sync();
+    expect(app.tags()).toEqual(['m-2']);
+  }, TIMEOUT);
+
+  it('9: in an unpinned folder with its switch off: one, because it is in Primary too', async () => {
+    const app = await placed(own(false), ALL);
+    await app.comes(from('m-2', B));
+    expect(app.tags()).toEqual(['m-2']);
+  }, TIMEOUT);
+
+  it('10: headers that never arrive: one after at most 5 s that names nobody, though the folder would be silent', async () => {
+    const app = await placed(own(false), ALL, { previews: { granted: true, allowed_by_policy: true } });
+    app.net.routes?.unshift({ method: 'POST', path: `/v1/accounts/${ACC}/envelopes`, answer: () => new Response('{}', { status: 503 }) });
+    const at = Date.now();
+    app.box.deliver(from('m-2', A));
+    await app.sync();
+    for (let i = 0; i < 3 && app.shown.length === 0; i++) await app.until(() => app.shown.length > 0);
+    expect(app.titles()).toEqual(['New mail']);
+    expect(app.shown[0]?.body).toBeUndefined();
+    expect(Date.now() - at).toBeGreaterThan(4500);
+    expect(Date.now() - at).toBeLessThan(8000);
+  }, TIMEOUT);
+
+  it('11: Primary of one account has the focus, the message comes to another: one', async () => {
+    const app = await placed(own(false), PRIMARY);
+    const other = mailbox(app.net, ACC2, { folders: [folder('g-inbox', 'INBOX', 'inbox')], mails: [mail('n-1', { receivedAt: OLD, folders: ['g-inbox'] })] });
+    app.net.accounts = [ACC, ACC2];
+    await act(async () => app.c.online());
+    await app.until(() => app.has(row('n-1')) && app.has('#workspace-account-filter'));
+    const select = app.el.querySelector<HTMLSelectElement>('#workspace-account-filter');
+    await act(async () => {
+      if (select) select.value = ACC;
+      select?.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await app.until(() => app.has(`.workspace[data-filter="${ACC}"]`));
+    focused = true;
+    app.box.deliver(from('m-2', 'can@baska.example'));
+    await app.sync();
+    await app.until(() => app.has(row('m-2')));
+    other.deliver(from('n-2', 'can@baska.example', { folders: ['g-inbox'] }));
+    await app.sync(ACC2);
+    await app.until(() => app.shown.length > 0);
+    expect(app.tags()).toEqual(['n-2']);
+  }, TIMEOUT);
+
+  it('12: four in one run, two of them for a silent folder: two of their own', async () => {
+    const app = await placed(own(false), ALL);
+    await app.comes(from('m-2', A), from('m-3', 'can@baska.example'), from('m-4', A), from('m-5', B));
+    expect(app.titles()).toEqual(['New mail', 'New mail']);
+    expect(app.tags().sort()).toEqual(['m-3', 'm-5']);
+  }, TIMEOUT);
+
+  it('a place that cannot be read counts as Primary: a message is never dropped because the question failed', async () => {
+    const app = await placed(own(false), ALL, { store: (s) => {
+      const call = s.call.bind(s) as (...args: unknown[]) => Promise<unknown>;
+      return Object.assign(Object.create(s) as typeof s, { call: (...args: unknown[]) => (args[0] === 'mailPlace' ? Promise.reject(new Error('no such page')) : call(...args)) });
+    } });
+    await app.comes(from('m-2', A));
+    expect(app.tags()).toEqual(['m-2']);
+  }, TIMEOUT);
+});
+
 describe('what it says and does (P21.09b)', () => {
   it.each([
     ['not allowed by the member', { granted: false, allowed_by_policy: true }],
@@ -264,13 +407,13 @@ describe('what it says and does (P21.09b)', () => {
     expect(app.has('.reader-message')).toBe(false);
   }, TIMEOUT);
 
-  it('the click on a summary shows the inbox', async () => {
+  it('the click on a summary shows Primary', async () => {
     const app = await start();
     await app.arrives(mail('b-1'), mail('b-2'), mail('b-3'), mail('b-4'));
     await app.press('.tree-item[data-view="archive"]');
     await act(async () => app.shown[0]?.onclick?.());
     await app.settle();
-    expect(app.has('.workspace[data-selection="view:all"]')).toBe(true);
+    expect(app.has('.workspace[data-selection="view:primary"]')).toBe(true);
   }, TIMEOUT);
 });
 

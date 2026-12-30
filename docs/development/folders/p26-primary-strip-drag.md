@@ -1,10 +1,10 @@
 # P26 — Primary, pinned strip, moving mail: task specifications
 
-> Last updated: 2026-12-30 — P26.01, P25.07, P24.00
+> Last updated: 2026-12-30 — P26.02, P26.01, P25.07, P24.00
 > Source: owner decisions 2026-12-29 (KR46–KR51), [ADR-0037](../../adr/0037-user-folders-and-filters.md), [folders](../../product/folders.md); code reading at `5ab2953c` · Owner of: the task specifications P26.01–P26.09 and the measures of the strip, the move question, the drag and the phone sheets
 
 P26 makes Primary the start view, puts the pinned folders above it and lets the user move mail into a folder by keyboard, mouse and finger, once or for good.
-What everything means, every scenario and every text is in [folders](../../product/folders.md); this file does not repeat them. **Built so far: P26.01.** No test of the later tasks exists yet.
+What everything means, every scenario and every text is in [folders](../../product/folders.md); this file does not repeat them. **Built so far: P26.01, P26.02.** No test of the later tasks exists yet.
 
 On the development machine the static mock-ups are in the working tree under .ceo/design/ (git-ignored); this file is binding where they differ.
 They hold known mistakes and older wording, so they are not committed. A task that is done in another checkout works from the measures, states and tables here, which are complete without them.
@@ -574,9 +574,6 @@ Not in [folders](../../product/folders.md#texts) yet; the task that uses one add
 
 | Task | English | Turkish |
 |---|---|---|
-| .02 | Go to Primary | Birincil'e git |
-| .02, onboarding | Primary · You start here: new mail that is in none of your pinned folders. All Inbox always shows everything. | Birincil · Buradan başlarsınız: sabit klasörlerinize düşmeyen yeni iletiler. Tüm Gelen Kutusu her zaman hepsini gösterir. |
-| .02, settings | Automatic sorting is off on this server. New mail is in Primary and in your folders. | Bu sunucuda otomatik sıralama kapalı. Yeni iletiler Birincil'de ve klasörlerinizde. |
 | .03 | Pinned folder {n} | {n}. sabit klasör |
 | .03 | {n} more, with unread messages | Diğer {n}, okunmamış ileti var |
 | .04 | {folder} is no longer pinned. | {folder} artık sabit değil. |

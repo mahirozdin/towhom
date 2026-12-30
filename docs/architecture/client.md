@@ -1,6 +1,6 @@
 # Client architecture — one codebase, six surfaces
 
-> Last updated: 2026-12-30 — P26.01, P25.09, P25.08, P25.07, P25.06, P25.05, P25.02, P24.07, P24.04, P24.03, P24.01, P23.17, P22.43, P22.41, P22.37, P22.35, P22.32, P22.31, P22.30, P22.29, P22.25, P22.19, P22.17, P22.13, P22.12, P22.08, P22.07, P22.06, P22.04, P22.03, P22.02, P22.01, P21.18, P21.14, P20.18, P21.12, P21.10, P21.09, P21.03, P21.08, P21.05
+> Last updated: 2026-12-30 — P26.02, P26.01, P25.09, P25.08, P25.07, P25.06, P25.05, P25.02, P24.07, P24.04, P24.03, P24.01, P23.17, P22.43, P22.41, P22.37, P22.35, P22.32, P22.31, P22.30, P22.29, P22.25, P22.19, P22.17, P22.13, P22.12, P22.08, P22.07, P22.06, P22.04, P22.03, P22.02, P22.01, P21.18, P21.14, P20.18, P21.12, P21.10, P21.09, P21.03, P21.08, P21.05
 > Source: blueprint §6.1–§6.6 · Owner of: ToWhom's single TypeScript/React client, its shells, surface matrix, client rules, local storage/offline, HTML mail rendering and notifications.
 
 Related: [system overview](overview.md) · [sync](sync.md) · [data model (client SQLite schema)](data-model.md) · [threat model](../security/threat-model.md) · [performance budget](../benchmarks/performance-budget.md)
@@ -509,16 +509,20 @@ sender); APNs = `{"aps":{"content-available":1},"towhom":{…}}`; FCM = data-onl
 sender, built by the worker from the instance's VAPID identity, P10.13); APNs/FCM wait for M07/M08.
 
 **New mail while the app is open (P21.09, [ADR-0030](../adr/0030-start-view-without-decision-model.md),
-`src/app/newMail.ts`).** On a server without the `classification` feature every new message is announced by a local
-notification; with the feature this path is off and only `important` mail is announced, by push.
+`src/app/newMail.ts`).** On a server without the `classification` feature new mail is announced by a local
+notification, by the place of the message (P26.02); with the feature this path is off and only `important` mail is announced, by push.
 
 - **Which messages:** `applyChangePageTx` returns the messages a change inserted that are unread, no draft and in a folder
   with the inbox role, and were received after the mailbox's first complete snapshot on this device
   (`sync_cursors.notify_since`, device clock). So the first snapshot, history backfill, a resync and a repeated change
   announce nothing; a reset keeps the point. Mail that arrived while the app was closed is announced when it is read from
   the change feed after the start.
-- **How many:** one per message (tag = message ID); more than three from one run become one "{count} new messages"
-  [PROPOSED]. None while the window has the focus and shows that inbox (All Inbox, or the mailbox's inbox folder).
+- **Where it is decides ([folders](../product/folders.md#notifications)):** the store says it with the clauses of the lists (`mailPlace`): in Primary → announced; only in folders of
+  the user → when the switch of one of them is on; in neither (it waits in the Screener) → announced. A filter needs the headers, so they are waited for, at most 5 s together with the text below. What
+  is not known then, or cannot be read, counts as Primary. Without a filter nothing is waited for.
+- **How many:** one per message (tag = message ID), however many folders have it; more than three from one run become one "{count} new messages"
+  [PROPOSED], which does not count the silent ones. None while the window has the focus and the list on screen holds the message: All Inbox, Primary or the folder, with its account filter
+  (`WorkspaceArrivals.showing`), when the message came or when it would be shown.
 - **Text:** "New mail". Sender and subject (control characters removed, cut to 100 / 200) only when
   `GET /v1/me/notification-previews` says both `granted` and `allowed_by_policy`; the headers are then waited for at most
   5 s [PROPOSED], else the text stays opaque.
@@ -529,10 +533,10 @@ notification; with the feature this path is off and only `important` mail is ann
   snapshot reports none. `MailArea` offers the question where the surface can notify and this app or the server's push would
   announce mail; its button runs what onboarding runs, the push registration included. The profile setting `notify.asked`
   keeps that it was answered. Text: [ux](../product/ux.md#notices).
-- **Click:** brings the window forward and opens the message; a summary opens All Inbox. Where the browser shows
+- **Click:** brings the window forward and opens the message; a summary opens Primary. Where the browser shows
   notifications only through a service worker (Chrome on Android) the click brings the app forward without opening the
   message. The Capacitor shell has no local notifications, so it offers no switch.
-- **Tests:** `apps/client/tests/{app-notify,platform-web}.test.ts(x)`.
+- **Tests:** `apps/client/tests/{app-notify,platform-web,primary-view}.test.ts(x)`.
 
 **Push wake-up on the client (P10.13, `src/sync/push.ts`, `src/sw.ts`).** Turning notifications on is a user action
 in context — the question after the first new message or the Settings switch, which shows the browser's own subscription

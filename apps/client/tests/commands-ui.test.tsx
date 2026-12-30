@@ -415,9 +415,9 @@ describe('gestures with non-gesture alternatives', () => {
 describe('a server that does not sort mail (P21.11, ADR-0030)', () => {
   it('has no command, shortcut or shortcut row for Important and Needs review, and their keys are free', async () => {
     const r = await mount({ classification: false });
-    expect(r.title()).toBe('All Inbox');
+    expect(r.title()).toBe('Primary');
     await r.press('r', { shiftKey: true });
-    expect(r.title()).toBe('All Inbox');
+    expect(r.title()).toBe('Primary');
     await r.press('k', { ctrlKey: true });
     expect(r.options()).toContain('nav.all');
     expect(r.options().filter((o) => o === 'nav.important' || o === 'nav.review')).toEqual([]);
@@ -432,13 +432,14 @@ describe('a server that does not sort mail (P21.11, ADR-0030)', () => {
     await r.unmount();
   });
 
-  it('the flag going away while Important is open falls back to All Inbox; coming back moves nobody', async () => {
+  it('the flag going away while Important is open falls back to Primary; coming back moves nobody', async () => {
     const r = await mount();
+    await r.click('.tree-item[data-view="important"]');
     expect(r.title()).toBe('Important');
     await r.show(false);
     await settle();
-    expect(r.title()).toBe('All Inbox');
-    expect(r.f.inboxQueries.at(-1)).toMatchObject({ view: 'all' });
+    expect(r.title()).toBe('Primary');
+    expect(r.f.inboxQueries.at(-1)).toMatchObject({ view: 'primary' });
     await r.click('.tree-item[data-view="all"]');
     await r.show(true);
     await settle();

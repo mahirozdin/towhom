@@ -195,8 +195,8 @@ describe('the sidebar', () => {
     }, () => a.server.other(create('X', 'yeni')));
     await a.notice('The folder Yeni was not created. You already have a folder with this name.');
     await a.named('A', 'B', 'yeni');
-    await a.until(() => a.selection() === 'view:all'); // it was open
-    expect(a.selection()).toBe('view:all');
+    await a.until(() => a.selection() === 'view:primary'); // it was open
+    expect(a.selection()).toBe('view:primary');
     expect(a.q('[data-notice="folder"] [role="alert"]')).not.toBeNull();
     await a.press('[data-notice="folder"] [data-action="dismiss-notice"]');
     await refused(async () => {
@@ -227,14 +227,14 @@ describe('the sidebar', () => {
     a.server.other({ kind: 'delete', folder: 'B' });
     await a.online();
     await a.named('Aile');
-    expect([a.selection(), a.q('#workspace-list-title')?.textContent]).toEqual(['view:all', 'All Inbox']);
+    expect([a.selection(), a.q('#workspace-list-title')?.textContent]).toEqual(['view:primary', 'Primary']);
     await a.lists('m1');
     expect(a.q('[role="alert"], [data-notice]')).toBeNull();
     // it comes back there: this screen stays where it is
     a.server.other(create('B', 'Banka'));
     await a.online();
     await a.named('Aile', 'Banka');
-    expect(a.selection()).toBe('view:all');
+    expect(a.selection()).toBe('view:primary');
   }, TIMEOUT);
 
   it('8: delete asks with the number of messages; Undo brings folder, filter, place and messages back; no message request', async () => {
@@ -260,7 +260,7 @@ describe('the sidebar', () => {
     await a.remove('F');
     await a.named('B');
     await a.notice('Firma deleted');
-    expect(a.selection()).toBe('view:all');
+    expect(a.selection()).toBe('view:primary');
     expect(document.activeElement).not.toBe(document.body);
     await a.until(() => a.asked().length === 1);
     await a.press('[data-notice="folder"] [data-action="undo"]');
@@ -274,7 +274,7 @@ describe('the sidebar', () => {
       await a.settle();
       expect(await a.call('countUserFolder', 'F')).toBe(128);
     }, 5000);
-    expect(a.selection()).toBe('view:all');
+    expect(a.selection()).toBe('view:primary');
     expect(a.seen.some((s) => s.path === '/v1/actions')).toBe(false); // I-07
     expect(a.q('[data-section="folders"]')?.textContent).not.toMatch(/pin/i); // row 10
   }, TIMEOUT);

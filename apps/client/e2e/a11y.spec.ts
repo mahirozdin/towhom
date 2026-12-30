@@ -636,8 +636,8 @@ for (const [browserLocale, lang] of [['tr-TR', 'tr'], ['en-GB', 'en'], ['de-DE',
 }
 
 const NAMES = {
-  'en-GB': { go: 'Continue in your browser', open: 'Continue to your inbox', all: 'All Inbox', boxes: 'Custom boxes', settings: 'Settings' },
-  'tr-TR': { go: 'Tarayıcıda devam et', open: 'Gelen kutunuza devam edin', all: 'Tüm Gelen Kutusu', boxes: 'Özel kutular', settings: 'Ayarlar' },
+  'en-GB': { go: 'Continue in your browser', open: 'Continue to your inbox', start: 'Primary', boxes: 'Custom boxes', settings: 'Settings' },
+  'tr-TR': { go: 'Tarayıcıda devam et', open: 'Gelen kutunuza devam edin', start: 'Birincil', boxes: 'Özel kutular', settings: 'Ayarlar' },
 } as const;
 for (const locale of ['en-GB', 'tr-TR'] as const) {
   test(`axe and keyboard: the shipped app on a server without a decision model and AI, ${locale} (P21.11)`, async ({ browser }) => {
@@ -665,7 +665,7 @@ for (const locale of ['en-GB', 'tr-TR'] as const) {
     await expect(page.locator('[data-step="first-inbox"]')).toBeVisible();
     expect(await serious(page)).toEqual([]);
     await press(names.open);
-    await expect(page.locator('#workspace-list-title')).toHaveText(names.all, { timeout: 45_000 });
+    await expect(page.locator('#workspace-list-title')).toHaveText(names.start, { timeout: 45_000 });
     expect(await serious(page)).toEqual([]);
     await press(names.boxes);
     await expect(page.locator('.box-item')).toHaveCount(1);
@@ -1050,16 +1050,16 @@ test('keyboard only: a message, list steps, views, the palette and the shortcut 
   await expect(subject).toHaveText(first ?? '');
   expect(await page.locator(`.inbox-row[data-message-id="${firstId}"]`).getAttribute('aria-current')).not.toBeNull();
 
-  // Shift+R → Needs review, the palette → Important
-  const important = await listTitle.textContent();
+  // Shift+R → Needs review, the palette → Primary
+  const start = await listTitle.textContent();
   await page.keyboard.press('Shift+R');
-  await expect(listTitle).not.toHaveText(important ?? '');
+  await expect(listTitle).not.toHaveText(start ?? '');
   // the focused row left with the old list: the focus moved to the list heading, not to <body>
   expect(await focused(page)).toBe('h1');
   await page.keyboard.press('Control+k');
-  await page.keyboard.type('Go to Important');
+  await page.keyboard.type('Go to Primary');
   await page.keyboard.press('Enter');
-  await expect(listTitle).toHaveText(important ?? '');
+  await expect(listTitle).toHaveText(start ?? '');
 
   // Mod+K: the palette opens with the focus in its field; Tab stays inside the dialog
   const before = await focused(page);
@@ -1082,7 +1082,7 @@ test('keyboard only: a message, list steps, views, the palette and the shortcut 
   await page.keyboard.type('Needs review');
   await page.keyboard.press('Enter');
   await expect(palette).toHaveCount(0);
-  await expect(listTitle).not.toHaveText(important ?? '');
+  await expect(listTitle).not.toHaveText(start ?? '');
   expect(await focused(page)).not.toBe('body');
 
   // the shortcut dialog from the palette: focus inside, Tab stays inside, Escape closes it

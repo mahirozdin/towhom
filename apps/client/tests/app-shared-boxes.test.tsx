@@ -235,7 +235,7 @@ describe('when something is missing (P24.06)', () => {
       opened.push(next.selection());
       await unmount();
     }
-    expect(opened).toEqual(['view:all', 'view:all']);
+    expect(opened).toEqual(['view:primary', 'view:primary']);
   }, TIMEOUT);
 
   it('a mailbox is removed while Trash is open: the list stays, without its mail', async () => {

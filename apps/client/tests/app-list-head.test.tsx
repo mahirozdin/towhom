@@ -56,7 +56,7 @@ describe('the list head (P22.03b)', () => {
     expect(app.has(`${HEAD} [data-action="compose"]`)).toBe(true);
     await app.press(`${HEAD} [data-action="toggle-sidebar"]`);
     expect(app.has(`${HEAD} [data-action]`)).toBe(false);
-    expect([...app.el.querySelectorAll('h1')].map((x) => x.textContent)).toEqual(['All Inbox']);
+    expect([...app.el.querySelectorAll('h1')].map((x) => x.textContent)).toEqual(['Primary']);
   }, TIMEOUT);
 
   it('the filter narrows a list over several mailboxes and stands in no other', async () => {
