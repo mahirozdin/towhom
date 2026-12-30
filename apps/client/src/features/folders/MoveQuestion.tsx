@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The one panel after a move to a folder (P26.06, docs/product/folders.md "Moving a message"), in its first form: what moved where, with Undo.
 // It is no dialog: it takes no focus and every shortcut goes on. It stands over the lower end of the pane it is in, above the buttons there,
-// and never grows out of the pane.
+// and never grows out of the pane: what stands under the message scrolls, and the title, the close button and Undo stay in view.
 import { type KeyboardEvent, useEffect, useId, useRef } from 'react';
 import { Avatar } from '../../design/controls/Avatar';
 import { IconButton } from '../../design/controls/IconButton';
@@ -44,18 +44,36 @@ export function MoveQuestion({ done, closeAfterMs = 10_000, onUndo, onClose }: {
   const id = useId();
   const place = useRef<HTMLDivElement>(null);
   const panel = useRef<HTMLDivElement>(null);
+  const title = useRef<HTMLParagraphElement>(null);
+  const middle = useRef<HTMLDivElement>(null);
   useLeaveAfter(panel, closeAfterMs > 0 ? closeAfterMs : null, done.turn, onClose);
   useEffect(() => {
     const [at, el, pane] = [place.current, panel.current, place.current?.parentElement];
     if (!at || !el || !pane || typeof ResizeObserver === 'undefined') return undefined;
-    const fit = () => {
+    const mid = middle.current;
+    const fit = () => { // reads first, then writes: it runs in the frame of the move
       const box = pane.getBoundingClientRect();
-      el.style.maxBlockSize = `${Math.max(Math.min(box.height - PANE_LESS_PX, at.getBoundingClientRect().top - box.top - 2 * EDGE_PX), 0)}px`;
+      const most = Math.max(Math.min(box.height - PANE_LESS_PX, at.getBoundingClientRect().top - box.top - 2 * EDGE_PX), 0);
+      const text = mid?.firstElementChild?.scrollHeight ?? 0;
+      el.style.maxBlockSize = `${most}px`;
+      // three lines of the middle are always seen; only when even they have no room does a very long title scroll too
+      if (mid) mid.style.minBlockSize = `min(${text}px, 3lh)`;
     };
     fit();
     const seen = new ResizeObserver(fit);
     for (const x of [pane, ...pane.querySelectorAll('.reply-actions, .list-bar')]) seen.observe(x);
-    return () => seen.disconnect();
+    // the keyboard reaches what scrolls, and only while it scrolls
+    const scrolls = new ResizeObserver((all) => {
+      for (const { target } of all) {
+        if (target.scrollHeight > target.clientHeight + 1) target.setAttribute('tabindex', '0');
+        else target.removeAttribute('tabindex');
+      }
+    });
+    for (const x of [title.current, mid]) if (x) scrolls.observe(x);
+    return () => {
+      seen.disconnect();
+      scrolls.disconnect();
+    };
   }); // the buttons under it come and go with the open message
   const [first] = done.messages;
   if (!first) return null;
@@ -75,7 +93,7 @@ export function MoveQuestion({ done, closeAfterMs = 10_000, onUndo, onClose }: {
       }}>
         <div className="move-question-head">
           <Icon of={circleCheck} />
-          <p id={`${id}-title`} role="status" className="move-question-title">{titleOf(t, done)}</p>
+          <p id={`${id}-title`} ref={title} role="status" className="move-question-title">{titleOf(t, done)}</p>
           <IconButton icon={x} data-action="move-question-close" label={t('mail.actions.dismiss')} tooltip="end" onClick={onClose} />
         </div>
         <div className="move-question-card">
@@ -86,7 +104,11 @@ export function MoveQuestion({ done, closeAfterMs = 10_000, onUndo, onClose }: {
           </span>
           <button type="button" className="btn btn-quiet" data-action="undo-move" onClick={onUndo}><Icon of={undo2} />{t('mail.actions.undo')}</button>
         </div>
-        {done.also.length === 0 ? null : <p className="move-question-also">{t('folders.move.alsoLeft', { folder: list(done.also) })}</p>}
+        {done.also.length === 0 ? null : (
+          <div className="move-question-middle" ref={middle} role="group" aria-labelledby={`${id}-title`}>
+            <p className="move-question-also">{t('folders.move.alsoLeft', { folder: list(done.also) })}</p>
+          </div>
+        )}
       </div>
     </div>
   );

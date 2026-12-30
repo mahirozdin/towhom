@@ -9,6 +9,7 @@
 //     changes are read, all by keyboard; a low window scrolls to the foot;
 //   * a move to a folder (P26.06, rows 1, 15 and 19) by keyboard: the next row has the focus, the panel stands above the reply bar inside its pane,
 //     also at 1024 × 600 with text at 200 %, axe is clean with the menu and the panel, and J, E and / go on;
+//     with more text than the pane has room for, only the middle of the panel scrolls: title, close button and Undo stay where they are;
 //   * "Don't let in" is reached by keyboard and seen when its row has the focus.
 import AxeBuilder from '@axe-core/playwright';
 import { expect, type Page } from '@playwright/test';
@@ -137,6 +138,53 @@ export const SCENARIOS: Scenario[] = [
         await page.keyboard.press('/');
         await expect(page.locator('#mail-search-text')).toBeFocused();
         await expect(page.locator('.move-question')).toHaveCount(1);
+        expect(errors).toEqual([]);
+      }
+    },
+  })),
+  ...(['en', 'tr'] as const).map((locale): Scenario => ({
+    name: `the panel after a move with more text than fits in ${locale}: title, close and Undo stay in view, the middle scrolls to its end by keyboard (P26.06, row 19)`,
+    run: async (page, url) => {
+      for (const [width, height, scale] of [[1024, 600, 2], [1024, 600, 1.5], [390, 844, 2]] as const) {
+        await page.setViewportSize({ width, height });
+        const errors = await open(page, url(`?folders=long&actions=1&commands=1&locale=${locale}&textScale=${scale}`));
+        const at = `${width} ${scale} ${locale}`;
+        if (width < 640) await page.locator('[data-action="boxes"]').click();
+        await page.locator('[data-user-folder="uf-1"]').first().click();
+        await page.locator('.inbox-row[data-message-id="a2"]').click();
+        await page.keyboard.press('v');
+        await page.keyboard.type('projeler');
+        await expect(page.locator('[data-folder-move="uf-2"]')).toBeVisible();
+        await page.keyboard.press('Enter');
+        await expect(page.locator('.move-question-also')).toContainText('Arşiv 8');
+        const look = () => page.evaluate(() => {
+          const panel = document.querySelector<HTMLElement>('.move-question');
+          const middle = document.querySelector<HTMLElement>('.move-question-middle');
+          const pane = document.querySelector('.move-question-place')?.parentElement;
+          if (!panel || !pane) throw new Error('no panel');
+          const p = panel.getBoundingClientRect();
+          const parts = ['.move-question-title', '[data-action="move-question-close"]', '[data-action="undo-move"]'].map((s) => {
+            const el = document.querySelector<HTMLElement>(s);
+            const r = el?.getBoundingClientRect() ?? new DOMRect();
+            // seen: inside the panel, and the point in its middle belongs to it
+            return { s, top: Math.round(r.top), seen: r.height > 0 && r.top >= p.top && r.bottom <= p.bottom && el?.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)) === true };
+          });
+          const title = document.querySelector('.move-question-title');
+          return { parts, titleOver: (title?.scrollHeight ?? 0) - (title?.clientHeight ?? 0), low: p.height <= pane.getBoundingClientRect().height - 96 + 1, inWindow: p.top >= 0 && p.bottom <= innerHeight, panelScrolls: panel.scrollHeight - panel.clientHeight, sideways: panel.scrollWidth - panel.clientWidth,
+            middle: middle ? { over: middle.scrollHeight - middle.clientHeight, height: middle.clientHeight, top: Math.round(middle.scrollTop) } : null };
+        });
+        const before = await look();
+        expect(before, at).toMatchObject({ parts: before.parts.map(({ s, top }) => ({ s, top, seen: true })), low: true, inWindow: true, panelScrolls: 0, sideways: 0 });
+        expect(before.middle?.over, `${at}: there is something to scroll`).toBeGreaterThan(0);
+        expect(before.middle?.height, `${at}: some lines of it are seen`).toBeGreaterThanOrEqual(50);
+        // a name of 80 characters at 200 % in the lowest window is the one case in which the title scrolls too
+        if (scale < 2) expect(before.titleOver, at).toBeLessThanOrEqual(1);
+        expect(await serious(page), at).toEqual([]);
+        await page.locator('.move-question-middle').focus();
+        await expect(page.locator('.move-question-middle')).toBeFocused();
+        await page.keyboard.press('End');
+        await expect.poll(async () => (await look()).middle, { message: at }).toMatchObject({ top: before.middle?.over });
+        expect((await look()).parts, `${at}, at the end`).toEqual(before.parts);
         expect(errors).toEqual([]);
       }
     },

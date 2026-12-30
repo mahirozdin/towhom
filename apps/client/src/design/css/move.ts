@@ -10,9 +10,9 @@ export const moveCss = `
 .move-question-place { position: relative; z-index: 10; flex: none; block-size: 0; }
 .mail-detail:has(> .move-question-place) .reply-actions { order: 1; }
 .move-question { position: absolute; inset-block-end: 1rem; inset-inline-end: 1rem; display: flex; flex-direction: column; gap: 0.75rem; inline-size: 25rem; max-inline-size: calc(100% - 2rem); padding: 0.75rem 1rem 1rem; overflow: auto; border: 1px solid var(--color-border); border-radius: var(--radius-lg); background: var(--color-surface-raised); box-shadow: var(--shadow-pop); animation: rise var(--motion-base) var(--easing-standard); }
-.move-question-head { display: flex; flex: none; align-items: center; gap: 0.5rem; }
+.move-question-head { display: flex; flex: 0 1 auto; align-items: center; gap: 0.5rem; min-block-size: 2rem; }
 .move-question-head > .icon { flex: none; color: var(--color-success); }
-.move-question-title { flex: 1; min-inline-size: 0; overflow-wrap: anywhere; font-weight: var(--font-weight-semibold); }
+.move-question-title { flex: 1; align-self: stretch; align-content: safe center; min-inline-size: 0; overflow: auto; overflow-wrap: anywhere; font-weight: var(--font-weight-semibold); }
 .move-question-head .btn-icon { inline-size: 2rem; block-size: 2rem; }
 .move-question-card { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.75rem; min-block-size: 3.5rem; padding: 0.5rem 0.75rem; border-radius: var(--radius-md); background: var(--color-surface); }
 .move-question-faces { display: flex; flex: none; }
@@ -23,7 +23,9 @@ export const moveCss = `
 .move-question-about > span { font-size: var(--font-size-sm); color: var(--color-text-muted); }
 .move-question-faces:has(> .avatar + .avatar) + .move-question-about > span { white-space: normal; }
 .move-question-card > .btn { flex: none; min-block-size: 2.25rem; margin-inline-start: auto; padding-inline: 0.25rem; color: var(--color-accent-text); }
-.move-question-also { font-size: var(--font-size-sm); color: var(--color-text-muted); overflow-wrap: anywhere; }
+/* What scrolls when the pane is too low for all of it. It gives way before the title does; MoveQuestion.tsx keeps three lines of it. */
+.move-question-middle { flex: 0 99999 auto; overflow: auto; font-size: var(--font-size-sm); }
+.move-question-also { color: var(--color-text-muted); overflow-wrap: anywhere; }
 @media (max-width: 39.9375rem) {
   .move-question-head .btn-icon { inline-size: 2.75rem; block-size: 2.75rem; }
   .move-question-card > .btn { min-block-size: 2.75rem; }

@@ -562,7 +562,7 @@ menu with "Move earlier", "Move later" and "Unpin {folder}": right button, menu 
 `apps/client/tests/app-pin.test.tsx`, `apps/client/e2e/{a11y,back}.spec.ts` and the pictures `ninth-pin-*`.
 
 **A move to a folder (P26.06):** the row leaves Primary or the folder it was in at once, the next message opens, and its row has the focus, else the heading of the list; in All Inbox, a search and the lists of the provider the row stays.
-One panel at the end of the reader pane, above the reply bar, says what moved where, also which other folder it left, with Undo; while a composer is in that pane it stands at the end of the list. It takes no focus and stops no key.
+One panel at the end of the reader pane, above the reply bar, says what moved where, also which other folder it left, with Undo; while a composer is in that pane it stands at the end of the list. When the pane is too low for all of it, the text under the message scrolls; title, close button and Undo stay. It takes no focus and stops no key.
 It leaves after 10 s, by its button, by Escape inside it, with the next move, or when Settings opens; `Z` still takes the move back then. The time stands still under the pointer or the focus. Nothing goes to the provider.
 Locked by `apps/client/tests/{app-move-question.test.tsx,folder-moves.test.ts}`, `apps/client/e2e/{folders,actions}.spec.ts` and the pictures `move-menu` and `move-once`.
 
