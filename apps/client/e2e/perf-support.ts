@@ -21,6 +21,8 @@
 //   searchSimple   one word over the 100k-message index, top 50 → results and coverage in the frame          ≤ 100 ms
 //   searchComplex  word + from + unread + date range + mailbox + folder → results in the frame              ≤ 300 ms
 //   frame       one scroll step of the list: new rows rendered and laid out (main-thread work of a frame)    ≤ 16.7 ms
+//   dragFrame   one frame while a row is dragged over the sidebar, the strip and the list (P26.08): from the move of the pointer to the end of its frame's
+//               work, layout included; [TARGET] 16.7 ms, recorded, without a verdict
 // The verdict (perf-gate.ts): a median over the baseline of e2e/perf-baseline.json × load factor × 2 + 5 ms fails (load
 // factor: an in-page CPU calibration timed between the scenarios, over the baseline run's, at least 1), a missing baseline
 // fails; the p95 is recorded against the budget and fails only with PERF_ENFORCE_BUDGET=1 (reference device, P17.14).
@@ -368,6 +370,50 @@ export async function measureOwnFolders(page: Page, runs: number): Promise<OwnFo
   return raw;
 }
 
+/** The frames of a drag over all the mail (P26.08): after the other measurements of the page, because the mail actions go on for it. */
+export async function measureDrag(page: Page, steps: number): Promise<ReturnType<typeof stats>> {
+  await page.evaluate(() => (globalThis as unknown as { __towhomE2E: { forDragging(): Promise<void> } }).__towhomE2E.forDragging());
+  await page.locator('.tree-item[data-view="all"]').click();
+  await expect(page.locator('.folder-strip')).toBeVisible();
+  await expect(page.locator('.inbox-row').nth(2)).toBeVisible();
+  const samples = await page.evaluate(async (n) => {
+    const middle = (el: Element | null) => {
+      if (!el) throw new Error('nothing to drag over');
+      const r = el.getBoundingClientRect();
+      return { clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 };
+    };
+    const send = (type: string, on: Element, at: { clientX: number; clientY: number }, buttons = 1) =>
+      on.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, pointerId: 1, pointerType: 'mouse', button: 0, buttons, ...at }));
+    const row = document.querySelectorAll('.inbox-row')[2] as HTMLElement;
+    const list = document.querySelector('.mail-list') as HTMLElement;
+    const from = middle(row);
+    send('pointerdown', row, from);
+    send('pointermove', list, { ...from, clientX: from.clientX + 20 });
+    await new Promise((r) => { setTimeout(r, 300); });
+    if (!document.querySelector('.drag-card')) throw new Error('nothing is dragged');
+    const targets = [...document.querySelectorAll('.folder-strip li:not([hidden]), .mailbox-tree .tree-item, .inbox-row')].map(middle).filter((p) => p.clientY < innerHeight);
+    const out: number[] = [];
+    for (let i = 0; i < n; i++) {
+      const at = targets[(i * 7) % targets.length] ?? from;
+      await new Promise(requestAnimationFrame);
+      let start = 0;
+      requestAnimationFrame(() => { start = performance.now(); }); // before the one the app asks for now
+      const t0 = performance.now();
+      send('pointermove', list, at);
+      const sent = performance.now() - t0;
+      out.push(await new Promise<number>((resolve) => {
+        requestAnimationFrame(() => { // after it, and after what it drew
+          void document.body.offsetHeight;
+          resolve(sent + performance.now() - start);
+        });
+      }));
+    }
+    send('pointercancel', list, from, 0);
+    return out;
+  }, steps);
+  return stats(samples);
+}
+
 /** Measures, records (attachment + JSON in the output dir + console line) and gates one surface. */
 export async function runBench(page: Page, surface: string, runtime: string, url: string, info: TestInfo): Promise<void> {
   const { errors, seedMs } = await openHarness(page, url);
@@ -383,13 +429,14 @@ export async function runBench(page: Page, surface: string, runtime: string, url
     expect(newest, 'the newest message of Primary').not.toBeNull();
     if (ROWS === GATE_ROWS) expect(Math.round((pinned / ROWS) * 100), 'percent of the mail in pinned folders').toBe(70);
     const bench = await page.evaluate(pageBench, { ...BENCH, primaryNewest: newest ?? '' });
+    const dragFrame = await measureDrag(page, BENCH.frameSteps);
     const own = await measureOwnFolders(page, BENCH.listRuns);
     const raw = { ...bench, ...own };
     const metrics = Object.fromEntries(METRICS.map((m) => [m, stats(raw[m])])) as Record<Metric, ReturnType<typeof stats>>;
     const calibration = stats(raw.calibration);
     const factor = loadFactor(calibration.median, base?.calibrationMs);
     const verdicts = METRICS.map((m) => judge(m, metrics[m], base?.metrics[m], { ...opts, loadFactor: factor }));
-    return { raw, metrics, calibration, factor, verdicts };
+    return { raw, metrics, calibration, factor, verdicts, dragFrame };
   };
   const first = await measure();
   const { raw, metrics, calibration, factor } = first;
@@ -407,7 +454,7 @@ export async function runBench(page: Page, surface: string, runtime: string, url
   const record = {
     surface, date: new Date().toISOString(), rows: ROWS, seedMs: Math.round(seedMs), env: environment(runtime),
     searchRowsShown: { min: Math.min(...raw.searchHits), max: Math.max(...raw.searchHits) },
-    starred: stats(raw.starred), archive: boxes.archive.list, gmailArchive: boxes.gmailArchive.list,
+    dragFrame: first.dragFrame, starred: stats(raw.starred), archive: boxes.archive.list, gmailArchive: boxes.gmailArchive.list,
     boxCounts: { archive: boxes.archive.boxCounts, gmailArchive: boxes.gmailArchive.boxCounts }, groupFew: groups.few, groupMost: groups.most,
     ownFolders: { scanAloneMs: Math.round(raw.scanAloneMs), scanTwoMs: Math.round(raw.scanTwoMs), counts: stats(raw.counts), ownCounts: stats(raw.ownCounts) }, calibration, baselineCalibrationMs: base?.calibrationMs ?? null, loadFactor: factor, metrics, verdicts,
     secondRun: second ? { calibration: second.calibration, loadFactor: second.factor, metrics: second.metrics, verdicts: second.verdicts } : null,
@@ -416,7 +463,7 @@ export async function runBench(page: Page, surface: string, runtime: string, url
   writeFileSync(info.outputPath(`perf-${surface}.json`), json);
   await info.attach(`perf-${surface}.json`, { body: json, contentType: 'application/json' });
   const rerun = second ? `; second run for the metrics over the limit: calibration ${second.calibration.median} ms, load factor ${second.factor}` : '';
-  console.log(`perf ${surface} (${ROWS} rows, ${record.env.background}, calibration ${calibration.median} ms, load factor ${factor}${rerun}): starred ${record.starred.median} / ${record.starred.p95} ms, archive ${record.archive.median} / ${record.archive.p95} ms, gmailArchive ${record.gmailArchive.median} / ${record.gmailArchive.p95} ms, boxCounts ${record.boxCounts.archive.median} and ${record.boxCounts.gmailArchive.median} ms, groupFew ${record.groupFew.median} / ${record.groupFew.p95} ms, groupMost ${record.groupMost.median} / ${record.groupMost.p95} ms, one filter over all mail ${record.ownFolders.scanAloneMs} ms, two together ${record.ownFolders.scanTwoMs} ms, all numbers ${record.ownFolders.counts.median} / ${record.ownFolders.counts.p95} ms (folders ${record.ownFolders.ownCounts.median}); ${verdicts.map((v) =>
+  console.log(`perf ${surface} (${ROWS} rows, ${record.env.background}, calibration ${calibration.median} ms, load factor ${factor}${rerun}): dragFrame ${record.dragFrame.median} / ${record.dragFrame.p95} ms, starred ${record.starred.median} / ${record.starred.p95} ms, archive ${record.archive.median} / ${record.archive.p95} ms, gmailArchive ${record.gmailArchive.median} / ${record.gmailArchive.p95} ms, boxCounts ${record.boxCounts.archive.median} and ${record.boxCounts.gmailArchive.median} ms, groupFew ${record.groupFew.median} / ${record.groupFew.p95} ms, groupMost ${record.groupMost.median} / ${record.groupMost.p95} ms, one filter over all mail ${record.ownFolders.scanAloneMs} ms, two together ${record.ownFolders.scanTwoMs} ms, all numbers ${record.ownFolders.counts.median} / ${record.ownFolders.counts.p95} ms (folders ${record.ownFolders.ownCounts.median}); ${verdicts.map((v) =>
     `${v.metric} median ${v.median} / p95 ${v.p95} ms (budget ${v.budget}${v.overBudget ? ' OVER' : ''}, limit ${v.regressionLimit ?? '-'})`).join(' · ')}`);
   if (recordBaseline) {
     const next = readBaselines();

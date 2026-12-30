@@ -24,6 +24,8 @@ interface Screen {
   mask?: string;
   /** Default: both. */
   widths?: readonly number[];
+  /** The pointer stays where it holds something. */
+  held?: true;
 }
 const refused = (): Mailbox[] => BOXES().map((b, i) => (i === 1 ? { ...b, state: 'auth_required', mails: [] } : b));
 const toSettings = async (page: Page, phone: boolean, name: string) => {
@@ -189,7 +191,7 @@ async function shoot(page: Page, s: Screen, phone: boolean, file: string, look: 
   await openDesign(page, fake, look, s.boxes !== undefined);
   await s.show(page, phone, fake);
   // nothing under the pointer, no blinking edge of the last click
-  await page.mouse.move(0, 0);
+  if (!s.held) await page.mouse.move(0, 0);
   await page.evaluate(() => document.fonts.ready);
   await settled(page, fake);
   await expect(page).toHaveScreenshot(`${file}.png`, { animations: 'disabled', caret: 'hide', ...(s.mask ? { mask: [page.locator(s.mask)] } : {}) });
@@ -255,6 +257,29 @@ for (const [name, moved] of [['move-menu', false], ['move-once', true]] as const
       await p.locator('.move-question').hover(); // its time stands still
       await loaded(p);
     } }, false, `${name}-1440-light`);
+  });
+}
+
+// P26.08: a message over a folder of the sidebar, with the card at the pointer.
+for (const theme of ['light', 'dark'] as const) {
+  test(`dragging, ${theme}, 1440`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme: theme });
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await shoot(page, { name: 'dragging', held: true, boxes: BOXES, folders: () => pinned(FOLDERS()), async show(p) {
+      await expect(p.locator('.folder-strip [data-strip="uf-1"] .strip-count')).toHaveText('3');
+      await row(p, 'Photos from').click();
+      await loaded(p);
+      const middle = async (at: ReturnType<Page['locator']>) => {
+        const box = await at.boundingBox();
+        if (!box) throw new Error('not on screen');
+        return [Math.round(box.x + box.width / 2), Math.round(box.y + box.height / 2)] as const;
+      };
+      await p.mouse.move(...await middle(row(p, 'Kargo')));
+      await p.mouse.down();
+      const target = p.locator('.folder-row > [data-user-folder="uf-4"]');
+      await p.mouse.move(...await middle(target), { steps: 5 });
+      await expect(target).toHaveAttribute('data-drop', 'over');
+    } }, false, `dragging-1440-${theme}`);
   });
 }
 

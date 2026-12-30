@@ -9,6 +9,7 @@
 // by e2e/perf-support.ts. Query parameter: `rows`.
 // The shared Archive (P24.01) is measured in stores of its own (`sharedBox`), so that the corpus of the gate stays as it is;
 // so is one row of folders of three mailboxes (P24.03, `groupList`). The user's own folders (P25.06, `userFolders`) are made in the store of the gate when its other measurements are over.
+// P26.08: `forDragging` turns the mail actions and the user's folders on for the frames of a drag, after the measurements of the gate.
 // Since P26.01 eight pinned folders hold 70 % of the mail from the start, one sender each, so that Primary has to walk past them; they go before
 // the measurements of P25.06.
 import { StrictMode, useEffect, useState } from 'react';
@@ -23,6 +24,7 @@ import { startLocalStoreWorker } from '../../src/store/client';
 import type { ClassificationInput } from '../../src/store/importance';
 import { type BodySource, PAGE_SIZE } from '../../src/store/mailbox';
 import { FolderScanner } from '../../src/sync/folderScan';
+import { createUserFolderSource } from '../../src/sync/userFolders';
 
 const params = new URLSearchParams(globalThis.location.search);
 const ROWS = Math.max(1000, Math.min(1_000_000, Number(params.get('rows') ?? 100_000) || 100_000));
@@ -273,16 +275,26 @@ async function userFolders(runs: number) {
   return { ...lists, listWhileScan, counts, ownCounts, scanAloneMs, scanTwoMs, rows, progress: await store.call('folderScanProgress') };
 }
 
+let turnOn: () => void = () => undefined;
+const FOLDERS = createUserFolderSource(store, () => undefined);
+async function forDragging(): Promise<void> {
+  await store.call('setSetting', 'user_folders.offer', { fields: [], changes: ['place'], limits: {}, history_days: 90 });
+  turnOn();
+}
+
 const seeded = seed();
-Object.assign(globalThis, { __towhomE2E: { seeded, rows: ROWS, cached: CACHED, timings, sharedBox, groupList, userFolders, primaryFacts } });
+Object.assign(globalThis, { __towhomE2E: { seeded, rows: ROWS, cached: CACHED, timings, sharedBox, groupList, userFolders, primaryFacts, forDragging } });
 
 applyAppearance(document.documentElement, { theme: 'light', contrast: 'standard', density: 'comfortable', motion: 'reduced' });
+const ACTIONS = { noticeMs: 0 };
 const SEARCH = { server: unavailableServerSearch };
 
 function Harness() {
   const [ready, setReady] = useState(false);
+  const [dragging, setDragging] = useState(false);
   useEffect(() => {
     let live = true;
+    turnOn = () => setDragging(true);
     void seeded.then(() => live && setReady(true));
     return () => {
       live = false;
@@ -291,7 +303,7 @@ function Harness() {
   return (
     <main id="app-root" data-seeded={ready}>
       <I18nProvider locale="en">
-        {ready ? <MailWorkspace classification store={store} bodySource={bodySource} search={SEARCH} width={1280} /> : null}
+        {ready ? <MailWorkspace classification store={store} bodySource={bodySource} search={SEARCH} width={1280} {...(dragging ? { actions: ACTIONS, userFolders: FOLDERS } : {})} /> : null}
       </I18nProvider>
     </main>
   );

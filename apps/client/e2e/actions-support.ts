@@ -12,6 +12,7 @@
 //   * undo cancels the pending action: the outbox no longer holds it and the message is back;
 //   * a move over three mailboxes (P24.04) is one action per mailbox, each to its own folder, within the same 50 ms;
 //   * a move to a folder of the user by V and Enter (P26.06) shows within the same 50 ms and queues nothing for a provider;
+//   * the same by the mouse (P26.08): from letting go of the dragged row until it is gone;
 //   * a batch across mailboxes is one action per mailbox; a message removed by sync meanwhile fails alone and the
 //     notice says how many changed and why the rest did not (partial success);
 //   * opening a message renders from the local cache without asking the backend; an uncached body shows a skeleton,
@@ -236,6 +237,51 @@ export const SCENARIOS: { name: string; timed?: true; run: (page: Page, url: Har
   await page.locator('[data-action="undo-move"]').click();
   await expect(page.locator('.move-question')).toHaveCount(0);
   await expect(page.locator('.mail-notice [role="status"]')).toHaveText('Undone. 1 message is back where it was.');
+  await expect.poll(() => rowIds(page)).toEqual(TWO);
+  expect(await h(page, (x) => x.folderOps())).toEqual([]);
+  expect(await outbox(page)).toEqual([]);
+  expect(errors).toEqual([]);
+} },
+
+{
+  name: 'a row dragged onto a folder: it leaves within 50 ms of the release, no provider action, one Undo (P26.08)',
+  timed: true,
+  run: async (page: Page, url: HarnessUrl) => {
+  const errors = await open(page, url('?markRead=manual&folders'));
+  await page.locator('.tree-item[data-view="primary"]').click();
+  await expect.poll(() => rowIds(page)).toEqual(TWO);
+  const middle = async (selector: string) => {
+    const box = await page.locator(selector).boundingBox();
+    if (!box) throw new Error(`no ${selector}`);
+    return [box.x + box.width / 2, box.y + box.height / 2] as const;
+  };
+  const row = '.inbox-row[data-message-id="a1"]';
+  await withinBudget(async () => {
+    await page.mouse.move(...await middle(row));
+    await page.mouse.down();
+    await page.mouse.move(...await middle('.folder-row > [data-user-folder="uf-1"]'), { steps: 8 });
+    await expect(page.locator('.folder-row > [data-user-folder="uf-1"]')).toHaveAttribute('data-drop', 'over');
+  }, async () => {
+    const gone = page.evaluate((sel) => new Promise<number>((resolve, reject) => {
+      let released = 0;
+      window.addEventListener('pointerup', () => { released = performance.now(); }, { capture: true, once: true });
+      const seen = new MutationObserver(() => {
+        if (document.querySelector(sel) !== null) return;
+        seen.disconnect();
+        resolve(performance.now() - released);
+      });
+      seen.observe(document.body, { subtree: true, childList: true });
+      setTimeout(() => reject(new Error(`${sel} stayed`)), 5000);
+    }), row);
+    await page.evaluate(() => undefined); // the listener is there
+    await page.mouse.up();
+    const ms = await gone;
+    test.info().annotations.push({ type: 'feedback-ms', description: `drop: ${ms.toFixed(1)}` });
+    return ms;
+  });
+  await expect(page.locator('.move-question-title')).toHaveText('Moved to Faturalar');
+  await expect(page.locator('.reader-message')).toHaveCount(0);
+  await page.locator('[data-action="undo-move"]').click();
   await expect.poll(() => rowIds(page)).toEqual(TWO);
   expect(await h(page, (x) => x.folderOps())).toEqual([]);
   expect(await outbox(page)).toEqual([]);

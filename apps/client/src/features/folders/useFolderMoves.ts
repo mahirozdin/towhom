@@ -81,8 +81,10 @@ export interface MoveAsk {
 export interface FolderMoves {
   /** Primary and the folders for these messages; empty = none is offered. */
   offer(messages: readonly StoredMessage[]): readonly FolderTarget[];
-  /** The messages of these that move there; empty = the target is off or has them all. */
-  taken(messages: readonly StoredMessage[], target: string): readonly StoredMessage[];
+  /** The messages of these that move there; empty = the target is off or has them all. `spots`: where they are, when no menu asked. */
+  taken(messages: readonly StoredMessage[], target: string, spots?: ReadonlyMap<string, MailSpot>): readonly StoredMessage[];
+  /** There is a folder to move to. */
+  offered: boolean;
   /** Keeps the move on this device; `kept` runs when the store has it, or refused it. */
   begin(target: string, messages: readonly StoredMessage[], kept: () => void): void;
   /** The panel, while it stands. */
@@ -139,8 +141,8 @@ export function useFolderMoves(o: FolderMovesOptions): FolderMoves {
     };
   }, [store, askedIds, version]);
 
-  const facts = (messages: readonly StoredMessage[]) => {
-    const from = askedIds !== null && known.key === askedIds ? known.spots : NOWHERE;
+  const facts = (messages: readonly StoredMessage[], spots?: ReadonlyMap<string, MailSpot>) => {
+    const from = spots ?? (askedIds !== null && known.key === askedIds ? known.spots : NOWHERE);
     return { folders, spots: new Map(messages.flatMap((m) => {
       const at = placeOf(m, from, listed);
       return at ? [[m.messageId, at] as const] : [];
@@ -308,8 +310,9 @@ export function useFolderMoves(o: FolderMovesOptions): FolderMoves {
   const offered = source === null ? null : own;
   return {
     offer: (messages) => (offered === null ? [] : folderTargets(messages, offered, facts(messages))),
-    taken: (messages, target) => {
-      const r = offered === null ? null : movable(messages, target, facts(messages));
+    offered: offered !== null && offered.length > 0,
+    taken: (messages, target, spots) => {
+      const r = offered === null ? null : movable(messages, target, facts(messages, spots));
       return r?.state === 'on' ? r.messages : [];
     },
     begin, done: gone ? null : done, ask: gone ? null : ask, decide, end,

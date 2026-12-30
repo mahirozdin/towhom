@@ -13,6 +13,7 @@ import { mail, paperclip, refreshCw, star } from '../../design/icons/mail';
 import { useLocale, useT } from '../../i18n/I18nProvider';
 import { parseMailbox } from '../../reader/sender';
 import type { StoredMessage } from '../../store/localStore';
+import { useDragged } from '../folders/dragStore';
 import { folderShape } from '../folders/folderLook';
 import { type RowAccount, RowAccountName } from './rowAccount';
 import { Marked, type RowMarks } from './markMatches';
@@ -105,6 +106,7 @@ export function InboxRowView({
 }: InboxRowProps) {
   const t = useT();
   const locale = useLocale();
+  const dragged = useDragged(m.messageId);
   /** The headers are on their way (P22.32); `envelopeMissing`: they never come. */
   const loading = m.envelope === null && !m.envelopeMissing && !m.remoteOnly;
   const to = outgoing ? m.recipients : undefined;
@@ -121,7 +123,7 @@ export function InboxRowView({
   const also = folderTags && m.userFolders ? m.userFolders.folders : [];
   const tags = also.length === 0 ? [] : [...folderTags ?? []].filter(([id]) => also.includes(id)).map(([, tag]) => tag);
   return (
-    <li className="inbox-item" aria-setsize={setSize} aria-posinset={index + 1} {...(checked === undefined ? {} : { 'data-checked': checked })}
+    <li className="inbox-item" aria-setsize={setSize} aria-posinset={index + 1} {...(checked === undefined ? {} : { 'data-checked': checked })} {...(dragged ? { 'data-dragged': '' } : {})}
       style={{ top: index * height, height }}>
       {checked !== undefined && onToggle ? (
         <label className="inbox-select-hit">

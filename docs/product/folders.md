@@ -1,9 +1,9 @@
 # Folders, filters and Primary
 
-> Last updated: 2026-12-30 — P26.07, P26.06, P26.05, P26.04, P26.03, P26.02, P26.01, P25.09, P25.08, P25.07, P25.01, P24.00
+> Last updated: 2026-12-30 — P26.08, P26.07, P26.06, P26.05, P26.04, P26.03, P26.02, P26.01, P25.09, P25.08, P25.07, P25.01, P24.00
 > Source: owner decisions 2026-12-29 (KR46–KR51), [ADR-0037](../adr/0037-user-folders-and-filters.md), [ADR-0038](../adr/0038-gmail-tabs-as-provider-facts.md) · Owner of: folders of the user, filters, Primary, pins and the question after a move: their meaning, scenarios and texts
 
-**Status: folders and filters are built (P25), and Primary as list, number and start view with the notifications by place (P26.01, P26.02), the strip with its keys (P26.03) and pinning (P26.04). A message is moved by keyboard and button, once (P26.05, P26.06) or for good (P26.07); dragging and the sheets of a phone are not built (P26).** Phases P24–P27 build it. The sidebar has folders since P25.07 ([UX](ux.md), UX-02): make, rename, icon and color, order, delete, open. The filter is written in an editor that shows what comes in and goes out before it is saved (P25.08). The folder has its page with the filter, its states and its changes (P25.09). There is no "Why here?" yet (P27). Where data lives, where membership is computed,
+**Status: folders and filters are built (P25), and Primary as list, number and start view with the notifications by place (P26.01, P26.02), the strip with its keys (P26.03) and pinning (P26.04). A message is moved by keyboard, button and mouse (P26.08), once (P26.05, P26.06) or for good (P26.07); the sheets of a phone are not built (P26).** Phases P24–P27 build it. The sidebar has folders since P25.07 ([UX](ux.md), UX-02): make, rename, icon and color, order, delete, open. The filter is written in an editor that shows what comes in and goes out before it is saved (P25.08). The folder has its page with the filter, its states and its changes (P25.09). There is no "Why here?" yet (P27). Where data lives, where membership is computed,
 how undo works and all limits are in [ADR-0037](../adr/0037-user-folders-and-filters.md). Values marked [PROPOSED] can change without a new decision.
 
 ## The rule in three sentences
@@ -374,6 +374,7 @@ Every text in English and Turkish (I-14). The word is **filter / filtre**; the u
 | Not in the inbox → Primary: in a folder of the provider; several, not all in the inbox [PROPOSED] | This message is not in the inbox. · Some of these messages are not in the inbox. | Bu ileti gelen kutusunda değil. · Bu iletilerin bazıları gelen kutusunda değil. |
 | Move menu | Move to folder · Find a folder · Recently used · Other folders · New folder · Moves in your account | Klasöre taşı · Klasör ara · Son kullanılanlar · Diğer klasörler · Yeni klasör · Hesabınızda taşınır |
 | While dragging | {count} messages · Drop in {target} | {count} ileti · {target} klasörüne bırak |
+| While dragging, over Primary; over a target that has all of them; mail that is a draft or was only sent [PROPOSED] | Drop in Primary · Already there. · Only mail you received can go there. | Birincil'e bırak · Zaten orada. · Oraya yalnız size gelen iletiler konabilir. |
 | Palette | Make this move permanent · Go to {folder} | Bu taşımayı kalıcı yap · {folder} klasörüne git |
 | Sender menu | All messages from this sender · Always put in… · Copy address · Unsubscribe | Bu göndericinin tüm iletileri · Hep şu klasöre gelsin… · Adresi kopyala · Abonelikten çık |
 | Select all | All {count} shown messages are selected. · Select all {total} messages in {folder} | Görünen {count} iletinin hepsi seçili. · {folder} klasöründeki {total} iletinin tümünü seç |

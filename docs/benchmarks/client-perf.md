@@ -1,6 +1,6 @@
 # Client performance benches
 
-> Last updated: 2026-12-30 — P26.01, P25.08, P25.06, P24.03, P24.01, P22.03, P17.26, P17.02 (reference-device run is TODO P17.14)
+> Last updated: 2026-12-30 — P26.08, P26.01, P25.08, P25.06, P24.03, P24.01, P22.03, P17.26, P17.02 (reference-device run is TODO P17.14)
 > Source: [performance budget](performance-budget.md) (blueprint §16.1), TODO P11.10/P11.11, E19 in the [acceptance matrix](../quality/acceptance-matrix.md) · Owner of: the client bench scenarios, their setup, the regression gate and its baseline, and the bench numbers measured on the development host
 
 **Question:** with 100,000 messages in the local store, how fast are the warm inbox list, opening a cached and an
@@ -74,6 +74,13 @@ Not covered here: the complex-search scope of the budget is a **1M-message deskt
 Worker protocol would take over 20 minutes per surface, so `searchComplex` runs on the 100k corpus — the 1M
 measurement belongs to the reference-device run (TODO P17.14). Keyboard navigation frames and the 120 Hz track are not
 measured. Mobile surfaces (Android WebView, iOS) are not part of this bench: [G-01](g01-mobile-scroll-startup.md) and MV-07.
+
+### Dragging a row (P26.08)
+
+`dragFrame`: a row of All Inbox is dragged back and forth over the strip, the sidebar and the list, 150 moves of the pointer over 100,000 messages with eight pinned folders. Timed is the
+work of one frame: the move itself, the search for the target, what it draws and the layout. [TARGET] 16.7 ms, recorded without a verdict. 2026-12-30, development host (load average 42), Chromium 156,
+production build, warm in-memory store, `playwright test -c playwright.perf.config.ts --project chromium`: median 2.1 ms, p95 3.2 ms, highest 4.3 ms. The events are made in the page, not by a real mouse. Firefox, WebKit and
+Electron: NOT RUN; they run with the bench of the phase.
 
 ### The user's own folders (P25.06)
 

@@ -12,6 +12,10 @@
 //     with more text than the pane has room for, only the middle of the panel scrolls: title, close button and Undo stay where they are;
 //   * the question after the move (P26.07, rows 1, 20 and 24) by keyboard alone: palette, arrows, Enter; the parts have their measures, axe is clean
 //     with the question, the longer panel and the result, a line of an example is only text, and the row of a sender is a control;
+//   * dragging with the real mouse (P26.08, rows 7, 8, 13, 15, 18): over the frame of the reader and on to the strip, out of a list that grows and
+//     scrolls, onto a folder far below in the sidebar, which scrolls near its edge only; no target changes its place while messages are dragged, the
+//     card stands beside the pointer on the right side and whole on the screen, also from right to left and with text at 200 %; a folder and a pin
+//     get another place in their own list;
 //   * "Don't let in" is reached by keyboard and seen when its row has the focus.
 import AxeBuilder from '@axe-core/playwright';
 import { expect, type Page } from '@playwright/test';
@@ -57,7 +61,175 @@ const pageFaults = (page: Page) => page.evaluate(() => {
 });
 const isIn = (page: Page, selector: string) => page.evaluate((s) => document.activeElement?.closest(s) !== null, selector);
 
+/** The middle of an element, moved by a part of its size. */
+async function spot(page: Page, selector: string, [dx, dy]: readonly [number, number] = [0, 0]) {
+  const box = await page.locator(selector).boundingBox();
+  if (!box) throw new Error(`no ${selector} on screen`);
+  return { x: Math.round(box.x + box.width * (0.5 + dx)), y: Math.round(box.y + box.height * (0.5 + dy)) };
+}
+/** Presses the main button on it and pulls it until something is dragged. */
+async function pull(page: Page, selector: string) {
+  const { x, y } = await spot(page, selector);
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + 10, y + 4, { steps: 3 });
+  await expect(page.locator('html')).toHaveAttribute('data-dragging', /mail|sort/);
+}
+const over = async (page: Page, selector: string, part?: readonly [number, number]) => {
+  const at = await spot(page, selector, part);
+  await page.mouse.move(at.x, at.y, { steps: 6 });
+  return at;
+};
+const placesOf = (page: Page) => page.locator('.mailbox-tree .tree-item, .folder-strip li:not([hidden]) > .strip-item').evaluateAll((all) => all.map((el) => {
+  const r = el.getBoundingClientRect();
+  return [Math.round(r.left), Math.round(r.top), Math.round(r.width), Math.round(r.height)].join(' ');
+}));
+const cardOf = (page: Page) => page.evaluate(() => {
+  const r = document.querySelector('.drag-card')?.getBoundingClientRect() ?? new DOMRect();
+  return { left: r.left, right: r.right, top: r.top, height: r.height, whole: r.width > 0 && r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight };
+});
+
 export const SCENARIOS: Scenario[] = [
+  ...([['ltr', 1, 'full'], ['rtl', 2, 'reduced']] as const).map(([dir, scale, motion]): Scenario => ({
+    name: `a message is dragged over the frame of the reader onto the strip, ${dir}, text size ${scale}: nothing moves, the card is beside the pointer (P26.08)`,
+    run: async (page, url) => {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      const errors = await open(page, url(`?folders=pinned&actions=1&commands=1&dir=${dir}&textScale=${scale}&motion=${motion}`));
+      await page.locator('.inbox-row[data-message-id="a2"]').click();
+      const frame = '.reader-message[data-message-id="a2"] iframe.reader-frame';
+      await expect(page.locator(frame)).toBeVisible();
+      await page.locator('.inbox-row[data-message-id="a1"]').hover();
+      const before = await placesOf(page);
+      await pull(page, '.inbox-row[data-message-id="a1"]');
+      expect(await placesOf(page)).toEqual(before);
+      const beside = async (x: number, y: number) => {
+        await expect.poll(async () => {
+          const card = await cardOf(page);
+          return [Math.round(dir === 'rtl' ? x - card.right : card.left - x), Math.round(card.top - y), card.whole];
+        }).toEqual([12, 12, true]);
+      };
+      const inFrame = await over(page, frame);
+      await beside(inFrame.x, inFrame.y);
+      expect((await cardOf(page)).height).toBeGreaterThanOrEqual(44);
+      await page.mouse.move(dir === 'rtl' ? 3 : 1437, 897, { steps: 3 }); // in the corner it stays whole
+      await expect.poll(async () => (await cardOf(page)).whole).toBe(true);
+      await over(page, '[data-strip="uf-2"]');
+      await expect(page.locator('[data-strip="uf-2"]')).toHaveAttribute('data-drop', 'over');
+      await expect(page.locator('.drag-card-note')).toHaveText('Drop in Projeler/2026');
+      expect(await placesOf(page)).toEqual(before);
+      await over(page, '.folder-row > [data-user-folder="uf-3"]');
+      await expect(page.locator('.folder-row > [data-user-folder="uf-3"] .tree-name')).toHaveText('Drop in Uzun adlı bir müşteri klasörü');
+      expect(await placesOf(page)).toEqual(before);
+      await over(page, '[data-strip="uf-2"]');
+      await page.mouse.up();
+      await expect(page.locator('.move-question-title')).toHaveText('Moved to Projeler/2026');
+      await expect(page.locator('.inbox-row[data-message-id="a1"]')).toHaveCount(0);
+      await expect(page.locator('.drag-card')).toHaveCount(0);
+      await expect(page.locator('html')).not.toHaveAttribute('data-dragging');
+      await expect(page.locator('.reader-message[data-message-id="a2"]')).toBeVisible(); // the drop opened nothing
+      expect(await page.evaluate(() => document.activeElement?.closest('.mail-list') !== null)).toBe(true);
+      expect(errors).toEqual([]);
+    },
+  })),
+  {
+    name: 'a row dragged out of a list that grows and scrolls away: the same message is moved, and what is let go over a row opens nothing (P26.08)',
+    run: async (page, url) => {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      const errors = await open(page, url('?folders=pinned&long=1&actions=1&commands=1'));
+      await page.locator('[data-folder-id="a-user"]').click();
+      const row = '.inbox-row[data-message-id="l1198"]';
+      await expect(page.locator(row)).toBeVisible();
+      await pull(page, row);
+      await page.evaluate(() => (globalThis as unknown as { __towhomE2E: { deliver(n: number): Promise<void> } }).__towhomE2E.deliver(3));
+      await over(page, '.inbox');
+      await page.locator('.inbox').evaluate((el) => { el.scrollTop = 6000; });
+      await expect(page.locator(row)).toHaveCount(0);
+      await over(page, '[data-strip="uf-2"]');
+      await expect(page.locator('[data-strip="uf-2"]')).toHaveAttribute('data-drop', 'over');
+      await page.mouse.up();
+      await expect(page.locator('.move-question-title')).toHaveText('Moved to Projeler/2026');
+      await page.locator('[data-strip="uf-2"]').click();
+      await expect(page.locator('.mail-list .inbox-row')).toHaveCount(1);
+      await expect(page.locator(row)).toBeVisible();
+      await pull(page, row);
+      await over(page, '.mail-list', [0, 0.3]);
+      await page.mouse.up();
+      await expect(page.locator('.drag-card')).toHaveCount(0);
+      await expect(page.locator('.reader-message')).toHaveCount(0);
+      await page.locator(row).click();
+      await expect(page.locator('.reader-message[data-message-id="l1198"]')).toBeVisible();
+      expect(errors).toEqual([]);
+    },
+  },
+  {
+    name: 'a target far below: the sidebar scrolls near its edge and stops when the pointer leaves it (P26.08)',
+    run: async (page, url) => {
+      await page.setViewportSize({ width: 1440, height: 600 });
+      const errors = await open(page, url('?folders=pinned&labels=1&actions=1&commands=1'));
+      const top = () => page.locator('.sidebar-scroll').evaluate((el) => Math.round(el.scrollTop));
+      await pull(page, '.inbox-row[data-message-id="a1"]');
+      const box = await page.locator('.sidebar-scroll').boundingBox();
+      if (!box) throw new Error('no sidebar');
+      const [x, middle, low] = [box.x + 80, box.y + box.height / 2, box.y + box.height - 8];
+      await page.mouse.move(x, middle, { steps: 4 });
+      await page.waitForTimeout(200);
+      expect(await top()).toBe(0);
+      await page.mouse.move(x, low);
+      await expect.poll(top).toBeGreaterThan(150);
+      await page.mouse.move(box.x + box.width + 200, low);
+      await page.waitForTimeout(100);
+      const stopped = await top();
+      await page.waitForTimeout(300);
+      expect(await top()).toBe(stopped);
+      const target = page.locator('[data-folder-id="a-l30"]');
+      const seen = async () => {
+        const r = await target.boundingBox();
+        return r !== null && r.y > box.y + 45 && r.y + r.height < box.y + box.height - 45;
+      };
+      await page.mouse.move(x, low);
+      await expect.poll(seen, { intervals: [30] }).toBe(true);
+      await page.mouse.move(x, middle);
+      await over(page, '[data-folder-id="a-l30"]');
+      await expect(target).toHaveAttribute('data-drop', 'over');
+      await page.mouse.up();
+      await expect(page.locator('.mail-notice [role="status"]')).toHaveText('Moved: 1 message');
+      await expect(page.locator('.move-question')).toHaveCount(0);
+      expect(errors).toEqual([]);
+    },
+  },
+  {
+    name: 'a folder is dragged to another place in the sidebar and a pin in the strip; "{n} more" opens for a message that rests on it (P26.08)',
+    run: async (page, url) => {
+      await page.setViewportSize({ width: 1024, height: 768 });
+      const errors = await open(page, url('?folders=pinned&actions=1&commands=1'));
+      const tree = () => page.locator('.folder-row').evaluateAll((all) => all.map((x) => (x as HTMLElement).dataset['sortId']?.slice(3)).join(' '));
+      const strip = () => page.locator('.strip-items > li').evaluateAll((all) => all.map((x) => (x as HTMLElement).dataset['item']?.replace('uf-', '')).join(' '));
+      const before = await placesOf(page);
+      await pull(page, '[data-user-folder="uf-3"]');
+      await over(page, '[data-user-folder="uf-1"]', [0, -0.3]);
+      await expect(page.locator('.folder-row[data-sort-id="uf-1"]')).toHaveAttribute('data-line', 'before');
+      expect(await placesOf(page)).toEqual(before);
+      await page.mouse.up();
+      await expect.poll(tree).toBe('3 1 2 4 5 6 7 8');
+      expect(await strip()).toBe('primary 1 2 3 4 5 6 7 8');
+      await pull(page, '[data-strip="uf-1"]');
+      await over(page, '[data-strip="uf-2"]', [0.3, 0]);
+      await expect(page.locator('li[data-sort-id="uf-2"].folder-row')).not.toHaveAttribute('data-line');
+      await expect(page.locator('.strip-items > [data-line="after"]')).toHaveAttribute('data-item', 'uf-2');
+      await page.mouse.up();
+      await expect.poll(strip).toBe('primary 2 1 3 4 5 6 7 8');
+      expect(await tree()).toBe('3 1 2 4 5 6 7 8');
+      await expect(page.locator('.workspace')).toHaveAttribute('data-selection', 'view:primary');
+      await pull(page, '.inbox-row[data-message-id="a1"]');
+      await over(page, '[data-action="strip-more"]');
+      await over(page, '.drop-menu [data-drop-target="own:uf-8"]');
+      await expect(page.locator('.drop-menu [data-drop-target="own:uf-8"]')).toHaveAttribute('data-drop', 'over');
+      await page.mouse.up();
+      await expect(page.locator('.move-question-title')).toHaveText('Moved to Servisler');
+      await expect(page.locator('.drop-menu')).toHaveCount(0);
+      expect(errors).toEqual([]);
+    },
+  },
   {
     name: 'a new folder by keyboard alone: name, first suggestion, Create, in four actions after "+"',
     run: async (page, url) => {

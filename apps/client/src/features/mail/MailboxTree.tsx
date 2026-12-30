@@ -16,6 +16,7 @@
 // P24.06: Archive, Spam and Trash over all mailboxes stand there too, always (docs/development/folders/p24-shared-boxes.md).
 // P25.07: "Folders", the user's own (features/folders/FolderList.tsx), stand before those of the accounts.
 // P26.01: Primary, the inbox without what pinned folders took or the user moved away, stands first.
+// P26.08: a row is its own component, because messages can be dropped on it: a drag then draws only the rows it concerns, not the tree.
 // P24.07: "Folders in your accounts" folds; at the end each account is one row that says how it is connected and holds no folders.
 import { type ReactNode, useId } from 'react';
 import { AccountDot } from '../../design/controls/Avatar';
@@ -33,6 +34,9 @@ import {
 import type { MailboxFolder } from '../../store/mailboxes';
 import { FolderList, type TreeFolder } from '../folders/FolderList';
 import type { FolderCommands } from '../folders/folderMenu';
+import { dropText } from '../folders/DragCard';
+import { dropProps, useDrop } from '../folders/dragStore';
+import { groupTarget, viewTarget } from '../folders/dropTargets';
 import { folderIcon } from './MoveMenu';
 import { useSyncHealth } from './SyncHealth';
 import { TreeCount } from './TreeCount';
@@ -196,21 +200,43 @@ function GroupRow({ group, scope, current, onOpen }: { group: FolderGroup; scope
   const t = useT();
   const id = useId();
   const { shown, hide, onFocus } = useTooltip();
+  const target = groupTarget(group.key);
+  const drop = useDrop(target, 'tree');
   const only = group.members.length === 1 ? group.members[0] : undefined;
   return (
     <li className="tree-group" {...(scope === null ? {} : { onFocus, onBlur: hide })}>
-      <button type="button" className="tree-item" data-kind="group" data-folder-key={group.key} data-role={group.role ?? 'none'} {...(only ? { 'data-folder-id': only.folderId } : {})}
+      <button type="button" className="tree-item" data-kind="group" data-folder-key={group.key} data-role={group.role ?? 'none'} {...(only ? { 'data-folder-id': only.folderId } : {})} {...dropProps(target, 'tree', drop)}
         title={scope === null ? group.name : `${group.name}\n${scope}`} {...(scope === null ? {} : { 'aria-describedby': id })} {...(current ? { 'aria-current': 'page' as const } : {})}
         onClick={() => {
           hide();
           onOpen();
         }}>
         <Icon of={folderIcon(group.role)} />
-        <span className="tree-name" dir="auto">{group.name}</span>
+        <span className="tree-name" dir="auto">{drop === 'over' ? dropText(t, group.name) : group.name}</span>
         <span className="tree-badge visually-hidden" data-badge="folder">{t('mail.tree.folderBadge')}</span>
         <TreeCount n={group.unread} kind="folder" />
       </button>
       {scope === null ? null : <span id={id} {...(shown ? { className: 'tooltip tooltip-up tree-tip', role: 'tooltip' } : { className: 'visually-hidden' })}>{scope}</span>}
+    </li>
+  );
+}
+
+/** One view. */
+function ViewRow({ v, hint, smart, current, onOpen }: { v: TreeView; hint: string; smart: boolean; current: boolean; onOpen(): void }) {
+  const t = useT();
+  const target = viewTarget(v.view);
+  const drop = useDrop(target, 'tree');
+  const kind = smart ? 'smart' : v.view;
+  const name = t(VIEW_TITLE[v.view]);
+  return (
+    <li>
+      <button type="button" className="tree-item" data-kind="view" data-view={v.view} {...(smart ? { 'data-group': 'smart' } : {})} {...dropProps(target, 'tree', drop)}
+        {...(current ? { 'aria-current': 'page' as const } : {})} aria-describedby={hint} onClick={onOpen}>
+        <Icon of={VIEW_ICON[v.view] ?? inbox} />
+        <span className="tree-name" title={name}>{drop === 'over' ? dropText(t, v.view === 'primary' ? null : name) : name}</span>
+        <span className="tree-badge visually-hidden" data-badge="view">{t('mail.tree.viewBadge')}</span>
+        <TreeCount n={v.count} kind={kind} text={kind === 'review' ? 'mail.unified.reviewCount' : kind === 'screener' ? 'mail.screener.waitingCount' : undefined} />
+      </button>
     </li>
   );
 }
@@ -245,21 +271,9 @@ function AccountRows({ accounts }: { accounts: readonly TreeAccount[] }) {
 export function MailboxTree({ tree, selected, openEntry = null, entries = NO_ENTRIES, foldersOpen = true, onToggleFolders, folderCommands, onSelect, onEntry }: MailboxTreeProps) {
   const t = useT();
   const id = useId();
-  const view = (v: TreeView, hint: string, group?: 'smart') => {
-    const kind = group ?? v.view;
-    return (
-      <li key={v.view}>
-        <button type="button" className="tree-item" data-kind="view" data-view={v.view} {...(group ? { 'data-group': group } : {})}
-          {...(sameSelection(selected, { kind: 'view', view: v.view }) ? { 'aria-current': 'page' as const } : {})} aria-describedby={hint}
-          onClick={() => onSelect({ kind: 'view', view: v.view })}>
-          <Icon of={VIEW_ICON[v.view] ?? inbox} />
-          <span className="tree-name" title={t(VIEW_TITLE[v.view])}>{t(VIEW_TITLE[v.view])}</span>
-          <span className="tree-badge visually-hidden" data-badge="view">{t('mail.tree.viewBadge')}</span>
-          <TreeCount n={v.count} kind={kind} text={kind === 'review' ? 'mail.unified.reviewCount' : kind === 'screener' ? 'mail.screener.waitingCount' : undefined} />
-        </button>
-      </li>
-    );
-  };
+  const view = (v: TreeView, hint: string, smart = false) => (
+    <ViewRow key={v.view} v={v} hint={hint} smart={smart} current={sameSelection(selected, { kind: 'view', view: v.view })} onOpen={() => onSelect({ kind: 'view', view: v.view })} />
+  );
   const entry = (e: ListEntry | LibraryEntry, n = 0) => (
     <li key={e}>
       <button type="button" className="tree-item" data-kind="library" data-library={e} {...(e === 'unsent' ? { 'data-tone': 'danger' } : {})}
@@ -307,7 +321,7 @@ export function MailboxTree({ tree, selected, openEntry = null, entries = NO_ENT
         </>
       ))}
       {tree.focus.length > 0 ? section('focus', 'mail.tree.views', false, 'mail.tree.viewsHint', tree.focus.map((v) => view(v, `${id}-focus-hint`))) : null}
-      {tree.smart.length > 0 ? section('smart', 'mail.tree.smart', false, 'mail.tree.smartHint', tree.smart.map((v) => view(v, `${id}-smart-hint`, 'smart'))) : null}
+      {tree.smart.length > 0 ? section('smart', 'mail.tree.smart', false, 'mail.tree.smartHint', tree.smart.map((v) => view(v, `${id}-smart-hint`, true))) : null}
       {onEntry && tree.library.includes('boxes') ? section('library', 'mail.tree.library.title', false, null, entry('boxes')) : null}
       {folderCommands && tree.own ? (
         <FolderList folders={tree.own} currentId={selected?.kind === 'user-folder' ? selected.folderId : null} commands={folderCommands} onOpen={(folderId) => onSelect({ kind: 'user-folder', folderId })} />

@@ -68,6 +68,8 @@
 // it has its own queue and no command to the provider (I-07). One panel says what moved (MoveQuestion.tsx); it stands at the end of the reader
 // pane, or of the list while a composer is there.
 // P26.07: the panel asks about the next ones; its answer changes the filters in the same operation (moveChoices.ts, MoveAnswers.tsx).
+// P26.08: rows are dragged with the mouse (`dragRow`, dragStore.ts): a drop does what the Move menu, `moveToFolder` or `act` would. This component
+// says once what is dragged and what is dropped, and does not render in between.
 // P17.07 (accessibility audit): the keyboard focus is never dropped. When the focused element leaves the tree (a view
 // switched by a shortcut or the palette, an archived row), the focus moves to the heading of the list pane, so a
 // keyboard or screen-reader user stays in the workspace instead of restarting from the top of the document.
@@ -90,7 +92,7 @@ import { ActionWindowFilter, TaskCorrectionButton, type TaskCorrectionNotice, Ta
 import type { StoredMessage } from '../../store/localStore';
 import type { FolderGroup } from '../../store/folderGroups';
 import type { FolderRef, MailboxFolder } from '../../store/mailboxes';
-import type { HiddenMail } from '../../store/folderMembers';
+import type { HiddenMail, MailSpot } from '../../store/folderMembers';
 import { type BodySource, type MailStoreCaller, MessagePager, type PagerState } from '../../store/mailbox';
 import { AiSearch } from '../ai/AiSearch';
 import { MessageAi } from '../ai/MessageAi';
@@ -110,6 +112,9 @@ import { isNotSent } from './unsent';
 import { type AttachmentLister, knownOriginal, loadReplyContext } from './replyContext';
 import { counted } from '../folders/counts';
 import { FilterLine } from '../folders/FilterLine';
+import { DragCard } from '../folders/DragCard';
+import { type DragPlan, currentDrag } from '../folders/dragStore';
+import { type DropReason, dropJudge, dropRequest, groupTarget, ownOf, ownTarget, viewTarget } from '../folders/dropTargets';
 import { FolderStrip } from '../folders/FolderStrip';
 import { leavesPlace } from '../folders/folderMoves';
 import { MoveQuestion } from '../folders/MoveQuestion';
@@ -1372,9 +1377,9 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
   /**
    * One action on `targets`: the optimistic layer shows the result in the same event (rows leave, flags flip), then
    * the batch commits through the store; once the pager re-read the store's projection the layer entries go, and a
-   * chunk the store refused comes back (the notice says which part did not change).
+   * chunk the store refused comes back (the notice says which part did not change). `keepTicks`: they are of other messages (P26.08).
    */
-  const act = (request: ActionRequest, asked: readonly StoredMessage[], quiet = false) => {
+  const act = (request: ActionRequest, asked: readonly StoredMessage[], quiet = false, keepTicks = false) => {
     // a second click before the next message is there names one that already left; the outbox knows only stored messages
     const here = asked.filter((m) => !m.remoteOnly && !layer.get(m.messageId)?.hide);
     // what is there already is not reported as moved there (P22.17)
@@ -1411,7 +1416,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     // leaves user-owned state alone: the automatic mark-read on open keeps the ticked rows (P11.12)
     if (!quiet) {
       notices.begin(request, new Set(ids).size, folders);
-      startTransition(() => setSelected(new Set()));
+      if (!keepTicks) startTransition(() => setSelected(new Set()));
     }
     const settle = (accountIds: readonly string[], after: () => void) => {
       if (accountIds.length > 0) actions?.onQueued?.(accountIds);
@@ -1521,8 +1526,8 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     asking: moveAt === null ? null : moveAt === 'list' ? state.items.filter((m) => selected.has(m.messageId)) : open ? [open] : [],
   });
   /** A move to a folder of the user, or to Primary: as `act` the rows leave in this event, and everything else follows. */
-  const moveToFolder = (target: string, asked: readonly StoredMessage[]) => {
-    const targets = moves.taken(asked.filter((m) => !layer.get(m.messageId)?.hide), target);
+  const moveToFolder = (target: string, asked: readonly StoredMessage[], dragged?: { spots: ReadonlyMap<string, MailSpot>; keepTicks: boolean }) => {
+    const targets = moves.taken(asked.filter((m) => !layer.get(m.messageId)?.hide), target, dragged?.spots);
     if (targets.length === 0) return;
     const token = ++tokens.current;
     const ids = new Set(targets.map((m) => m.messageId));
@@ -1540,8 +1545,43 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
       setMetaKey((n) => n + 1);
       void pager.refresh().then(() => setLayer((prev) => new Map([...prev].filter(([id, x]) => !(ids.has(id) && x.token === token)))));
     });
-    startTransition(() => setSelected(new Set()));
+    if (!dragged?.keepTicks) startTransition(() => setSelected(new Set()));
   };
+  /** The entry of the sidebar that is the list on screen: nothing is dropped where it lies. */
+  const openTarget = searching || entry !== null ? null : current.kind === 'view' ? viewTarget(current.view) : current.kind === 'group' ? groupTarget(current.key) : ownTarget(current.folderId);
+  const whyNot = (reason: DropReason): string => (typeof reason === 'object'
+    ? t('mail.actions.notIn', { accounts: new Intl.ListFormat(locale, { type: 'conjunction' }).format(reason.missing.map((id) => labels.get(id) ?? id)) })
+    : reason === 'there' ? t('folders.drag.there') : reason === 'notReceived' ? t('folders.drag.notReceived') : t(`folders.move.off.${reason}`));
+  /** What a drop does: at that time, with the list as it is then. */
+  const dropped = useRef<(target: string, messages: readonly StoredMessage[], spots: ReadonlyMap<string, MailSpot>, keepTicks: boolean) => void>(() => undefined);
+  useEffect(() => {
+    dropped.current = (target, messages, spots, keepTicks) => {
+      const now = new Map(rows.current.map((m) => [m.messageId, m]));
+      const all = messages.map((m) => now.get(m.messageId) ?? m);
+      const own = ownOf(target);
+      if (own !== null) moveToFolder(own, all, { spots, keepTicks });
+      else {
+        const real = dropRequest(target, { messages: all, folders, groups: tree.groups });
+        if (real) act(real.request, all, false, keepTicks);
+      }
+    };
+  });
+  /** P26.08: a row is pulled: all ticked ones when it is one of them, else it alone. */
+  const dragRow = (messageId: string): DragPlan | null => {
+    const row = state.items.find((m) => m.messageId === messageId);
+    if (!actions || entry !== null || !row || row.remoteOnly) return null;
+    const keepTicks = !selected.has(messageId);
+    const messages = keepTicks ? [row] : state.items.filter((m) => selected.has(m.messageId));
+    let spots: ReadonlyMap<string, MailSpot> = new Map();
+    const judge = () => dropJudge({ messages, folders, groups: tree.groups, spots, listed: placeList, open: openTarget, own: moves.offered, say: whyNot });
+    if (moves.offered) store.call('mailSpots', messages.map((m) => m.messageId)).then((all) => {
+      spots = new Map(Object.entries(all));
+      currentDrag()?.judge(messages, judge());
+    }, () => undefined);
+    return { drag: { kind: 'mail', messages, judge: judge() }, onTarget: (target) => dropped.current(target, messages, spots, keepTicks) };
+  };
+  /** The name of a target for the card; null = Primary. */
+  const targetName = (target: string) => own.list?.find((f) => ownTarget(f.folderId) === target)?.name ?? null;
   /** The panel ends; what had the focus in it gives it to the list. */
   const endMove = (how: () => void) => {
     if (document.activeElement?.closest('.move-question')) rowFocus.current = { messageId: lastRow.current, orList: true };
@@ -1824,7 +1864,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
   const typingSoon = () => (awaited.current !== null && awaited.current === paneTurn.current) || (composedId !== null && focusComposer.current === composedId);
   const busyAnswer = (mode: ReplyMode) => (answering && !answering.failed && answering.messageId === openId && answering.mode === mode ? { 'aria-busy': true } : {});
   const cmd = useWorkspaceCommands({
-    store, config: commands, handlers, typingSoon, onAccount: switchAccount, onGesture, ...(search ? { onSearch: searchFor } : {}), absent: absentCommands(classification, userFolders !== undefined),
+    store, config: commands, handlers, typingSoon, onAccount: switchAccount, onGesture, onDrag: dragRow, ...(search ? { onSearch: searchFor } : {}), absent: absentCommands(classification, userFolders !== undefined),
     folders: (own.list ?? []).map(({ folderId, name, icon }) => ({ folderId, name, icon: folderShape(icon), command: PINNED_COMMANDS[pins.findIndex((p) => p.folder.folderId === folderId)] })), onFolder: openPinned,
     accounts: (accounts ?? []).map((a) => ({ accountId: a.accountId, label: labels.get(a.accountId) ?? a.providerPreset })),
   });
@@ -2151,6 +2191,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
       ) : null}
       {hostNotices ? null : <Notices notices={notices} closeAfterMs={actions?.noticeMs} onScheduled={() => showList('scheduled')} onDraft={(id) => openDraft(id)} />}
       {cmd.overlay}
+      <DragCard nameOf={targetName} />
       {rem.dialog}
       {own.dialog}
     </div>

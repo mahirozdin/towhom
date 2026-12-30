@@ -11,10 +11,11 @@
 //     other key the editor handles itself (`defaultPrevented`) is the editor's.
 //   - Palette: the available commands plus one "Switch to <mailbox>" entry per active mailbox and one "Go to <folder>" per folder of the user (P26.03); entries carry the
 //     other language's label as a keyword, so either word finds them.
-//   - Gestures: swipe handlers for the inbox list (gestures.ts); a swipe runs its command on that row only.
+//   - Gestures: the pointer handlers of the inbox list (useGestures.ts); a swipe runs its command on that row only, a mouse drags
+//     (P26.08), also without the command layer.
 // The workspace passes the commands available right now as `handlers`; a missing handler is an unavailable command
 // (no shortcut effect, no palette entry).
-import { type MouseEvent, type PointerEvent, type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
+import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { type Locale, translate } from '../../i18n';
 import { useLocale, useT } from '../../i18n/I18nProvider';
 import type { IconShape } from '../../design/Icon';
@@ -22,7 +23,9 @@ import type { DevicePlatform } from '../../platform/adapter';
 import type { StoredMessage } from '../../store/localStore';
 import type { MailStoreCaller } from '../../store/mailbox';
 import { CommandPalette } from './CommandPalette';
-import { GESTURES, type PointerTrack, detectSwipe } from './gestures';
+import type { DragPlan } from '../folders/dragStore';
+import { GESTURES } from './gestures';
+import { type GestureHandlers, useGestures } from './useGestures';
 import type { PaletteCommand } from './palette';
 import { ShortcutSettings, commandLabel } from './ShortcutSettings';
 import {
@@ -58,13 +61,8 @@ export interface CommandContext {
   onSearch?: ((text: string) => (() => void) | null) | undefined;
   /** A swipe on a row: the gesture's command on that message only. */
   onGesture(command: CommandId, messageId: string): void;
-}
-
-export interface GestureHandlers {
-  onPointerDown?(e: PointerEvent<HTMLElement>): void;
-  onPointerUp?(e: PointerEvent<HTMLElement>): void;
-  onPointerCancel?(): void;
-  onClickCapture?(e: MouseEvent<HTMLElement>): void;
+  /** P26.08: what dragging a row takes along; null = that row cannot be dragged, omitted = none can. */
+  onDrag?(messageId: string): DragPlan | null;
 }
 
 /** A modal dialog or a menu is open somewhere on the page: it owns the keyboard, the workspace gets no shortcut. */
@@ -74,7 +72,7 @@ function modalOpen(): boolean {
 
 const OTHER: Record<Locale, Locale> = { en: 'tr', tr: 'en' };
 
-export function useWorkspaceCommands({ store, config, handlers, typingSoon, absent, accounts, onAccount, folders, onFolder, onSearch, onGesture }: CommandContext): {
+export function useWorkspaceCommands({ store, config, handlers, typingSoon, absent, accounts, onAccount, folders, onFolder, onSearch, onGesture, onDrag }: CommandContext): {
   overlay: ReactNode; gestures: GestureHandlers; openPalette: (() => void) | null; keysOf(command: CommandId): string | undefined;
 } {
   const t = useT();
@@ -151,38 +149,16 @@ export function useWorkspaceCommands({ store, config, handlers, typingSoon, abse
     return out;
   }, [overlay, all, accounts, onAccount, folders, onFolder, t, locale]);
 
-  const track = useRef<(PointerTrack & { id: string; row: HTMLElement }) | null>(null);
-  const swiped = useRef(false);
-  const gestures = useMemo<GestureHandlers>(() => (!enabled ? {} : {
-    onPointerDown: (e) => {
-      // a new gesture starts: touch fires no click after a long drag, so a stale swipe flag must not swallow this tap
-      swiped.current = false;
-      // the box of a row lies over its avatar: a finger that starts there swipes the same row (P22.20)
-      const at = e.target as Element;
-      const row = (at.closest('.inbox-select-hit')?.parentElement?.querySelector<HTMLElement>('.inbox-row[data-message-id]')) ?? at.closest<HTMLElement>('.inbox-row[data-message-id]');
-      track.current = row ? { x: e.clientX, y: e.clientY, t: e.timeStamp, pointerType: e.pointerType, id: row.dataset.messageId ?? '', row } : null;
+  const gestures = useGestures({
+    row(at) {
+      // the box of a row lies over its avatar: a finger that starts there swipes the same row (P22.20), a mouse ticks it
+      const box = at.closest('.inbox-select-hit')?.parentElement?.querySelector<HTMLElement>('.inbox-row[data-message-id]');
+      const row = box ?? at.closest<HTMLElement>('.inbox-row[data-message-id]');
+      return row && { row, drag: !box };
     },
-    onPointerUp: (e) => {
-      const s = track.current;
-      track.current = null;
-      if (!s) return;
-      const rtl = getComputedStyle(s.row).direction === 'rtl';
-      const swipe = detectSwipe(s, { x: e.clientX, y: e.clientY, t: e.timeStamp }, s.row.getBoundingClientRect().width, rtl);
-      if (swipe === null) return;
-      swiped.current = true;
-      onGesture(GESTURES[swipe], s.id);
-    },
-    onPointerCancel: () => {
-      track.current = null;
-    },
-    onClickCapture: (e) => {
-      // the click that ends a swipe does not also open the row
-      if (!swiped.current) return;
-      swiped.current = false;
-      e.preventDefault();
-      e.stopPropagation();
-    },
-  }), [enabled, onGesture]);
+    plan: (row) => onDrag?.(row.dataset.messageId ?? '') ?? null,
+    ...(enabled ? { swipe: (row, swipe) => onGesture(GESTURES[swipe], row.dataset.messageId ?? '') } : {}),
+  });
 
   const node = !enabled ? null : overlay === 'palette' ? (
     <CommandPalette commands={commands} bindings={bindings} keys={env.keys} onClose={() => setOverlay(null)} onSearch={onSearch} />

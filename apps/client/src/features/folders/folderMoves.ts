@@ -41,16 +41,21 @@ const NONE: Movable = { state: 'none' };
 const has = (m: StoredMessage, role: RoleFolder['role'], folders: readonly RoleFolder[]) =>
   folders.some((f) => f.role === role && f.accountId === m.accountId && m.folderIds.includes(f.folderId));
 
+/** What keeps these messages out of every folder, and out of Primary, wherever they are now; null = nothing. `none`: they are no received mail. */
+export function moveBars(messages: readonly StoredMessage[], folders: readonly MailboxFolder[]): { folder: MoveBar | 'none' | null; primary: MoveBar | 'none' | null } {
+  const both = (bar: MoveBar | 'none') => ({ folder: bar, primary: bar });
+  if (messages.length === 0 || messages.some((m) => m.remoteOnly || isDraft(m, folders))) return both('none');
+  for (const [role, reason] of [['junk', 'spam'], ['trash', 'trash']] as const) if (messages.some((m) => has(m, role, folders))) return both(reason);
+  if (messages.some((m) => !belongsToUserFolders(m, folders))) return both('none');
+  if (messages.every((m) => has(m, 'inbox', folders))) return { folder: null, primary: null };
+  const [one] = messages;
+  return { folder: null, primary: messages.length > 1 || !one ? 'someNotInInbox' : belongsTo('archive', one, folders) ? 'archived' : 'notInInbox' };
+}
+
 /** Which of these messages a move to `target` (a folder, or Primary) moves. It is made for all of them or for none. */
 export function movable(messages: readonly StoredMessage[], target: string, { folders, spots }: MoveFacts): Movable {
-  if (messages.length === 0 || messages.some((m) => m.remoteOnly || isDraft(m, folders))) return NONE;
-  for (const [role, reason] of [['junk', 'spam'], ['trash', 'trash']] as const) if (messages.some((m) => has(m, role, folders))) return { state: 'off', reason };
-  if (messages.some((m) => !belongsToUserFolders(m, folders))) return NONE;
-  const toPrimary = target === PRIMARY;
-  if (toPrimary && messages.some((m) => !has(m, 'inbox', folders))) {
-    const [one] = messages;
-    return { state: 'off', reason: messages.length > 1 || !one ? 'someNotInInbox' : belongsTo('archive', one, folders) ? 'archived' : 'notInInbox' };
-  }
+  const bar = moveBars(messages, folders)[target === PRIMARY ? 'primary' : 'folder'];
+  if (bar !== null) return bar === 'none' ? NONE : { state: 'off', reason: bar };
   const moves = messages.filter((m) => {
     const at = spots.get(m.messageId);
     return at === undefined || changesPlace(at, target);

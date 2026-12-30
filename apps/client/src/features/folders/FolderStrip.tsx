@@ -5,6 +5,7 @@
 //   - Every item stays in the document, `hidden` while it does not fit: so all of them can be measured in one step before the screen is
 //     drawn, and the order never changes.
 //   - The menu of a pinned folder (P26.04) has its place in the strip: the right button, the menu key or Shift+F10, or a finger that rests.
+//   - P26.08: messages are dropped on an item, or on a folder behind "{n} more" after the pointer rested there; an item is dragged among the others.
 //   - Nothing moves under the pointer: an item has the width of its bold name from the start (css), and while the mouse is over the strip
 //     no item becomes narrower because its number went.
 import { type FocusEvent, type KeyboardEvent, type PointerEvent, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
@@ -13,8 +14,11 @@ import { Icon } from '../../design/Icon';
 import { chevronDown, inbox } from '../../design/icons/mail';
 import { useT } from '../../i18n/I18nProvider';
 import type { MailboxSelection } from '../mail/MailboxTree';
+import { useGestures } from '../commands/useGestures';
 import { MOST_SHOWN } from '../mail/TreeCount';
 import { amount } from './counts';
+import { MORE, dropProps, useDrag, useDrop, useSorted } from './dragStore';
+import { ownTarget, sortedPlace } from './dropTargets';
 import type { TreeFolder } from './FolderList';
 import { folderShape } from './folderLook';
 import { type FolderCommands, stripMenu } from './folderMenu';
@@ -41,6 +45,9 @@ export interface FolderStripProps {
 const REST_MS = 500;
 const REST_PX = 10;
 
+/** How long messages rest on "{n} more" until it opens [PROPOSED]. */
+const OPEN_MS = 500;
+
 const widthOf = (x: Element) => x.getBoundingClientRect().width;
 
 /** Brings an item of the scrolling row into view, beside Primary, which stands still over its start. */
@@ -55,6 +62,31 @@ function reveal(li: Element | null | undefined): void {
   const [over, under] = [own.right - to, from - own.left];
   if (rtl ? under > 0 && over <= 0 : under > 0) row.scrollLeft -= rtl ? Math.min(under, -over) : under;
   else if (over > 0) row.scrollLeft += rtl ? over : Math.min(over, -under);
+}
+
+/** The place of an item: what is dragged can be dropped on it, or beside it. */
+function StripPlace({ id, children, ...item }: { id: string; hidden: boolean; style?: React.CSSProperties; children(drop: ReturnType<typeof useDrop>): React.ReactNode }) {
+  const target = ownTarget(id);
+  const drop = useDrop(target, 'strip');
+  const sorted = useSorted(id, 'strip');
+  return (
+    <li data-item={id} {...item} {...dropProps(target, 'strip', null)} {...(id === PRIMARY ? {} : { 'data-sort': 'strip', 'data-sort-id': id })}
+      {...(sorted === null ? {} : sorted === 'dragged' ? { 'data-sorted': '' } : { 'data-line': sorted })}>
+      {children(drop)}
+    </li>
+  );
+}
+
+/** A folder behind "{n} more" while messages are dragged. */
+function DropRow({ item: { folder, unread, partial }, written }: { item: TreeFolder; written(unread: number, partial: boolean): string }) {
+  const target = ownTarget(folder.folderId);
+  return (
+    <li className="menu-item" {...dropProps(target, 'more', useDrop(target, 'more'))}>
+      <span className="folder-ink" data-ink={folder.color}><Icon of={folderShape(folder.icon)} /></span>
+      <span className="menu-text" dir="auto">{folder.name}</span>
+      {unread > 0 ? <><span className="spacer" /><span className="menu-detail">{written(unread, partial)}</span></> : null}
+    </li>
+  );
 }
 
 export function FolderStrip({ folders, primaryUnread, current, phone, behind, onOpen, commands }: FolderStripProps) {
@@ -167,8 +199,8 @@ export function FolderStrip({ folders, primaryUnread, current, phone, behind, on
   const item = (id: string, name: string, unread: number, partial: boolean, icon: React.ReactNode, to: MailboxSelection) => {
     const short = shortName(name);
     return (
-      <li key={id} data-item={id} hidden={hidden.includes(id) && id !== current} {...(held?.[id] === undefined ? {} : { style: { minInlineSize: held[id] } })}>
-        <button type="button" className="strip-item" data-strip={id} title={name} {...(id === current ? { 'aria-current': 'page' as const } : {})}
+      <StripPlace key={id} id={id} hidden={hidden.includes(id) && id !== current} {...(held?.[id] === undefined ? {} : { style: { minInlineSize: held[id] } })}>{(drop) => (
+        <button type="button" className="strip-item" data-strip={id} {...(drop === null ? {} : { 'data-drop': drop })} title={name} {...(id === current ? { 'aria-current': 'page' as const } : {})}
           {...hold(id)}
           onClick={() => {
             const rested = rest.current?.done === true;
@@ -183,14 +215,44 @@ export function FolderStrip({ folders, primaryUnread, current, phone, behind, on
           {unread > 0 ? <span className="strip-count" aria-hidden="true">{written(unread, partial)}</span> : null}
           {unread > 0 ? <>{' '}<span className="visually-hidden">{spoken(unread, partial)}</span></> : null}
         </button>
-      </li>
+      )}</StripPlace>
     );
   };
   const n = out.length;
+  const { drag, over } = useDrag();
+  /** "{n} more" opened for what is dragged: until that is over, and without taking the focus. */
+  const [opened, setOpened] = useState(false);
+  const resting = over?.target === MORE;
+  useEffect(() => {
+    if (!resting) return undefined;
+    const timer = setTimeout(() => setOpened(true), OPEN_MS);
+    return () => clearTimeout(timer);
+  }, [resting]);
+  if (opened && drag === null) setOpened(false);
+  const order = useRef(folders);
+  useEffect(() => {
+    order.current = folders;
+  });
+  const gestures = useGestures({
+    row: (at) => {
+      const row = at.closest<HTMLElement>('[data-strip]');
+      return row && { row, drag: row.dataset['strip'] !== PRIMARY };
+    },
+    plan: (row) => {
+      const folderId = row.dataset['strip'] ?? '';
+      return {
+        drag: { kind: 'sort', list: 'strip', folderId, place: (beside, after) => sortedPlace(order.current.map((f) => f.folder.folderId), folderId, beside, after) },
+        onPlace: (place) => {
+          const moved = order.current.find((f) => f.folder.folderId === folderId);
+          if (moved) commands.movePin(moved.folder, place);
+        },
+      };
+    },
+  });
   const unreadOut = out.some((f) => f.unread > 0);
   const label = t('folders.strip.label');
   return (
-    <nav ref={strip} className="folder-strip" aria-label={label} inert={behind} {...(phone ? { 'data-phone': '' } : {})}
+    <nav ref={strip} className="folder-strip" aria-label={label} inert={behind} {...(phone ? { 'data-phone': '' } : {})} {...gestures}
       onPointerEnter={(e) => {
         if (e.pointerType === 'mouse' && !phone) setHeld(Object.fromEntries([...(row.current?.querySelectorAll<HTMLElement>('li:not([hidden])') ?? [])].map((li) => [li.dataset['item'] ?? '', widthOf(li)])));
       }}
@@ -207,12 +269,13 @@ export function FolderStrip({ folders, primaryUnread, current, phone, behind, on
       ) : null}
       {phone ? null : (
         <span ref={tail} className="menu-layer strip-more" hidden={n === 0}>
-          <button ref={more} type="button" className="strip-item" data-action="strip-more" aria-haspopup="menu" aria-expanded={menu && n > 0} {...(unreadOut ? { 'data-unread': '', 'aria-label': t('folders.strip.moreUnread', { n }) } : {})}
+          <button ref={more} type="button" className="strip-item" data-action="strip-more" data-drop-more="" aria-haspopup="menu" aria-expanded={menu && n > 0} {...(unreadOut ? { 'data-unread': '', 'aria-label': t('folders.strip.moreUnread', { n }) } : {})}
             onClick={() => setMenu((open) => !open)}>
             <span>{t('folders.strip.more', { n })}</span>
             <span className="strip-dot" aria-hidden="true" />
             <Icon of={chevronDown} small />
           </button>
+          {opened && n > 0 ? <ul className="menu menu-end drop-menu" aria-label={label}>{out.map((f) => <DropRow key={f.folder.folderId} item={f} written={written} />)}</ul> : null}
           <Menu open={menu && n > 0} onClose={() => setMenu(false)} opener={more} label={label} placement="end"
             entries={out.map(({ folder, unread, partial }) => ({
               key: folder.folderId, label: folder.name, icon: folderShape(folder.icon), ink: folder.color,

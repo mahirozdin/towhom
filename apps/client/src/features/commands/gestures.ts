@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Touch gestures on inbox rows (P12.03, UX-06; docs/product/ux.md: "gesture-first interaction … a non-gesture
-// alternative for every gesture"). A horizontal swipe on a row runs a command; every gesture's command is also a
-// palette entry, has a default shortcut (read / unread: one key for each) and a button in the action bar, so no action
-// needs a gesture.
-//   - Only touch and pen pointers swipe; a mouse drag selects text as usual.
+// What a pointer does on a row (P12.03, UX-06; P26.08): the one place that tells a click, a swipe and a drag apart (docs/product/ux.md:
+// "gesture-first interaction … a non-gesture alternative for every gesture"). `useGestures.ts` feeds it with the events of a list.
+//   - Touch and pen swipe: a horizontal swipe on a row runs a command. Every gesture's command is also a palette entry, has a default
+//     shortcut (read / unread: one key for each) and a button in the action bar, so no action needs a gesture.
 //   - A swipe is a mostly horizontal move (|dx| ≥ 2·|dy|) of at least SWIPE_MIN_PX, or 40 % of the row width when the
 //     row is narrower than that would make it, finished within SWIPE_MAX_MS; anything else is a tap or a scroll.
 //   - In a right-to-left layout the directions mirror: "towards the start" is the archive swipe in both.
+//   - The main button of a mouse drags, from DRAG_MIN_PX on; below that it is a click. A second button, a release nobody saw or `abort`
+//     (Escape, a lost capture, a window without focus) ends the drag without a drop. The click that ends a swipe or a drag is no press.
 import type { CommandId } from './shortcuts';
 
 export type Swipe = 'toStart' | 'toEnd';
@@ -37,4 +38,80 @@ export function detectSwipe(start: PointerTrack, end: { x: number; y: number; t:
   if (Math.abs(dx) < min || Math.abs(dx) < 2 * Math.abs(dy)) return null;
   const left = dx < 0;
   return left !== rtl ? 'toStart' : 'toEnd';
+}
+
+/** From here on a pressed mouse drags [PROPOSED]. */
+export const DRAG_MIN_PX = 6;
+
+/** What is read of a pointer event. */
+export interface PointerSample extends PointerTrack {
+  pointerId: number;
+  button: number;
+  buttons: number;
+  ctrlKey: boolean;
+}
+
+/** One press after the other on the rows of one list. */
+export class PointerGesture {
+  private start: PointerSample | null = null;
+  private drags = false;
+  private dragging = false;
+  /** The click that is still to come belongs to this gesture. */
+  private ends: 'swipe' | 'drag' | null = null;
+
+  /** A press on a row. `drag`: it can be dragged from here. */
+  down(e: PointerSample, drag: boolean): null {
+    // touch fires no click after a long drag, so what is left of the last gesture must not swallow this one's
+    this.ends = null;
+    this.dragging = false;
+    this.start = e;
+    this.drags = drag && e.pointerType === 'mouse' && e.button === 0 && !e.ctrlKey;
+    return null;
+  }
+
+  move(e: PointerSample): 'start' | 'move' | 'cancel' | null {
+    const { start } = this;
+    if (!start || e.pointerId !== start.pointerId || !this.drags) return null;
+    if (e.buttons !== 1) return this.abort();
+    if (this.dragging) return 'move';
+    if (Math.hypot(e.x - start.x, e.y - start.y) < DRAG_MIN_PX) return null;
+    this.dragging = true;
+    this.ends = 'drag';
+    return 'start';
+  }
+
+  /** `rowWidth`, `rtl`: of the row that was pressed. */
+  up(e: PointerSample, rowWidth: number, rtl = false): 'drop' | Swipe | null {
+    const { start } = this;
+    if (!start || e.pointerId !== start.pointerId) return null;
+    this.start = null;
+    if (this.dragging) {
+      this.dragging = false;
+      return 'drop';
+    }
+    const swipe = detectSwipe(start, e, rowWidth, rtl);
+    if (swipe !== null) this.ends = 'swipe';
+    return swipe;
+  }
+
+  /** The press is over without a result; says whether that ended a drag. */
+  abort(): 'cancel' | null {
+    this.start = null;
+    if (!this.dragging) return null;
+    this.dragging = false;
+    return 'cancel';
+  }
+
+  /** What was pressed cannot be dragged after all: it stays a press. */
+  refuse(): void {
+    this.abort();
+    this.ends = null;
+  }
+
+  /** Whether this click ends the gesture and presses nothing. `detail` 0 after a drag: it was a key. */
+  swallows(detail: number): boolean {
+    const { ends } = this;
+    this.ends = null;
+    return ends === 'swipe' || (ends === 'drag' && detail > 0);
+  }
 }
