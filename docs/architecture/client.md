@@ -1,6 +1,6 @@
 # Client architecture — one codebase, six surfaces
 
-> Last updated: 2026-12-29 — P24.07, P24.04, P24.03, P24.01, P23.17, P22.43, P22.41, P22.37, P22.35, P22.32, P22.31, P22.30, P22.29, P22.25, P22.19, P22.17, P22.13, P22.12, P22.08, P22.07, P22.06, P22.04, P22.03, P22.02, P22.01, P21.18, P21.14, P20.18, P21.12, P21.10, P21.09, P21.03, P21.08, P21.05
+> Last updated: 2026-12-29 — P25.02, P24.07, P24.04, P24.03, P24.01, P23.17, P22.43, P22.41, P22.37, P22.35, P22.32, P22.31, P22.30, P22.29, P22.25, P22.19, P22.17, P22.13, P22.12, P22.08, P22.07, P22.06, P22.04, P22.03, P22.02, P22.01, P21.18, P21.14, P20.18, P21.12, P21.10, P21.09, P21.03, P21.08, P21.05
 > Source: blueprint §6.1–§6.6 · Owner of: ToWhom's single TypeScript/React client, its shells, surface matrix, client rules, local storage/offline, HTML mail rendering and notifications.
 
 Related: [system overview](overview.md) · [sync](sync.md) · [data model (client SQLite schema)](data-model.md) · [threat model](../security/threat-model.md) · [performance budget](../benchmarks/performance-budget.md)
@@ -374,6 +374,25 @@ ADR: [ADR-0002 Local store: SQLite WASM/OPFS, FTS tokenizer, encryption per surf
 - **Approval queue (P14.03, UX-16):** `apps/client/src/features/approvals/` — Settings (P22.02) lists the agent requests (`GET /v1/approvals`) with their state; "Review" loads the exact preview (`GET /v1/approvals/{id}`: from, to, cc, subject and the plain-text body shown as text — never rendered, no image or link) and "Approve" sends the payload hash of that preview (`POST /v1/approvals/{id}/decide`); a draft that changed after the request (409) cannot be approved, only denied. `useWaitingApprovals` counts what waits for the badges (P22.07). Nothing is stored on the device.
 
 <sub>Blueprint §6.4</sub>
+
+## Folders
+
+ADR: [ADR-0037 A folder is a definition plus a filter that lives in ToWhom](../adr/0037-user-folders-and-filters.md) · meaning: [folders](../product/folders.md).
+**Built so far: the meaning only (P25.02).** No table, scan or screen uses it yet.
+
+- **`src/store/folderFilter.ts`** reads a definition of [`folder-definition.v1`](../../contracts/folder-schema/folder-definition.v1.schema.json), says whether it lets a
+  message in and by which entry (`evaluate` over `mailFacts`), and whether it can take a sender (`takesSender`). `parseDefinition` reads what the server stored;
+  `validateDefinition` gives the code and path with which the server would refuse it.
+- **`src/store/folderOperations.ts`** has `apply`, `replay` and `undo` for operations, `diffDefinition`, and the three-way `mergeDefinition`: a card, an "Except" row or a sender
+  with all its times is one thing; only a thing both sides changed differently is a conflict, and the result then holds the other side's version.
+- **`src/store/mailDomains.ts`** answers `registrableDomain`, `isPublicMailDomain` and `isSharedEnding`. It is a module of its own because its list has 95 KB.
+- **Both sides run the same example files** (`contracts/folder-schema/examples/`): `apps/client/tests/folder-filter.test.ts` and `backend/crates/domain/tests/folder_definition.rs`.
+  `verify:task -- contracts` runs both.
+- **A definition of a newer version** is kept byte for byte and is not `editable`. What is not known makes the smallest part around it unknown: a value its row, a row
+  its card, a key of an entry that entry, a key of the filter itself or of "Except" the whole filter. Unknown lets nothing in; under "Except" it lets nothing through.
+- **Where the engine matters:** the mapping of an international domain is that of the engine's `URL`. A label `xn--…` is checked here again, because Node accepts broken ones.
+  Compared once with the server on 499,054 generated inputs (2026-12-29, Node 24.21): equal but for characters that Unicode 16 does not assign and for
+  domains that mix writing directions against RFC 5893, which Node accepts and the server refuses. Browsers: NOT RUN.
 
 ## HTML mail rendering
 

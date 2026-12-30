@@ -94,6 +94,19 @@ def test_workspace_wide_rust_triggers():
     assert 'contracts:check' in c['gates'] and c['client_tests'] == 'all' and c['client_build'], c
 
 
+def test_contract_examples_are_run_on_both_sides():
+    both = ['apps/client/tests/folder-filter.test.ts', 'backend/crates/domain/tests/folder_definition.rs']
+    for named in ['contracts', 'contracts/', 'contracts/folder-schema', 'contracts/folder-schema/examples/matches.v1.json']:
+        assert affected.contract_readers([named]) == both, named
+    for other in ['contracts/openapi.yaml', 'contracts/mcp', 'contracts/folder-schema-x/a.json']:
+        assert affected.contract_readers([other]) == [], other
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    for d, tests in affected.CONTRACT_READERS.items():
+        assert os.path.isdir(os.path.join(root, d)), d
+        for t in tests:
+            assert d.split('/')[1] in open(os.path.join(root, t)).read(), f'{t} does not read {d}'
+
+
 def test_client_paths():
     s = scope('apps/client/src/reader/x.tsx')
     assert s['client'] and s['client_tests'] == 'related' and s['client_build'] and not s['rust'], s

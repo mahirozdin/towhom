@@ -22,9 +22,10 @@ const SHOWN_ELSEWHERE: ReadonlySet<FolderRole> = new Set(['inbox', 'flagged', 's
 
 /**
  * How two names are compared: without case, white space and Unicode form, the Turkish i forms as one. Accents stay
- * ("Ödeme" is not "Odeme"), unlike in the two `foldText` of the search, which must not be used here.
+ * ("Ödeme" is not "Odeme"), unlike in the two `foldText` of the search, which must not be used here. The names of the
+ * user's own folders follow it too, here and on the server (`domain::folder::name_key`).
  */
-const fold = (s: string) => s.normalize('NFC').replace(/[İIı]/g, 'i').toLowerCase().replace(/\s+/g, ' ').trim();
+export const nameKey = (s: string) => s.normalize('NFC').replace(/[İIı]/g, 'i').toLowerCase().replace(/[\s\u0085]+/g, ' ').trim();
 
 /** Something of it can be read: not only blanks and control signs. */
 const readable = (s: string) => /[^\s\p{Cc}\p{Cf}]/u.test(s);
@@ -52,7 +53,7 @@ const standsAlone = (f: MailboxFolder) => `id:${f.folderId}`;
 export function folderKey(f: MailboxFolder, inboxPrefix = false): string {
   if (f.role !== null) return `role:${f.role}`;
   if (f.path === undefined || f.path.length === 0 || !f.path.every(readable)) return standsAlone(f);
-  return `path:${JSON.stringify(ownPath(f.path, inboxPrefix).map(fold))}`;
+  return `path:${JSON.stringify(ownPath(f.path, inboxPrefix).map(nameKey))}`;
 }
 
 const rank = (role: FolderRole | null) => (role === null ? FOLDER_ROLE_ORDER.length : FOLDER_ROLE_ORDER.indexOf(role));
@@ -92,10 +93,10 @@ export function groupFolders(
   }
   const rows = [...groups.values()];
   const reads = new Map<string, number>();
-  for (const role of SHOWN_ELSEWHERE) if (roleNames[role] !== undefined) reads.set(fold(roleNames[role]), 1);
-  for (const g of rows) reads.set(fold(g.name), (reads.get(fold(g.name)) ?? 0) + 1);
+  for (const role of SHOWN_ELSEWHERE) if (roleNames[role] !== undefined) reads.set(nameKey(roleNames[role]), 1);
+  for (const g of rows) reads.set(nameKey(g.name), (reads.get(nameKey(g.name)) ?? 0) + 1);
   const address = new Map(accounts.map((a) => [a.accountId, a.address]));
   return rows
-    .map((g) => ((reads.get(fold(g.name)) ?? 0) > 1 ? { ...g, name: `${g.name} · ${g.members.map((m) => address.get(m.accountId)).join(', ')}` } : g))
+    .map((g) => ((reads.get(nameKey(g.name)) ?? 0) > 1 ? { ...g, name: `${g.name} · ${g.members.map((m) => address.get(m.accountId)).join(', ')}` } : g))
     .sort((a, b) => rank(a.role) - rank(b.role) || compareNames(a.name, b.name) || (a.key < b.key ? -1 : 1));
 }

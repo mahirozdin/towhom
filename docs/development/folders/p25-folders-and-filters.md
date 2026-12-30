@@ -1,6 +1,6 @@
 # P25 — Folders and filters: task specifications
 
-> Last updated: 2026-12-29 — P25.01, P24.00
+> Last updated: 2026-12-29 — P25.02, P25.01, P24.00
 > Source: owner-approved plan of 2026-12-29 (stage 2); [ADR-0037](../../adr/0037-user-folders-and-filters.md); [folders](../../product/folders.md); code reading at `5ab2953c` · Owner of: the task specifications P25.01–P25.09, the order and shape of their code, and the measures of the folder list, the filter editor and the folder page
 
 P25 lets a user create a folder, write its filter and open it. The meaning, the [scenarios](../../product/folders.md#scenarios) and the [texts](../../product/folders.md#texts)
@@ -177,11 +177,14 @@ phone. The scenario table becomes one file both sides run.
 
 - New `C/store/folderFilter.ts` (runs in the store Worker; no DOM, no I/O): `parseDefinition`, `evaluate`, `apply`, `diffDefinition`, `mergeDefinition` (three-way: base, mine, theirs),
   `nameKey`, `validateDefinition` (codes as on the server).
-- `foldText` comes from `C/store/searchText.ts`. `C/i18n/match.ts` has another function of the same name; do not use it. Addresses go through `parseMailbox` (`C/reader/sender.ts`) and
-  `normalizeAddress` (`C/store/attachments.ts`). A domain is checked **before** IDNA, by the same rule on both sides:
+- **As built:** three files. `folderFilter.ts` reads and evaluates; `C/store/folderOperations.ts` has `apply`, `replay`, `undo`, `diffDefinition`, `mergeDefinition`; `C/store/mailDomains.ts` has
+  `registrableDomain`, because its list is large. `nameKey` is the function by which P24 joins provider folders (`C/store/folderGroups.ts`).
+- `foldText` comes from `C/store/searchText.ts`. `C/i18n/match.ts` has another function of the same name; do not use it. An address of a header goes through `parseMailbox` (`C/reader/sender.ts`)
+  unless it is bare, because that cuts `o'brien@…` short. Not through `normalizeAddress` (`C/store/attachments.ts`): it lets values through that the server refuses. A domain is checked **before** IDNA, by the same rule on both sides:
   only letters and marks of any script, ASCII digits, `-` and `.`; at least two labels, none empty; the last label is no number (digits, or `0x` with hexadecimal digits). The same is checked again **after** the mapping, because a mark can vanish (`firma.` + U+FE0F) and `1.0x2` becomes an IPv4 address. Only then `new URL('http://' + domain).hostname`; a value that throws is refused. Without the
-  check `URL` accepts too much: `1.2` becomes `1.0.0.2`, and a port, a path or a user name is dropped silently (tried in Node on 2026-12-29).
-- **A definition from a newer app:** an unknown key or field is kept as it came, its row answers unknown, and `editable` is false.
+  check `URL` accepts too much: `1.2` becomes `1.0.0.2`, and a port, a path or a user name is dropped silently (tried in Node on 2026-12-29). A label `xn--…` must also be what its own text gives, because Node lets a broken one through.
+- **A definition from a newer app:** an unknown key or field is kept as it came, its row answers unknown, and `editable` is false. [DESIGN] An unknown key of a card or sender entry makes that
+  part unknown; one of the filter itself or of "Except" the whole filter, so that nothing comes in that a newer version may keep out.
 - `takesSender(definition, address)`: can this filter still take mail of this address, also through a card with more rows? *Close* asks it here; the move panel and the sender menu ask it in P26 and P27, for one folder or all.
 - `registrableDomain(host)`: the last label plus the shared ending, from the list of P25.01; nothing for an ending alone. The suggestions of P25.07 and the domain choice of P26.07 use it.
 - Subject terms and domains are folded once per definition, not once per message.
@@ -197,7 +200,7 @@ phone. The scenario table becomes one file both sides run.
 | 3 | Unknown row under "Except" | Every message out |
 | 4 | Merge: here "+ `a.example`", there "+ `b.example`" | Both, no question |
 | 5 | Merge: here card 1 gets "makbuz", there card 1 is deleted | Conflict on card 1, both versions named |
-| 6 | Merge: both added the same address | One entry, no question |
+| 6 | Merge: both added the same address, also with other dates [DESIGN] | One entry with the dates joined, as after two moves; no question |
 | 7 | Subject of 10,000 characters, 16 cards of 8 rows, 1,000 messages | Under 100 ms in Node [TARGET]; recorded, no verdict |
 | 8 | `registrableDomain` of `mail.firma.example`, `a.b.firma.com.tr`, `firma.co.uk`, `com.tr`, `example` | `firma.example`, `firma.com.tr`, `firma.co.uk`, nothing, nothing |
 
