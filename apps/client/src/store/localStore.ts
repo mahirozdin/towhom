@@ -57,12 +57,12 @@ import {
 import { parseMailbox } from '../reader/sender';
 import { evaluate, mailFacts } from './folderFilter';
 import {
-  type FolderFilter, type FolderScanProgress, type HiddenMail, type PreviewChunk, type PreviewRow, type ScanChunk, type UserFolderQuery, PREVIEW_ROWS, asksForAttachments, filterChangedTx, folderFilter,
+  type FolderFilter, type FolderScanProgress, type HiddenMail, type InUserFolders, type PreviewChunk, type PreviewRow, type ScanChunk, type UserFolderQuery, PREVIEW_ROWS, asksForAttachments, filterChangedTx, folderFilter,
   foldersOfMail, hasFilter, mailArrives, messagesInFolder, nextScanStep, previewOf, previewStep, scanProgress, unreadByFolder, userFolderPage, writeMatchesTx, writeScanStepTx,
 } from './folderMembers';
 import {
-  type EnqueuedFolderOp, type FolderOp, type FolderOpOutcome, type Folders, type QueuedFolderOp, type SealedOp, type UserFolderView,
-  answered, applyFolderOp, clearServerFolderTx, foldersOf, mergedFilter, numbered, projectPlacementsTx, queued, readFilter, seen, withoutRefused,
+  type EnqueuedFolderOp, type FolderOp, type FolderOpOutcome, type Folders, type QueuedFolderOp, type SealedOp, type UndoneMessages, type UserFolderView,
+  answered, applyFolderOp, clearServerFolderTx, foldersOf, mergedFilter, numbered, projectPlacementsTx, queued, readFilter, seen, serverPlaces, undoneMessages, withoutRefused,
   writeServerPlacementsTx,
 } from './userFolders';
 import {
@@ -138,6 +138,8 @@ export interface StoredMessage {
   pending: boolean;
   /** The backend decision model's result for this message (P11.01); `pending` until one arrived. */
   importance: Importance;
+  /** P25.09: only in a list of `listUserFolder`: which of the user's folders have the message, and whether the user put it there. */
+  userFolders?: InUserFolders;
   /** Never set by the store: a search result only the server has (P21.03). It can be read and answered, nothing else. */
   remoteOnly?: true;
 }
@@ -234,6 +236,8 @@ export class LocalStore {
   private filters: readonly FolderFilter[] | null = null;
   /** The server's operation for each deletion of this session, by its entry of the queue: what its undo names. */
   private readonly deletions = new Map<string, string>();
+  /** Where the user's messages were before an undo of the queue was sent, by its entry (P25.09). */
+  private readonly undoing = new Map<string, ReadonlyMap<number, string>>();
 
   private constructor(
     private readonly db: SqlDb,
@@ -1274,6 +1278,11 @@ export class LocalStore {
         if (operationId === undefined && !was.queue.some((q) => q.id === of)) return { refused: 'not_found' };
         op = operationId === undefined ? op : { ...op, operationId };
       }
+      if (op.kind === 'undo') { // pressed twice: one undo
+        const { operationId } = op;
+        const same = was.queue.find((q) => q.op.kind === 'undo' && q.op.operationId === operationId);
+        if (same) return { id: same.id, notPinned: [] };
+      }
       if (op.kind === 'filter' && !(readFilter(op.base)?.editable && readFilter(op.definition)?.editable)) return { refused: 'not_editable' };
       const now = seen(was.server, waiting);
       const r = applyFolderOp(now, op);
@@ -1311,6 +1320,8 @@ export class LocalStore {
         if (q.conflict) continue;
         const wait = woken ? q.pauseUntil : q.notBefore;
         if (wait !== null && wait > now) break;
+        // before the request leaves: its result can come with the sync before its answer does
+        if (q.op.kind === 'undo' && !this.undoing.has(q.id)) this.undoing.set(q.id, serverPlaces(this.db));
         if (q.op.kind !== 'filter' || q.sent) return { op: q, changed: await changed() };
         const { op } = q;
         const folder = was.server.list.find((f) => f.folder_id === op.folder);
@@ -1326,9 +1337,10 @@ export class LocalStore {
 
   /**
    * What became of the request with this key. A refused operation goes, and with a folder that could not be made the later ones
-   * that name it (`dropped`). An answer to a request that a newer setting took the place of still says what the server has.
+   * that name it (`dropped`). An answer to a request that a newer setting took the place of still says what the server has. For an
+   * undo it says what became of the messages.
    */
-  settleFolderOp(opKey: string, outcome: FolderOpOutcome): Promise<{ changed: boolean; dropped: FolderOp[] }> {
+  settleFolderOp(opKey: string, outcome: FolderOpOutcome): Promise<{ changed: boolean; dropped: FolderOp[]; undone?: UndoneMessages }> {
     return this.serial(async () => {
       const was = await this.readFolders();
       const { server } = was;
@@ -1338,6 +1350,8 @@ export class LocalStore {
         const r = own && applyFolderOp(server, own.op);
         const now = answered(r === undefined || r.refused !== undefined ? server : { ...r.state, placements: server.placements }, outcome.folders ?? []);
         const { operationId } = outcome;
+        const undone = own?.op.kind === 'undo' ? { undone: undoneMessages(this.db, this.undoing.get(own.id) ?? serverPlaces(this.db), outcome.placements ?? []) } : {};
+        if (own) this.undoing.delete(own.id);
         if (own?.op.kind === 'delete' && operationId !== undefined) this.deletions.set(own.id, operationId);
         const rest = was.queue.filter((q) => q !== own)
           .map((q) => (operationId !== undefined && q.op.kind === 'undelete' && q.op.of === own?.id ? { ...q, op: { ...q.op, operationId } } : q));
@@ -1345,10 +1359,11 @@ export class LocalStore {
           if (own?.op.kind === 'delete') clearServerFolderTx(this.db, own.op.folder);
           writeServerPlacementsTx(this.db, outcome.placements ?? []);
         });
-        return { changed, dropped: [] };
+        return { changed, dropped: [], ...undone };
       }
       if (!own) return { changed: false, dropped: [] };
       if (outcome.type === 'refused') {
+        this.undoing.delete(own.id);
         const { queue, dropped } = withoutRefused(was.queue, own);
         return { changed: await this.writeFolders(was, server, queue), dropped };
       }
@@ -1371,11 +1386,12 @@ export class LocalStore {
    */
   listUserFolder(q: UserFolderQuery): Promise<StoredMessage[]> {
     return this.serial(async () => {
-      const ids = userFolderPage(this.db, q, Math.min(Math.max(1, Math.floor(q.limit ?? DEFAULT_PAGE)), MAX_PAGE), (await this.readScreener()).since);
-      if (ids.length === 0) return [];
+      const page = userFolderPage(this.db, q, Math.min(Math.max(1, Math.floor(q.limit ?? DEFAULT_PAGE)), MAX_PAGE), (await this.readScreener()).since);
+      if (page.length === 0) return [];
+      const why = new Map(page.map((p) => [p.id, { byHand: p.byHand, folders: p.folders }]));
       const rows = this.db.selectArrays(`SELECT ${MSG_COLS} FROM ${MSG_FROM} WHERE m.id IN (SELECT value FROM json_each(?))
-        ORDER BY m.received_at DESC, m.message_id DESC`, [JSON.stringify(ids)]);
-      return Promise.all(rows.map((r) => this.toMessage(r)));
+        ORDER BY m.received_at DESC, m.message_id DESC`, [JSON.stringify(page.map((p) => p.id))]);
+      return Promise.all(rows.map(async (r) => ({ ...await this.toMessage(r), userFolders: why.get(Number(r[0])) ?? NOWHERE_ELSE })));
     });
   }
 
@@ -2425,6 +2441,8 @@ export class LocalStore {
     };
   }
 }
+
+const NOWHERE_ELSE: InUserFolders = { byHand: false, folders: [] };
 
 /** Most messages one thread view loads (P11.03). */
 export const MAX_THREAD = 200;

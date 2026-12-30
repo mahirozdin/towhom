@@ -25,6 +25,8 @@ RUN --mount=type=cache,id=towhom-model-fetch,target=/var/cache/model-fetch \
 FROM rust:1.100.1-slim-bookworm@sha256:e7e97f5b70b6b2ddad4aa07a235d2cf56863618ea254483aebf9e93fbac6f3bc AS build
 WORKDIR /src
 COPY backend/ /src/backend/
+# crates/domain reads the list of public mail domains from the folder contract (P25.01)
+COPY contracts/ /src/contracts/
 RUN cargo build --locked --release --manifest-path backend/Cargo.toml -p decision-engine --bin decision-model-verify
 
 FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e

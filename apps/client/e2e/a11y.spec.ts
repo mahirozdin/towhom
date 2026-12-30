@@ -125,6 +125,27 @@ for (const [query, width] of [['', 1280], ['&locale=tr&theme=dark', 1280], ['&lo
     await page.keyboard.press('Enter');
     await expect(page.locator('.field-error')).toBeVisible();
     expect(await serious(page), 'refused').toEqual([]);
+    await page.keyboard.press('Escape');
+    // the page of a folder (P25.09): the line, the editor in its place, the changes, no filter
+    await row.locator('.tree-item').click();
+    await expect(page.locator('.filter-line')).toBeVisible();
+    expect(await serious(page), 'page').toEqual([]);
+    await page.locator('[data-action="filter-line"]').focus();
+    await page.keyboard.press('Enter');
+    await expect(page.locator(width < 640 ? '.folder-editor' : '.filter-place')).toBeVisible();
+    await expect(page.locator('.preview-row').first()).toBeVisible();
+    expect(await serious(page), 'in place').toEqual([]);
+    await page.keyboard.press('Escape');
+    await expect(page.locator('[data-action="filter-line"]')).toBeFocused();
+    await page.locator('[data-action="folder-page-more"]').click();
+    await page.locator('[data-menu-item="changes"]').click();
+    await expect(page.locator('.change-row')).toHaveCount(4);
+    expect(await serious(page), 'changes').toEqual([]);
+    await page.keyboard.press('Escape');
+    if (width < 640) await page.locator('[data-action="boxes"]').click();
+    await page.locator('[data-user-folder="uf-3"]').click();
+    await expect(page.locator('.folder-empty')).toBeVisible();
+    expect(await serious(page), 'empty').toEqual([]);
     expect(errors).toEqual([]);
   });
 }

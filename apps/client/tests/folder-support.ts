@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Test support for the user's own folders (P25.05): a backend that keeps folders, places and idempotency keys as
 // `backend/crates/service` does (docs/api/rest.md), with two devices, lost answers and a connection that goes away.
-import { ApiError, type FolderOperation, type UserFolder, type UserFolderList } from '../src/generated/api';
+import { type ApiClient, ApiError, type FolderHistoryItem, type FolderOperation, type UserFolder, type UserFolderList } from '../src/generated/api';
 import type { Net, Seen } from './app-support';
+import { EMPTY_DEFINITION, definitionText } from '../src/store/folderFilter';
+import { type Change, type FolderState, type Operation, diffDefinition, replay, undo as without } from '../src/store/folderOperations';
 import type { StoreApi, StoreMethod } from '../src/store/host';
 import { MemoryKeyStore } from '../src/store/keyStore';
 import { LocalStore } from '../src/store/localStore';
 import type { MailStoreCaller } from '../src/store/mailbox';
-import { type FolderOp, type FolderPatch, type Folders, applyFolderOp, foldersOf, numbered } from '../src/store/userFolders';
+import { type FolderOp, type FolderPatch, type Folders, applyFolderOp, foldersOf, numbered, readFilter } from '../src/store/userFolders';
 import { NotSentError } from '../src/sync/network';
 import { FolderOpDispatcher, type FolderOpResult, type UserFolderApi } from '../src/sync/userFolders';
 import { type MemDb, memDb } from './store-support';
@@ -26,6 +28,14 @@ export const apiError = (status: number, code: string, message = code, over: { r
 
 export interface SeenRequest { what: string; key: string; body: unknown; ifMatch?: string | undefined }
 
+/** What the history of the server keeps of an operation. */
+interface Logged extends Operation { readonly at: string; undone: string | null }
+const parsed = (text: string | undefined) => (text === undefined ? EMPTY_DEFINITION : readFilter(text)?.definition ?? EMPTY_DEFINITION);
+/** The kinds in the order in which the first one names the operation. */
+const KINDS = [['create', 'create'], ['delete', 'delete'], ['edit', 'edit'], ['place', 'move'], ['add', 'senders'], ['close', 'senders'], ['pause', 'pause'], ['resume', 'resume'], ['pin', 'pin']] as const;
+const messagesOf = (changes: readonly Change[]) => [...new Set(changes.flatMap((c) => ('place' in c ? c.place.messages : 'close' in c ? c.close.release : [])))];
+const names = (c: Change, folder: string) => Object.values(c).some((x: { folder?: string; to?: string }) => x.folder === folder || x.to === folder);
+
 export class FakeFolderServer implements UserFolderApi {
   state: Folders = foldersOf([]);
   online = true;
@@ -42,17 +52,94 @@ export class FakeFolderServer implements UserFolderApi {
   private readonly deleted = new Map<string, { folder: UserFolder; messages: string[] }>();
   private readonly keys = new Map<string, { digest: string; answer: () => unknown }>();
   private n = 0;
+  private others = 0;
+
+  /** The history, the oldest first, and the state before it. */
+  readonly log: Logged[] = [];
+  private base: FolderState | null = null;
+  /** Reads of the history, by folder and cursor. */
+  readonly historyReads: string[] = [];
 
   /** What another device does: applied at once. */
-  other(op: FolderOp): void {
-    this.commit(op);
+  other(op: FolderOp): string {
+    this.commit(op, `other-${++this.others}`);
+    return this.log.at(-1)?.id ?? '';
   }
+
+  private meaning(): FolderState {
+    return {
+      folders: new Map(this.state.list.map((f) => [f.folder_id, { definition: parsed(f.definition), pausedAt: f.paused_at ?? null }])),
+      placements: this.state.placements, pins: this.state.pins.map((folder) => ({ folder, by: null })),
+    };
+  }
+
+  private changesOf(op: FolderOp, was: UserFolder | undefined): readonly Change[] {
+    switch (op.kind) {
+      case 'create':
+        return [{ create: { folder: op.folder, definition: parsed(op.definition) } }];
+      case 'delete':
+        return [{ delete: { folder: op.folder, pinned: was?.pin_position !== undefined } }];
+      case 'filter':
+        return [{ edit: { folder: op.folder, ...diffDefinition(parsed(was?.definition), parsed(this.folder(op.folder)?.definition)) } }];
+      case 'operation':
+        return op.changes;
+      default:
+        return [];
+    }
+  }
+
+  /** The oldest operations leave the history: they become part of its start. */
+  prune(n: number): void {
+    const gone = this.log.splice(0, n);
+    if (this.base) this.base = replay(this.base, gone.filter((o) => o.undone === null));
+  }
+
+  /** Another device, or this one, takes an operation back; the messages that may have moved. */
+  takeBack(id: string): readonly string[] {
+    const own = this.log.find((o) => o.id === id);
+    if (!own || !this.base) throw apiError(404, 'not_found', 'Not found');
+    if (own.undone !== null) return messagesOf(own.changes);
+    const next = without(this.base, this.log.filter((o) => o.undone === null), id, this.meaning());
+    own.undone = '2026-12-30T10:00:00Z';
+    this.state = {
+      ...this.state, placements: next.placements,
+      list: this.state.list.map((f) => {
+        const now = next.folders.get(f.folder_id);
+        const definition = now === undefined ? f.definition : definitionText(now.definition);
+        const paused = now?.pausedAt ?? null;
+        if (definition === f.definition && paused === (f.paused_at ?? null)) return f;
+        const { paused_at: _paused, ...rest } = f;
+        void _paused;
+        return { ...rest, definition, revision: f.revision + 1, ...(paused === null ? {} : { paused_at: paused }) };
+      }),
+    };
+    return messagesOf(own.changes);
+  }
+
+  listFolderOperations: ApiClient['listFolderOperations'] = async ({ folderId, cursor }) => {
+    if (!this.online) throw new NotSentError();
+    this.historyReads.push(`${folderId} ${cursor ?? ''}`.trim());
+    if (!this.folder(folderId)) throw apiError(404, 'not_found', 'Not found');
+    const all = this.log.filter((o) => o.changes.some((c) => names(c, folderId))).reverse();
+    const from = Number(cursor ?? 0);
+    const page = all.slice(from, from + 50);
+    return {
+      operations: page.map((o): FolderHistoryItem => ({
+        operation_id: o.id, kind: KINDS.find(([key]) => o.changes.some((c) => key in c))?.[1] ?? 'pin', message_count: messagesOf(o.changes).length, applied_at: o.at,
+        changes: JSON.stringify({ version: 1, changes: o.changes.map((c) => ('place' in c ? { place: { ...c.place, messages: [] } } : 'close' in c ? { close: { ...c.close, release: [] } } : c)) }),
+        ...(o.undone === null ? {} : { undone_at: o.undone }),
+      })),
+      ...(all.length > from + 50 ? { next_cursor: String(from + 50) } : {}),
+    };
+  };
 
   folder(id: string): UserFolder | undefined {
     return numbered(this.state).find((f) => f.folder_id === id);
   }
 
-  private commit(op: FolderOp): readonly string[] {
+  private commit(op: FolderOp, id?: string): readonly string[] {
+    const was = 'folder' in op ? this.folder(op.folder) : undefined;
+    const start = this.meaning();
     const before = new Map(numbered(this.state).map((f) => [f.folder_id, JSON.stringify(f)]));
     const r = applyFolderOp(this.state, op);
     if (r.refused !== undefined) {
@@ -61,6 +148,11 @@ export class FakeFolderServer implements UserFolderApi {
     }
     const list = numbered(r.state).map((f) => (before.get(f.folder_id) === JSON.stringify(f) ? f : { ...f, revision: f.revision + 1 }));
     this.state = { ...foldersOf(list), placements: r.state.placements };
+    const changes = this.changesOf(op, was);
+    if (changes.length > 0) {
+      this.base ??= start;
+      this.log.push({ id: id ?? (op.kind === 'create' || op.kind === 'filter' ? `made-${++this.others}` : `op-${++this.n}`), changes, at: new Date(Date.parse('2026-12-29T09:20:00Z') + (this.n + this.others) * 60_000).toISOString(), undone: null });
+    }
     return r.notPinned;
   }
 
@@ -112,7 +204,7 @@ export class FakeFolderServer implements UserFolderApi {
     const folder = this.read(folderId);
     const messages = [...this.state.placements].filter(([, to]) => to === folderId).map(([id]) => id);
     this.commit({ kind: 'delete', folder: folderId });
-    const operation_id = `op-${++this.n}`;
+    const operation_id = this.log.at(-1)?.id ?? '';
     this.deleted.set(operation_id, { folder, messages });
     return () => ({ folder_id: folderId, operation_id });
   });
@@ -124,11 +216,13 @@ export class FakeFolderServer implements UserFolderApi {
     return () => this.read(folderId);
   }, ifMatch);
 
-  /** Deletions only: the folder is back in its place, under a free name, with what lay in it and was put nowhere else since. */
+  /** A deletion: the folder is back in its place, under a free name, with what lay in it and was put nowhere else since. */
   undoFolderOperation: UserFolderApi['undoFolderOperation'] = ({ idempotencyKey, operationId }) => this.handle(`undo ${operationId}`, idempotencyKey, null, () => {
     const gone = this.deleted.get(operationId);
-    if (!gone) throw apiError(404, 'not_found', 'Not found');
+    if (!gone) return this.answerOf(operationId, this.takeBack(operationId));
     const { folder, messages } = gone;
+    const own = this.log.find((o) => o.id === operationId);
+    if (own) own.undone ??= '2026-12-30T10:00:00Z';
     if (!this.folder(folder.folder_id)) {
       const list = numbered(this.state);
       if (list.length >= 200) throw apiError(422, 'invalid_policy', 'too_many_folders');
@@ -141,19 +235,23 @@ export class FakeFolderServer implements UserFolderApi {
         placements: new Map([...messages.map((id) => [id, folder.folder_id] as const), ...this.state.placements]),
       };
     }
-    return (): FolderOperation => ({
+    return this.answerOf(operationId, messages);
+  });
+
+  private answerOf(operationId: string, messages: readonly string[]): () => FolderOperation {
+    return () => ({
       operation_id: operationId, applied_at: '2026-12-29T09:20:00Z', undone_at: '2026-12-29T09:21:00Z', skipped: [], not_pinned: [], folders: numbered(this.state),
       placements: messages.map((message_id) => {
         const placement = this.state.placements.get(message_id);
         return { message_id, ...(placement === undefined ? {} : { placement }) };
       }),
     });
-  });
+  }
 
   applyFolderOperation: UserFolderApi['applyFolderOperation'] = ({ idempotencyKey, body }) => this.handle('operation', idempotencyKey, body, () => {
     const changes = body.changes as unknown as FolderPatch[];
     const notPinned = [...this.commit({ kind: 'operation', changes })];
-    const id = `op-${++this.n}`;
+    const id = this.log.at(-1)?.id ?? '';
     const messages = changes.flatMap((c) => ('place' in c ? c.place.messages : 'close' in c ? c.close.release : []));
     return (): FolderOperation => ({
       operation_id: id, applied_at: '2026-12-29T09:20:00Z', skipped: [], not_pinned: notPinned, folders: numbered(this.state),
@@ -224,6 +322,11 @@ export function folderRoutes(net: Net, server: FakeFolderServer): void {
     route('PATCH', /^\/v1\/user-folders\/[^/]+$/, (s) => server.updateUserFolder({ idempotencyKey: key(s), folderId: id(s), body: s.body as never })),
     route('DELETE', /^\/v1\/user-folders\/[^/]+$/, (s) => server.deleteUserFolder({ idempotencyKey: key(s), folderId: id(s) })),
     route('PUT', /^\/v1\/user-folders\/[^/]+\/filter$/, (s) => server.saveUserFolderFilter({ idempotencyKey: key(s), folderId: id(s), ifMatch: s.headers.get('If-Match') ?? '', body: s.body as never })),
+    route('GET', '/v1/folder-operations', (s) => {
+      const q = new URLSearchParams(s.path.split('?')[1]);
+      const cursor = q.get('cursor');
+      return server.listFolderOperations({ folderId: q.get('folder_id') ?? '', ...(cursor === null ? {} : { cursor }) });
+    }),
     route('POST', '/v1/folder-operations', (s) => server.applyFolderOperation({ idempotencyKey: key(s), body: s.body as never })),
     route('POST', /^\/v1\/folder-operations\/[^/]+\/undo$/, (s) => server.undoFolderOperation({ idempotencyKey: key(s), operationId: id(s) })),
   );

@@ -1,6 +1,6 @@
 # End-to-end acceptance matrix
 
-> Last updated: 2026-12-30 — P25.04, P20.03
+> Last updated: 2026-12-30 — P25.09, P25.04, P20.03
 > Source: blueprint §17.2 · Owner of: the E01…E20 end-to-end acceptance scenarios and their pass conditions
 
 Early coverage so far: E04's restart-and-reconcile part runs in `verify:smoke` on web and Electron since P6.10
@@ -24,7 +24,7 @@ Passing E01–E20, or explicitly approved exceptions, is the exit gate of the Ha
 | E06 | Classification overload | New mail prioritized, pending visible, no important mail silently hidden | — |
 | E07 | All devices off | Backend classifies and attempts push; client reconnects to correct metadata | — · backend part green since P10.08: `backend/crates/service/tests/push_delivery.rs` (mock gateways); P10.13: registration over REST `backend/crates/server-api/tests/push_registration.rs`, worker gateway `backend/bin/worker/tests/wiring.rs` (due reminders), client subscription + service worker + delta reconcile once per event `apps/client/tests/push.test.ts`, `apps/client/tests/app-mail-runtimes.test.tsx` |
 | E08 | Privacy | Body, attachments and prompts absent from PostgreSQL, queues, backups, logs and traces; export and delete verified | I-06 |
-| E09 | Virtual boxes | Classification, override, Screener and the user's own folders never change provider folders, labels or flags (`backend/crates/service/tests/provider_immutability.rs`, `folder_operations.rs`, P25.04) | I-07 |
+| E09 | Virtual boxes | Classification, override, Screener and the user's own folders never change provider folders, labels or flags (`backend/crates/service/tests/provider_immutability.rs`, `folder_operations.rs`, P25.04; the client sends no mail action for a folder, its filter or an undo: `apps/client/tests/app-folder-page.test.tsx`, P25.09) | I-07 |
 | E10 | Custom box | Natural-language description, preview, clarification for ambiguous text, override applied | — |
 | E11 | No-LLM, no-rule classification | Classification path makes zero LLM calls and contains no rule-engine decision; verified by test and code review | I-05 |
 | E12 | English and Turkish | UI, search tokenization and classification quality meet targets in both languages | I-14 |

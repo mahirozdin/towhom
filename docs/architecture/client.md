@@ -1,6 +1,6 @@
 # Client architecture — one codebase, six surfaces
 
-> Last updated: 2026-12-30 — P25.08, P25.07, P25.06, P25.05, P25.02, P24.07, P24.04, P24.03, P24.01, P23.17, P22.43, P22.41, P22.37, P22.35, P22.32, P22.31, P22.30, P22.29, P22.25, P22.19, P22.17, P22.13, P22.12, P22.08, P22.07, P22.06, P22.04, P22.03, P22.02, P22.01, P21.18, P21.14, P20.18, P21.12, P21.10, P21.09, P21.03, P21.08, P21.05
+> Last updated: 2026-12-30 — P25.09, P25.08, P25.07, P25.06, P25.05, P25.02, P24.07, P24.04, P24.03, P24.01, P23.17, P22.43, P22.41, P22.37, P22.35, P22.32, P22.31, P22.30, P22.29, P22.25, P22.19, P22.17, P22.13, P22.12, P22.08, P22.07, P22.06, P22.04, P22.03, P22.02, P22.01, P21.18, P21.14, P20.18, P21.12, P21.10, P21.09, P21.03, P21.08, P21.05
 > Source: blueprint §6.1–§6.6 · Owner of: ToWhom's single TypeScript/React client, its shells, surface matrix, client rules, local storage/offline, HTML mail rendering and notifications.
 
 Related: [system overview](overview.md) · [sync](sync.md) · [data model (client SQLite schema)](data-model.md) · [threat model](../security/threat-model.md) · [performance budget](../benchmarks/performance-budget.md)
@@ -378,7 +378,7 @@ ADR: [ADR-0002 Local store: SQLite WASM/OPFS, FTS tokenizer, encryption per surf
 ## Folders
 
 ADR: [ADR-0037 A folder is a definition plus a filter that lives in ToWhom](../adr/0037-user-folders-and-filters.md) · meaning: [folders](../product/folders.md).
-**Built so far: the meaning (P25.02), the store and the queue (P25.05), what is in a folder (P25.06), folders in the sidebar (P25.07), the editor of a filter (P25.08).** The folder's page is P25.09, moving by hand P26.
+**Built so far: the meaning (P25.02), the store and the queue (P25.05), what is in a folder (P25.06), folders in the sidebar (P25.07), the editor of a filter (P25.08), a folder's page (P25.09).** Moving by hand is P26.
 
 - **`src/store/folderFilter.ts`** reads a definition of [`folder-definition.v1`](../../contracts/folder-schema/folder-definition.v1.schema.json), says whether it lets a
   message in and by which entry (`evaluate` over `mailFacts`), and whether it can take a sender (`takesSender`). `parseDefinition` reads what the server stored;
@@ -413,6 +413,11 @@ ADR: [ADR-0037 A folder is a definition plus a filter that lives in ToWhom](../a
   (`definitionOf`): a card with only senders is the list, and with "earlier mail" off the filter stays as it was before T. `FilterSentence.tsx` builds the sentence from parts, so a value is always plain text. `LocalStore.previewFolderChunk`
   tests 500 messages a step, the newest first, against the new and the present filter and writes nothing; `folderPreview.ts` runs it 150 ms after the last change, drops a run at the next change, and shows no number of an older filter
   ([measured](../benchmarks/client-perf.md#the-preview-of-a-filter-p2508)). When only mail arrived, the same filter is asked again behind what is shown. `UserFolderSource.save` says what became of the saved filter in the next moments.
+- **The page of a folder (P25.09):** `FilterLine.tsx` stands under the title, `FolderHead.tsx` has the icon and the menu (`folderMenu.ts`, one for page and sidebar). `useOwnFolders` holds the one editor there can be, also while it stands in the list
+  pane: it is drawn into an element of the line with a portal, so "Widen" changes only its frame and the unsaved filter, the half-typed value and the focus stay. What the user opens meanwhile (another list, another editor) waits until the question about unsaved
+  changes is answered. `userFolderPage` says of every row which folders have the message and whether it was put there by hand (`StoredMessage.userFolders`), from the walk itself.
+- **Changes (P25.09):** `FolderChanges.tsx` reads `GET /v1/folder-operations` a page at a time through `UserFolderSource.history` and keeps nothing; `changeText.ts` puts an operation into words from the side of one folder. Its Undo is an entry of the queue
+  ([sync](sync.md#the-queue-of-the-client-p2505)). The dialog says what came of it; when it is closed by then, a notice does.
 - **The numbers of the sidebar** are read at once after anything the user did, and at most every 2 s while a fill or a scan runs (`features/mail/countReads.ts`).
 - **A definition of a newer version** is kept byte for byte and is not `editable`. What is not known makes the smallest part around it unknown: a value its row, a row
   its card, a key of an entry that entry, a key of the filter itself or of "Except" the whole filter. Unknown lets nothing in; under "Except" it lets nothing through.

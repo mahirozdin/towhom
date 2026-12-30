@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-30 — P25.08, P25.07, P24.08, P24.07, P24.06, P24.05, P24.04, P24.02, P24.00, P22.47, P22.46, P22.44, P22.43, P22.41, P22.40, P22.38, P23.06, P22.37, P22.36, P22.35, P22.34, P22.33, P22.32, P22.31, P22.30, P22.22, P20.26, P22.21, P22.20, P22.19, P22.18, P22.17, P22.16, P22.15, P22.13, P22.12, P22.10, P20.25, P22.08, P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
+> Last updated: 2026-12-30 — P25.09, P25.08, P25.07, P24.08, P24.07, P24.06, P24.05, P24.04, P24.02, P24.00, P22.47, P22.46, P22.44, P22.43, P22.41, P22.40, P22.38, P23.06, P22.37, P22.36, P22.35, P22.34, P22.33, P22.32, P22.31, P22.30, P22.22, P20.26, P22.21, P22.20, P22.19, P22.18, P22.17, P22.16, P22.15, P22.13, P22.12, P22.10, P20.25, P22.08, P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -512,15 +512,19 @@ keyboard focus, say in which it is. The heading folds the list; the choice is ke
 absent. An open row stays while one of its folders is left, else All Inbox opens.
 **Folders** (P25.07, only on a server that keeps them) stand before those: the user's own, in the user's order, each with its icon in its colour, the name and the number of unread messages. Their hidden
 badge says "Folder", so a provider folder of the same name is told apart. "+" opens the filter editor for a new folder; it opens at once when it was made, and the focus goes to its heading.
-The "…" of a row (on hover, on focus, always without a hover and on a phone) has Edit filter (or Add filter), Rename, Icon and color, Move earlier, Move later and Delete folder. A deletion asks with the number of messages, and
+The "…" of a row (on hover, on focus, always without a hover and on a phone) has Edit filter (or Add filter), Pause filter (or Resume), Rename, Icon and color, Changes, Move earlier, Move later and Delete folder with the line "Your messages are not deleted". A deletion asks with the number of messages, and
 its notice has Undo (`Z` too). A name that cannot be one is refused in the dialog; what the server refuses later is taken back with a notice that says why. While mail is still being read or
 tested, the number says "at least" in the tooltip and to screen readers, and an empty folder says how far the scan is instead of being called empty. When another device deletes the open
 folder, the start view opens. The list works like All Inbox; archive keeps a row in it, Spam and Trash take it out. Meaning and texts: [folders](folders.md); code: `apps/client/src/features/folders/`; tests:
 `apps/client/tests/{app-folder-sidebar,folder-list-ui,folder-suggest}.test.ts*`. **The filter editor** (P25.08) is a dialog of two columns: name, look, suggestions from the name (a company whose mail is here, the subject, or no filter), the filter as one
 sentence and as cards; beside it the number of messages after saving and now, what comes in and goes out with the reason in words and a sign, and "Don't let in" for a sender. Under 960 px it is one column, on a phone the whole screen with the count over one
 button; every row and card has its own bin. Nothing is written before Save, whose button says how many come in and go out ("at least" until all mail was seen). A value in the filter and under "Except" is refused at both. `Esc` with changes asks. When another device
-changed the same condition, both versions stand there with a button each; an edit that waits for this answer is announced over the folder's list. Code: `apps/client/src/features/folders/FilterEditor.tsx`; tests:
-`apps/client/tests/{app-filter-editor,filter-draft,filter-sentence,folder-preview}.test.ts*`, `apps/client/e2e/folders.spec.ts`. At the end **Accounts** has one row per active mailbox: colour, address and
+changed the same condition, both versions stand there with a button each; an edit that waits for this answer is announced in the filter line of the folder's page. Code: `apps/client/src/features/folders/FilterEditor.tsx`; tests:
+`apps/client/tests/{app-filter-editor,filter-draft,filter-sentence,folder-preview}.test.ts*`, `apps/client/e2e/folders.spec.ts`. **The page of a folder** (P25.09): icon and name, the "…" of its row, and under them the filter as one sentence that is one
+button. It turns into the editor in the same place, with what saving would do where the list was, as rows of the same height; "Widen" takes the unsaved filter into the dialog and "Shrink" back. The foot with Save stays in view; under 20 rem for the rows the pane scrolls as a
+whole. On a phone the line also says the number of messages and its scope, and opens the whole screen. Going to another list with unsaved changes asks. Paused, a change that waits and a filter of a newer app take the line's place; the scanned part stands below it. A row says "Also in" with
+at most two names and "+n", or "Moved by hand". **Changes** lists what was done to the folder on any device, 50 a page, each with Undo; the focus stays on the row, what the undo did is said once. Undo of "Folder created" is the question of a deletion. Tests:
+`apps/client/tests/{app-folder-page.test.tsx,folder-changes.test.ts}`. At the end **Accounts** has one row per active mailbox: colour, address and
 the state of its connection in words, for the eye only when it is not connected. It has no folders and no number, and opens the details of the sync.
 While more is below, a line and a shade lie over the lower edge of the tree. Counts of
 mail are unread messages, counts of the other lists their entries; Starred and Sent have none. Above 99 a count reads "99+", and screen readers

@@ -4,9 +4,13 @@
 // phone one column over a foot that stays. Nothing is written before Save. Then the name and the look go as settings, the filter as
 // one saved filter with what the user started from; where another device changed the same condition, both stand here until the user
 // chooses. Its own chunk of the mail area.
-import { type FormEvent, type MouseEvent, useEffect, useId, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react';
-import { flushSync } from 'react-dom';
+// P25.09: on the folder's page it stands in the place of the filter line and the list (`frame` 'place'), without the name. "Widen" takes
+// the same unsaved state into the dialog, "Shrink" brings it back. When the user goes to another list, unsaved changes ask first.
+import { type FocusEvent, type FormEvent, type KeyboardEvent, type MouseEvent, useEffect, useId, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react';
+import { createPortal, flushSync } from 'react-dom';
 import { newDraftId } from '../../composer/draftId';
+import { currentAppearance, rowHeight, subscribeAppearance } from '../../design/appearance';
+import { useBack } from '../../design/back';
 import { Dialog } from '../../design/controls/Dialog';
 import { Field, FieldError } from '../../design/controls/Field';
 import { IconButton } from '../../design/controls/IconButton';
@@ -14,10 +18,10 @@ import { Notice } from '../../design/controls/Notice';
 import { foldersCss } from '../../design/css/folders';
 import { Icon } from '../../design/Icon';
 import { check, x as cross } from '../../design/icons/entry';
-import { atSign, chevronDown, circlePause, folder as folderIcon, funnel, trash2, type as letters } from '../../design/icons/mail';
+import { atSign, chevronDown, circlePause, folder as folderIcon, funnel, maximize2, minimize2, trash2, type as letters } from '../../design/icons/mail';
 import { installStyles } from '../../design/install';
 import { useT } from '../../i18n/I18nProvider';
-import { type FolderDefinition, EMPTY_DEFINITION, FILTER_FIELDS, FOLDER_LIMITS, definitionText } from '../../store/folderFilter';
+import { type FolderDefinition, type Sender, EMPTY_DEFINITION, FILTER_FIELDS, FOLDER_LIMITS, definitionText } from '../../store/folderFilter';
 import { type MergeConflict, edit, mergeDefinition } from '../../store/folderOperations';
 import type { MailStoreCaller } from '../../store/mailbox';
 import { type FolderOp, type FolderRefusal, type QueuedFolderOp, type UserFolderView, mergedFilter, readFilter } from '../../store/userFolders';
@@ -28,9 +32,11 @@ import { type DraftProblem, type FilterDraft, NO_FILTER, changeDraft, definition
 import { folderShape } from './folderLook';
 import { type FolderFields, LookChoices } from './FolderNameForm';
 import { useFolderPreview } from './folderPreview';
-import { PreviewCount, PreviewPane, amount, counted } from './PreviewPane';
+import { amount, counted } from './counts';
+import { PreviewCount, PreviewPane } from './PreviewPane';
 import { nameProblem, refusalText } from './refusals';
 import { suggestDomain } from './suggest';
+import { TypedContext, type TypedFields } from './ValueInput';
 
 // Before the editor renders: this module is loaded right before it (P22.01).
 installStyles('folders', foldersCss);
@@ -55,6 +61,16 @@ export interface FilterEditorProps {
   onRemove(folder: UserFolderView): void;
   /** Closes; a folder that was just made opens. */
   onClose(made?: string): void;
+  /** Where it stands: over the page, in it, or nowhere because the user went on (then it asks, or closes). */
+  frame?: 'dialog' | 'place' | 'away';
+  /** The place in the page; null while that is not on the screen. */
+  slot?: HTMLElement | null;
+  /** Omitted: it has the one frame. `wide`: the dialog. */
+  onFrame?: ((wide: boolean) => void) | undefined;
+  /** The user keeps editing: back to the folder. */
+  onReturn?(): void;
+  /** Opens a message of the preview in the reader. */
+  onMessage?(messageId: string): void;
 }
 
 const NEW_FOLDER: FolderFields = { name: '', icon: 'folder', color: 0 };
@@ -88,7 +104,7 @@ function start(now: string | undefined, edits: readonly { readonly base: string;
 
 type Failure = { readonly kind: 'refused'; readonly code: FolderRefusal } | { readonly kind: 'busy'; readonly id: string } | { readonly kind: 'conflict' | 'full' | 'big' };
 
-export function FilterEditor({ store, source, folder, opened, kept, accounts, version, change, onSaved, onRemove, onClose }: FilterEditorProps) {
+export function FilterEditor({ store, source, folder, opened, kept, accounts, version, change, onSaved, onRemove, onClose, frame = 'dialog', slot = null, onFrame, onReturn, onMessage }: FilterEditorProps) {
   const t = useT();
   const id = useId();
   const phone = usePhone();
@@ -179,15 +195,56 @@ export function FilterEditor({ store, source, folder, opened, kept, accounts, ve
     if (document.activeElement?.matches('.value-input')) closer.current?.focus();
     setLeaving(true);
   };
+  // a folder that went away with unsaved changes has no page any more: the dialog says so
+  const at = frame !== 'dialog' && gone && dirty ? 'dialog' : frame;
+  const leftClean = at === 'away' && !dirty;
+  const closed = useRef(onClose);
+  useEffect(() => {
+    closed.current = onClose;
+  });
+  useEffect(() => {
+    if (leftClean) closed.current();
+  }, [leftClean]);
+  useBack(at === 'place' && slot !== null, leave);
+  const [typed] = useState<TypedFields>(() => new Map());
+  /** The field that had the focus last, by its row. */
+  const lastField = useRef<string | null>(null);
+  const here = at === 'dialog' || (at === 'place' && slot !== null);
+  const stood = useRef(here ? at : null);
+  const started = useRef(false);
+  useEffect(() => {
+    if (!here) {
+      stood.current = null;
+      return;
+    }
+    const before = stood.current;
+    stood.current = at;
+    if (at === 'dialog' && (before === 'dialog' || before === null)) return; // a dialog takes its focus itself
+    if (before === at && started.current) return;
+    started.current = true;
+    const find = (s: string) => panel.current?.querySelector<HTMLElement>(s);
+    // after the dialog put the focus on its first field
+    queueMicrotask(() => {
+      const field = lastField.current === null ? null : find(`[data-value-input="${lastField.current}"]`);
+      if (field instanceof HTMLInputElement) field.setSelectionRange(field.value.length, field.value.length);
+      (field ?? (before === null || before === at ? find('.filter-question button, .value-input, .filter-add') : null) ?? find('[data-action="filter-frame"]'))?.focus();
+    });
+  }, [at, here]);
+  const appearance = useSyncExternalStore(subscribeAppearance, currentAppearance, currentAppearance);
+  const row = useMemo(() => (appearance ? rowHeight() : 0), [appearance]);
+  const stay = () => {
+    setLeaving(false);
+    if (at === 'away') onReturn?.();
+  };
   const refuse = (say: () => void) => {
     busy.current = false;
     flushSync(() => {
       setSaving(false);
       say();
     });
-    const at = panel.current?.querySelector<HTMLElement>('[aria-invalid="true"], .filter-question button');
-    (at ?? panel.current?.querySelector<HTMLElement>('.filter-failure button'))?.focus();
-    at?.scrollIntoView?.({ block: 'nearest' });
+    const wrong = panel.current?.querySelector<HTMLElement>('[aria-invalid="true"], .filter-question button');
+    (wrong ?? panel.current?.querySelector<HTMLElement>('.filter-failure button'))?.focus();
+    wrong?.scrollIntoView?.({ block: 'nearest' });
   };
   /** Both sides changed a condition: what the folder has now, with the questions. */
   const ask = async (mine: { readonly base: string; readonly definition: string }, waiting: readonly string[]) => {
@@ -295,9 +352,61 @@ export function FilterEditor({ store, source, folder, opened, kept, accounts, ve
     </span>
   ) : null;
   const count = <PreviewCount preview={preview} isNew={folder === null} className="preview-count" />;
+  const conditions = (
+    <section className="folder-editor-section" aria-labelledby={`${id}-filter`}>
+      <div className="folder-editor-heading">
+        <h3 id={`${id}-filter`}><Icon of={funnel} small />{t('folders.filter.title')}</h3>
+        {onFrame && !gone && !phone ? (
+          <button type="button" className="btn btn-quiet" data-action="filter-frame" onClick={() => onFrame(at === 'place')}><Icon of={at === 'place' ? maximize2 : minimize2} small />{t(at === 'place' ? 'folders.frame.widen' : 'folders.frame.shrink')}</button>
+        ) : null}
+      </div>
+      <FilterSentence definition={definition} accountName={words} />
+      {!editable ? <Notice>{t('folders.newer')}</Notice> : offered.length === 0 ? null : (
+        <>
+          <FilterCards draft={draft} change={change1} fields={offered} accounts={accounts} problem={problem} conflicts={conflicts} onAnswer={answer} />
+          <label className="check-row folder-editor-past">
+            <input type="checkbox" className="checkbox" data-action="earlier-mail" checked={draft.earlier} disabled={isBlank(draft) && draft.except.length === 0 && !changed} onChange={(e) => change1({ type: 'earlier', on: e.currentTarget.checked })} />
+            <span>{t('folders.past')}<small className="muted">{t('folders.past.hint')}</small></span>
+          </label>
+        </>
+      )}
+    </section>
+  );
+  const trouble = said === null || failure === null ? null : (
+    <div className="filter-failure">
+      <FieldError id={`${id}-failure`}>{said}</FieldError>
+      {failure.kind === 'busy' ? <button type="button" className="btn btn-secondary" data-action="folder-again" onClick={() => guarded(async () => ended(await source.retry(failure.id), text))}>{t('folders.wrong.again')}</button> : null}
+    </div>
+  );
+  const refuseSender = editable && offered.includes('from') ? (sender: Sender, listed: boolean) => change1({ type: 'refuse', sender, listed, id: newDraftId() }) : null;
+  const noteField = (e: FocusEvent<HTMLElement>) => {
+    lastField.current = e.target.dataset['valueInput'] ?? lastField.current;
+  };
+  const place = (
+    <section className="filter-place" aria-label={t('folders.filter.title')} onKeyDown={(e: KeyboardEvent<HTMLElement>) => {
+      if (e.key !== 'Escape' || e.defaultPrevented) return;
+      e.preventDefault();
+      leave();
+    }}>
+      <form ref={panel} id={`${id}-form`} className="filter-place-form" onSubmit={submit} onMouseDown={holdFocus} onFocus={noteField} noValidate>
+        {conditions}
+        {trouble}
+        <div className="filter-place-foot">
+          {canPause && folder?.filtered ? <button type="button" className="btn btn-quiet" data-action="folder-pause" onClick={pause}><Icon of={circlePause} small />{t(folder.pausedAt === null ? 'folders.filter.pause' : 'folders.filter.resume')}</button> : null}
+          <span className="spacer" />
+          <button type="button" className="btn btn-secondary" data-action="folder-cancel" disabled={saving} onClick={leave}>{t('folders.form.cancel')}</button>
+          <button type="submit" className="btn btn-primary" data-action="folder-save" aria-busy={saving}>{button}</button>
+        </div>
+      </form>
+      <div className="filter-place-list">
+        {count}
+        <PreviewPane preview={preview} definition={shown} isNew={false} accounts={accounts} onRefuse={refuseSender} inPlace={{ height: row, open: (messageId) => onMessage?.(messageId) }} />
+      </div>
+    </section>
+  );
   return (
-    <>
-      <Dialog title={t(isNew ? 'folders.new' : 'folders.edit')} className="folder-editor" described={false} busy={saving} onClose={leave} actions={(
+    <TypedContext value={typed}>
+      {at === 'place' && slot !== null ? createPortal(place, slot) : at !== 'dialog' ? null : <Dialog title={t(isNew ? 'folders.new' : 'folders.edit')} className="folder-editor" described={false} busy={saving} onClose={leave} actions={(
         <>
           {phone ? count : more ?? <p className="filter-hint folder-editor-lives">{t('folders.lives')}</p>}
           {phone ? null : <button type="button" className="btn btn-secondary" data-action="folder-cancel" disabled={saving} onClick={leave}>{t('folders.form.cancel')}</button>}
@@ -305,7 +414,7 @@ export function FilterEditor({ store, source, folder, opened, kept, accounts, ve
         </>
       )}>
         <IconButton ref={closer} icon={cross} className="folder-editor-close" data-action="folder-close" label={t('folders.close')} tooltip={phone ? 'start' : 'end'} onClick={leave} />
-        <form ref={panel} id={`${id}-form`} className="folder-editor-scroll" onSubmit={submit} onMouseDown={holdFocus} noValidate>
+        <form ref={panel} id={`${id}-form`} className="folder-editor-scroll" onSubmit={submit} onMouseDown={holdFocus} onFocus={noteField} noValidate>
           <div className="folder-editor-filter">
             {gone ? <Notice tone="warning">{t('folders.gone')}</Notice> : null}
             <div className="folder-editor-name">
@@ -348,37 +457,20 @@ export function FilterEditor({ store, source, folder, opened, kept, accounts, ve
                 })}
               </div>
             ) : null}
-            <section className="folder-editor-section" aria-labelledby={`${id}-filter`}>
-              <h3 id={`${id}-filter`}><Icon of={funnel} small />{t('folders.filter.title')}</h3>
-              <FilterSentence definition={definition} accountName={words} />
-              {!editable ? <Notice>{t('folders.newer')}</Notice> : offered.length === 0 ? null : (
-                <>
-                  <FilterCards draft={draft} change={change1} fields={offered} accounts={accounts} problem={problem} conflicts={conflicts} onAnswer={answer} />
-                  <label className="check-row folder-editor-past">
-                    <input type="checkbox" className="checkbox" data-action="earlier-mail" checked={draft.earlier} disabled={isBlank(draft) && draft.except.length === 0 && !changed} onChange={(e) => change1({ type: 'earlier', on: e.currentTarget.checked })} />
-                    <span>{t('folders.past')}<small className="muted">{t('folders.past.hint')}</small></span>
-                  </label>
-                </>
-              )}
-            </section>
+            {conditions}
             {phone ? more : null}
           </div>
           <section className="folder-editor-preview" aria-label={t('folders.preview')}>
             {phone ? <h3>{t('folders.preview')}</h3> : count}
-            <PreviewPane preview={preview} definition={shown} isNew={folder === null} accounts={accounts} onRefuse={editable && offered.includes('from') ? (sender, listed) => change1({ type: 'refuse', sender, listed, id: newDraftId() }) : null} />
+            <PreviewPane preview={preview} definition={shown} isNew={folder === null} accounts={accounts} onRefuse={refuseSender} />
           </section>
-          {said === null || failure === null ? null : (
-            <div className="filter-failure">
-              <FieldError id={`${id}-failure`}>{said}</FieldError>
-              {failure.kind === 'busy' ? <button type="button" className="btn btn-secondary" data-action="folder-again" onClick={() => guarded(async () => ended(await source.retry(failure.id), text))}>{t('folders.wrong.again')}</button> : null}
-            </div>
-          )}
+          {trouble}
         </form>
-      </Dialog>
-      {leaving ? (
-        <Dialog title={t('folders.unsaved')} role="alertdialog" onClose={() => setLeaving(false)} actions={(
+      </Dialog>}
+      {leaving || (at === 'away' && dirty) ? (
+        <Dialog title={t('folders.unsaved')} role="alertdialog" onClose={stay} actions={(
           <>
-            <button type="button" className="btn btn-secondary" data-autofocus="" data-action="folder-keep" onClick={() => setLeaving(false)}>{t('folders.unsaved.keep')}</button>
+            <button type="button" className="btn btn-secondary" data-autofocus="" data-action="folder-keep" onClick={stay}>{t('folders.unsaved.keep')}</button>
             <button type="button" className="btn btn-danger" data-action="folder-discard" onClick={() => {
               flushSync(() => setLeaving(false)); // the focus goes back into the editor first, and from there to what opened it
               onClose();
@@ -386,6 +478,6 @@ export function FilterEditor({ store, source, folder, opened, kept, accounts, ve
           </>
         )} />
       ) : null}
-    </>
+    </TypedContext>
   );
 }

@@ -42,6 +42,7 @@ export const mailOpen: IconShape = { shapes: [['path', { d: 'M21.2 8.4c.5.38.8.9
 export const mailX: IconShape = { shapes: [['path', { d: 'M22 12.532V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h8.792' }], ['path', { d: 'm22 7-8.991 5.727a2 2 0 0 1-2.009 0L2 7' }], ['path', { d: 'm16.5 16.5 5 5' }], ['path', { d: 'm21.5 16.5-5 5' }]] };
 export const maximize2: IconShape = { shapes: [['path', { d: 'M15 3h6v6' }], ['path', { d: 'm21 3-7 7' }], ['path', { d: 'm3 21 7-7' }], ['path', { d: 'M9 21H3v-6' }]] };
 export const menu: IconShape = { shapes: [['path', { d: 'M4 5h16' }], ['path', { d: 'M4 12h16' }], ['path', { d: 'M4 19h16' }]] };
+export const minimize2: IconShape = { shapes: [['path', { d: 'm14 10 7-7' }], ['path', { d: 'M20 10h-6V4' }], ['path', { d: 'm3 21 7-7' }], ['path', { d: 'M4 14h6v6' }]] };
 export const minus: IconShape = { shapes: [['path', { d: 'M5 12h14' }]] };
 export const monitorSmartphone: IconShape = { shapes: [['path', { d: 'M10 14v4' }], ['path', { d: 'M18 5a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h7' }], ['path', { d: 'M7 18h4' }], ['rect', { x: '15', y: '9', width: '7', height: '12', rx: '2' }]] };
 export const octagonAlert: IconShape = { shapes: [['path', { d: 'M12 16h.01' }], ['path', { d: 'M12 8v4' }], ['path', { d: 'M15.312 2a2 2 0 0 1 1.414.586l4.688 4.688A2 2 0 0 1 22 8.688v6.624a2 2 0 0 1-.586 1.414l-4.688 4.688a2 2 0 0 1-1.414.586H8.688a2 2 0 0 1-1.414-.586l-4.688-4.688A2 2 0 0 1 2 15.312V8.688a2 2 0 0 1 .586-1.414l4.688-4.688A2 2 0 0 1 8.688 2z' }]] };

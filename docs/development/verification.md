@@ -1,6 +1,6 @@
 # Verification
 
-> Last updated: 2026-12-30 — P25.08, P25.07, P25.02, P24.08, P23.09, P23.04, P22.33, P23.05, P23.01, P22.26, P22.24, P20, P22.11, P22.09, P22.08, P17.37, P21.01, P20.13, P20.03, P17.26, P17.36, P17.35, P17.34, P17.31, P17.30, P16.29, P17.12, P16.23, P14.25, P17.03, P17.06, P17.05, P17.02, P17.01, P16.10, P14.12, P12.09, P16.01
+> Last updated: 2026-12-30 — P25.09, P25.08, P25.07, P25.02, P24.08, P23.09, P23.04, P22.33, P23.05, P23.01, P22.26, P22.24, P20, P22.11, P22.09, P22.08, P17.37, P21.01, P20.13, P20.03, P17.26, P17.36, P17.35, P17.34, P17.31, P17.30, P16.29, P17.12, P16.23, P14.25, P17.03, P17.06, P17.05, P17.02, P17.01, P16.10, P14.12, P12.09, P16.01
 > Source: project system ([ADR-0016](../adr/0016-project-system.md), [ADR-0018](../adr/0018-ci-self-hosted-manual-local-merge-gate.md)) · Owner of: verification layers K1–K4, the merge gate, the run test and the status of every machine-enforced gate
 
 A rule that only a document states is a wish; a gate enforces it. Every invariant in [AGENTS.md](../../AGENTS.md)
@@ -138,7 +138,7 @@ P11.08 the attachment explorer and contacts (sandboxed preview, sniff check, exe
 history; the browser-download scenario runs in the three browsers only); since P11.09 the connection / sync health and the
 offline scope (offline, server outage, Retry now, reconnect sends the waiting changes, provider outage, scope narrowing
 removes local copies only, EN + TR); since P11.18 the UX-01 Important/Unified Inbox (account filter, "Why important?"),
-UX-02 provider folders and pane layouts, since P25.08 the filter editor of a folder (`folders.spec.ts`), and UX-03 reader (thread, real sender and Reply-To) scenarios, whose visual
+UX-02 provider folders and pane layouts, since P25.08 the filter editor of a folder and since P25.09 its page (`folders.spec.ts`), and UX-03 reader (thread, real sender and Reply-To) scenarios, whose visual
 baselines stay Chromium-only in the default config; since P12.09 the E01 journeys — sign-in, connecting an iCloud mailbox and sign-out in
 the shipped app, read → compose → send on the mail harness; since P20.03 the persisted session (reload, offline reload,
 one active tab) in the three browsers — with each surface's reported capabilities checked against

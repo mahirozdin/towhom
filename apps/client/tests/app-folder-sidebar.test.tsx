@@ -329,7 +329,7 @@ describe('the sidebar', () => {
     await a.until(() => a.q('[data-section="folders"] h2')?.textContent === 'Klasörler');
     expect(a.q('[data-section="folders"] h2')?.textContent).toBe('Klasörler');
     await a.press('li:has([data-user-folder="F"]) [data-action="folder-more"]');
-    expect([...a.el.querySelectorAll('.menu-item')].map((x) => x.textContent)).toEqual(['Filtre ekle', 'Yeniden adlandır', 'Simge ve renk', 'Geriye al', 'Klasörü sil']);
+    expect([...a.el.querySelectorAll('.menu-item')].map((x) => x.textContent)).toEqual(['Filtre ekle', 'Yeniden adlandır', 'Simge ve renk', 'Değişiklikler', 'Geriye al', 'Klasörü silİletileriniz silinmez']);
     await a.press('[data-menu-item="delete"]');
     await a.shown('[role="alertdialog"]');
     expect(a.q('[role="alertdialog"] h2')?.textContent).toBe('Firma klasörü silinsin mi?');

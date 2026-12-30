@@ -5,6 +5,8 @@
 //   * a folder with the first suggestion takes at most four actions of the keyboard after "+";
 //   * at four widths, in both languages, light and dark, and with text at 150 %: nothing is wider than its box, the foot is in view, axe finds
 //     nothing serious, and the focus stays in the dialog and goes back to what opened it;
+//   * the page of a folder (P25.09, row 13): the filter is edited in place, widened and brought back with the focus on the same field, and the
+//     changes are read, all by keyboard; a low window scrolls to the foot;
 //   * "Don't let in" is reached by keyboard and seen when its row has the focus.
 import AxeBuilder from '@axe-core/playwright';
 import { expect, type Page } from '@playwright/test';
@@ -38,6 +40,17 @@ const faults = (page: Page) => page.evaluate(() => {
   if (!foot || foot.top < 0 || foot.bottom > innerHeight + 1 || foot.right > innerWidth + 1) out.push('the foot is not in view');
   return out;
 });
+
+/** What is wrong with the page of a folder in the list pane as it stands. */
+const pageFaults = (page: Page) => page.evaluate(() => {
+  const out: string[] = [];
+  if (document.documentElement.scrollWidth > innerWidth) out.push(`the page is ${document.documentElement.scrollWidth} px wide`);
+  for (const s of ['.mail-list', '.folder-filter', '.filter-line', '.filter-place', '.filter-place-form', '.filter-card', '.filter-place-list', '.inbox', '.change-list', '.dialog']) {
+    for (const el of document.querySelectorAll<HTMLElement>(s)) if (el.scrollWidth > el.clientWidth + 1) out.push(`${s} holds ${el.scrollWidth} px in ${el.clientWidth}`);
+  }
+  return out;
+});
+const isIn = (page: Page, selector: string) => page.evaluate((s) => document.activeElement?.closest(s) !== null, selector);
 
 export const SCENARIOS: Scenario[] = [
   {
@@ -84,6 +97,62 @@ export const SCENARIOS: Scenario[] = [
       expect(errors).toEqual([]);
     },
   },
+  ...(['en', 'tr'] as const).map((locale, i): Scenario => ({
+    name: `the page of a folder by keyboard in ${locale}: the filter in place, widened and back, the changes, at 1440, 1024 and 390 px (P25.09)`,
+    run: async (page, url) => {
+      for (const [n, [width, height]] of ([[1440, 900], [1024, 768], [390, 844]] as const).entries()) {
+        await page.setViewportSize({ width, height });
+        const errors = await open(page, url(`?folders=1&locale=${locale}&textScale=${n % 2 === i ? '1.5' : '1'}${n === 1 ? '&density=compact' : ''}${n === 2 ? '&theme=dark' : ''}`));
+        const at = `${width} ${locale}`;
+        const enter = async (selector: string) => {
+          await page.locator(selector).focus();
+          await page.keyboard.press('Enter');
+        };
+        if (width < 640) await enter('[data-action="boxes"]');
+        await enter('[data-user-folder="uf-1"]');
+        await expect(page.locator('button.filter-line')).toBeVisible();
+        expect(await pageFaults(page), at).toEqual([]);
+        expect(await serious(page), at).toEqual([]);
+        await enter('.filter-line');
+        const own = width < 640 ? '.folder-editor' : '.filter-place';
+        await expect(page.locator(`${own} .preview-row`).first()).toBeVisible();
+        expect(await isIn(page, own), at).toBe(true);
+        if (width >= 640) {
+          await expect(page.locator('.preview-row').first()).toHaveCSS('height', `${await page.locator('.preview-row').first().evaluate((el) => (el as HTMLElement).style.height)}`);
+          await enter('.filter-place [data-action="add-value"]');
+          await page.keyboard.type('ayse@firma.example');
+          await page.keyboard.press('Enter');
+          await page.keyboard.type('zeyn');
+          expect(await pageFaults(page), `${at}, in place`).toEqual([]);
+          expect(await serious(page), `${at}, in place`).toEqual([]);
+          const field = page.locator('.value-input:focus');
+          await enter('[data-action="filter-frame"]');
+          await expect(page.locator('.folder-editor')).toBeVisible();
+          await expect(field).toHaveValue('zeyn');
+          await enter('[data-action="filter-frame"]');
+          await expect(page.locator('.filter-place')).toBeVisible();
+          await expect(field).toHaveValue('zeyn');
+          // the foot can be reached and seen, however little height is left
+          await page.locator('.filter-place [data-action="folder-save"]').focus();
+          await expect(page.locator('.filter-place [data-action="folder-save"]')).toBeInViewport({ ratio: 1 });
+          await page.keyboard.press('Escape');
+          await expect(page.locator('[data-action="folder-keep"]')).toBeFocused();
+          await enter('[data-action="folder-discard"]');
+        } else await page.keyboard.press('Escape');
+        await expect(page.locator('button.filter-line')).toBeFocused();
+        await enter('[data-action="folder-page-more"]');
+        await page.keyboard.press('End');
+        for (let k = 0; k < 8 && !(await page.evaluate(() => (document.activeElement as HTMLElement).dataset['menuItem'] === 'changes')); k++) await page.keyboard.press('ArrowUp');
+        await page.keyboard.press('Enter');
+        await expect(page.locator('.change-row')).toHaveCount(4);
+        await expect(page.locator('[data-action="changes-close"]')).toBeFocused();
+        expect(await pageFaults(page), `${at}, changes`).toEqual([]);
+        await page.keyboard.press('Escape');
+        await expect(page.locator('[data-action="folder-page-more"]')).toBeFocused();
+        expect(errors).toEqual([]);
+      }
+    },
+  })),
   ...(['en', 'tr'] as const).map((locale, i): Scenario => ({
     name: `1440, 1024, 800 and 390 px in ${locale}: no overflow, the foot in view, axe clean, the focus inside and back`,
     run: async (page, url) => {

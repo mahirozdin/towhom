@@ -1,6 +1,6 @@
 # P25 — Folders and filters: task specifications
 
-> Last updated: 2026-12-30 — P25.08, P25.07, P25.06, P25.05, P25.04, P25.03, P25.02, P25.01, P24.00
+> Last updated: 2026-12-30 — P25.09, P25.08, P25.07, P25.06, P25.05, P25.04, P25.03, P25.02, P25.01, P24.00
 > Source: owner-approved plan of 2026-12-29 (stage 2); [ADR-0037](../../adr/0037-user-folders-and-filters.md); [folders](../../product/folders.md); code reading at `5ab2953c` · Owner of: the task specifications P25.01–P25.09, the order and shape of their code, and the measures of the folder list, the filter editor and the folder page
 
 P25 lets a user create a folder, write its filter and open it. The meaning, the [scenarios](../../product/folders.md#scenarios) and the [texts](../../product/folders.md#texts)
@@ -722,17 +722,11 @@ mailbox of 20,000 messages. **They can be run when this task is done, and the ow
 | Delete dialog | 448 px, `role="alertdialog"`, focus on Cancel; Delete is an outlined `danger` button |
 | Phone | Line at least 44 px with the sentence, the count and its scope below; "Edit" opens the full-screen editor, never the editor in place |
 
-**New texts.** They move to [folders](../../product/folders.md#texts) with the commit that uses them.
+**Texts.** They stand in [folders](../../product/folders.md#folder-page-strip-and-row).
 
-| Where | English | Turkish |
-|---|---|---|
-| Title | Changes in {folder} | {folder} klasöründeki değişiklikler |
-| Buttons | Widen · Edit | Büyüt · Düzenle |
-| Changes, entries | {value} added · {value} removed · {value} added to Except | {value} eklendi · {value} çıkarıldı · {value} Hariç bölümüne eklendi |
-| Changes, other | Folder created · Condition changed · Filter paused · Filter resumed · {count} messages moved here | Klasör oluşturuldu · Koşul değişti · Filtre durduruldu · Filtre yeniden başlatıldı · Buraya {count} ileti taşındı |
-| Changes, state | Undone · No changes in the last {days} days. · Older changes can't be undone. | Geri alındı · Son {days} günde değişiklik yok. · Daha eski değişiklikler geri alınamaz. |
-| Changes, offline | The list of changes needs a connection. | Değişiklik listesi için bağlantı gerekir. |
-| Menu, delete | Your messages are not deleted | İletileriniz silinmez |
+- **As built:** [DESIGN] **"Shrink"** is the way back from the dialog to the page. [DESIGN] **Undo of "Folder created"** asks as a deletion does and has the deletion's own Undo, because the folder goes. [DESIGN] **An undo goes through the queue**, so a lost answer never
+  undoes twice; a press right before the connection goes is sent later and told by a notice. A change of a filter that is undone counts only the messages that stay: how many follow the filter is not known at that moment. [DESIGN] **The label column is 92 px**, not 76: "Gönderen"
+  does not fit beside its arrow. The foot of the editor in place sticks to the lower edge. A row of the preview opens its message in the reader. The menu of the sidebar opens the editor as a dialog, also over the page. The count and its scope stand in the line on a phone only.
 
 **Out of scope.** The bell and "Why here?" (P27), dragging and the text about it, the strip (P26).
 

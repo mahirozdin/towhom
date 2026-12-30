@@ -1,9 +1,9 @@
 # Folders, filters and Primary
 
-> Last updated: 2026-12-30 — P25.08, P25.07, P25.01, P24.00
+> Last updated: 2026-12-30 — P25.09, P25.08, P25.07, P25.01, P24.00
 > Source: owner decisions 2026-12-29 (KR46–KR51), [ADR-0037](../adr/0037-user-folders-and-filters.md), [ADR-0038](../adr/0038-gmail-tabs-as-provider-facts.md) · Owner of: folders of the user, filters, Primary, pins and the question after a move: their meaning, scenarios and texts
 
-**Status: partly built.** Phases P24–P27 build it. The sidebar has folders since P25.07 ([UX](ux.md), UX-02): make, rename, icon and color, order, delete, open. The filter is written in an editor that shows what comes in and goes out before it is saved (P25.08). There is no page of the folder yet (P25.09) and no move by hand (P26). Where data lives, where membership is computed,
+**Status: folders and filters are built (P25); Primary, pins and moving by hand are not (P26).** Phases P24–P27 build it. The sidebar has folders since P25.07 ([UX](ux.md), UX-02): make, rename, icon and color, order, delete, open. The filter is written in an editor that shows what comes in and goes out before it is saved (P25.08). The folder has its page with the filter, its states and its changes (P25.09). There is no move by hand yet (P26) and no "Why here?" (P27). Where data lives, where membership is computed,
 how undo works and all limits are in [ADR-0037](../adr/0037-user-folders-and-filters.md). Values marked [PROPOSED] can change without a new decision.
 
 ## The rule in three sentences
@@ -279,6 +279,10 @@ Every text in English and Turkish (I-14). The word is **filter / filtre**; the u
 | Paused | Filter paused. New messages don't come here. · Resume | Filtre durduruldu, yeni iletiler gelmiyor. · Yeniden başlat |
 | Delete | Delete the folder {folder}? The folder and its filter are deleted. {count} messages are not deleted; they go back where they were. | {folder} klasörü silinsin mi? Klasör ve filtresi silinir. {count} ileti silinmez, eski yerine döner. |
 | Deleted | {folder} deleted · Undo | {folder} klasörü silindi · Geri al |
+| Menu, delete | Your messages are not deleted | İletileriniz silinmez |
+| Filter line | Edit · Add filter | Düzenle · Filtre ekle |
+| Frame of the editor | Widen · Shrink | Büyüt · Küçült |
+| Badges in place | Comes in · Goes out | Girecek · Çıkacak |
 | Empty, no filter | {folder} is empty. Move a message here, or add a filter and matching messages come by themselves. | {folder} klasörü boş. Buraya bir ileti taşıyın ya da filtre ekleyin; uyan iletiler kendiliğinden gelir. |
 | Empty, filter | No message matches this filter yet. | Bu filtreye uyan ileti henüz yok. |
 | Scanning | Still scanning: {done} of {total} messages | Henüz taranıyor: {total} iletinin {done} tanesi tarandı |
@@ -292,6 +296,14 @@ Every text in English and Turkish (I-14). The word is **filter / filtre**; the u
 | Why, by hand | Moved by hand | Elle taşındı |
 | Correct it | Don't put this sender here anymore | Bu gönderici artık gelmesin |
 | Row | Also in {folder} | {folder} klasöründe de var |
+| Row, by hand | Moved by hand | Elle taşındı |
+| Changes, title | Changes in {folder} | {folder} klasöründeki değişiklikler |
+| Changes, entries | {value} added · {value} removed · {value} added to Except | {value} eklendi · {value} çıkarıldı · {value} Hariç bölümüne eklendi |
+| Changes, other | Folder created · Folder deleted · Condition changed · Filter paused · Filter resumed · {count} messages moved here · Folder pinned · A change this version doesn't know | Klasör oluşturuldu · Klasör silindi · Koşul değişti · Filtre durduruldu · Filtre yeniden başlatıldı · Buraya {count} ileti taşındı · Klasör sabitlendi · Bu sürümün tanımadığı bir değişiklik |
+| Changes, state | Undone · No changes in the last {days} days. · Older changes can't be undone. · Reading the changes… · Show older changes | Geri alındı · Son {days} günde değişiklik yok. · Daha eski değişiklikler geri alınamaz. · Değişiklikler okunuyor… · Daha eski değişiklikleri göster |
+| Changes, trouble | The list of changes needs a connection. · The changes could not be read. | Değişiklik listesi için bağlantı gerekir. · Değişiklikler okunamadı. |
+| Changes, undo | Undo: {change} · It is undone as soon as there is a connection. · The change to the folder {folder} was not undone. | Geri al: {change} · Bağlantı gelince geri alınacak. · {folder} klasöründeki değişiklik geri alınamadı. |
+| Changes, undone | Filter change undone. · Undone. {count} messages you moved later stay where they are. | Filtre değişikliği geri alındı. · Geri alındı. Sonradan taşıdığınız {count} ileti yerinde kaldı. |
 | Row in Primary | Folder: {folder} | Klasör: {folder} |
 | Strip | Primary and pinned folders · {n} more · unread messages: {count} | Birincil ve sabit klasörler · Diğer {n} · okunmamış ileti: {count} |
 | Pin button | Pin {folder} · Unpin {folder} | {folder} klasörünü sabitle · {folder} klasörünün sabitlemesini kaldır |

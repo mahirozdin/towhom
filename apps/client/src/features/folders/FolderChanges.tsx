@@ -1,0 +1,109 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// "Changes" of a folder (P25.09): what was done to it here and on other devices, the newest first, each with its Undo, as far back as
+// the server keeps it. The list lives on the server only, so it needs a connection. An undone one stays, marked. What an undo did
+// stands under the title, announced once. The creation is taken back by deleting the folder, which asks first and has its own Undo.
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Dialog } from '../../design/controls/Dialog';
+import { Notice } from '../../design/controls/Notice';
+import { useLocale, useT } from '../../i18n/I18nProvider';
+import type { FolderHistoryItem } from '../../generated/api';
+import { UnansweredError } from '../../store/mailbox';
+import type { UserFolderView } from '../../store/userFolders';
+import type { FolderHistory } from '../../sync/userFolders';
+import { changeLines } from './changeText';
+import { counted } from './counts';
+
+export interface FolderChangesProps {
+  folder: UserFolderView;
+  history: FolderHistory;
+  /** How long the server keeps them; null: not known. */
+  days: number | null;
+  /** What the last undo did, or why it did not happen. */
+  said: { readonly text: string; readonly failed: boolean } | null;
+  /** Whether it is undone now. */
+  onUndo(item: FolderHistoryItem): Promise<boolean>;
+  onClose(): void;
+}
+
+interface Pages {
+  readonly items: readonly FolderHistoryItem[];
+  readonly next: string | undefined;
+  readonly problem: 'offline' | 'failed' | null;
+  readonly read: boolean;
+}
+
+export function FolderChanges({ folder, history, days, said, onUndo, onClose }: FolderChangesProps) {
+  const t = useT();
+  const locale = useLocale();
+  const { folderId, revision } = folder;
+  const [{ items, next, problem, read }, setPages] = useState<Pages>({ items: [], next: undefined, problem: null, read: false });
+  const [busy, setBusy] = useState<string | null>(null);
+  const turns = useRef(0);
+  const list = useRef<HTMLUListElement>(null);
+  const load = useCallback(async (cursor?: string) => {
+    const turn = ++turns.current;
+    try {
+      const page = await history(folderId, cursor);
+      if (turn !== turns.current) return;
+      setPages((p) => {
+        const known = new Set(page.operations.map((o) => o.operation_id));
+        const others = p.items.filter((o) => !known.has(o.operation_id));
+        return cursor === undefined
+          ? { items: [...page.operations, ...(page.next_cursor === undefined ? [] : others)], next: page.next_cursor !== undefined && others.length > 0 ? p.next : page.next_cursor, problem: null, read: true }
+          : { items: [...others, ...page.operations], next: page.next_cursor, problem: null, read: true };
+      });
+    } catch (e) {
+      if (turn === turns.current) setPages((p) => ({ ...p, problem: e instanceof UnansweredError ? 'offline' : 'failed' }));
+    }
+  }, [history, folderId]);
+  // another device changed the folder, or this one did: the first page is read again
+  useEffect(() => {
+    if (revision > 0) void load();
+  }, [load, revision]);
+  const unsent = revision === 0; // only this device has the folder yet
+  const undo = async (item: FolderHistoryItem) => {
+    if (busy !== null) return;
+    setBusy(item.operation_id);
+    const done = await onUndo(item).catch(() => false);
+    setBusy(null);
+    if (!done) return;
+    setPages((p) => ({ ...p, items: p.items.map((o) => (o === item || o.operation_id === item.operation_id ? { ...o, undone_at: o.undone_at ?? new Date().toISOString() } : o)) }));
+    const row = [...(list.current?.children ?? [])].find((li) => li instanceof HTMLElement && li.dataset['operation'] === item.operation_id);
+    if (row instanceof HTMLElement) row.focus(); // its button goes
+  };
+  const when = new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' });
+  const trouble = unsent ? 'offline' : problem;
+  return (
+    <Dialog wide title={t('folders.changes.title', { folder: folder.name })} className="folder-changes" described={false} onClose={onClose}
+      actions={<button type="button" className="btn btn-secondary" data-autofocus="" data-action="changes-close" onClick={onClose}>{t('folders.close')}</button>}>
+      <p className={said ? 'change-said' : 'visually-hidden'} role={said?.failed ? 'alert' : 'status'} data-failed={said?.failed ?? false}>{said?.text}</p>
+      {trouble ? (
+        <Notice tone={trouble === 'offline' ? 'neutral' : 'danger'} {...(unsent ? {} : { action: <button type="button" className="btn btn-link" data-action="changes-again" onClick={() => void load()}>{t('folders.wrong.again')}</button> })}>
+          {t(`folders.changes.${trouble}`)}
+        </Notice>
+      ) : !read ? <p className="muted">{t('folders.changes.loading')}</p> : items.length === 0 ? <p data-changes="none">{t('folders.changes.none', { days: days ?? 90 })}</p> : null}
+      {items.length > 0 && !unsent ? (
+        <ul ref={list} className="change-list" aria-label={t('folders.changes')}>
+          {items.map((item) => {
+            const lines = changeLines(t, item, folderId);
+            const moved = item.kind === 'move';
+            return (
+              <li key={item.operation_id} className="change-row" tabIndex={-1} data-operation={item.operation_id} data-undone={item.undone_at !== undefined}>
+                <div className="change-what">{lines.map((line, i) => <p key={i} dir="auto">{line}</p>)}</div>
+                <p className="change-when">
+                  <time dateTime={item.applied_at}>{when.format(new Date(item.applied_at))}</time>
+                  {!moved && item.message_count > 0 ? ` · ${counted(t, 'folders.suggest.count', item.message_count, false)}` : null}
+                </p>
+                {item.undone_at !== undefined ? <span className="badge">{t('mail.actions.undone')}</span> : trouble ? null : (
+                  <button type="button" className="btn btn-quiet" data-action="undo-change" aria-label={t('folders.changes.undo', { change: lines.join(', ') })} aria-busy={busy === item.operation_id} onClick={() => void undo(item)}>{t('mail.actions.undo')}</button>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      ) : null}
+      {!trouble && next !== undefined ? <button type="button" className="btn btn-secondary" data-action="changes-older" onClick={() => void load(next)}>{t('folders.changes.older')}</button>
+        : !trouble && read && items.length > 0 ? <p className="muted change-end">{t('folders.changes.old')}</p> : null}
+    </Dialog>
+  );
+}

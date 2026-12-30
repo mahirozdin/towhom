@@ -20,6 +20,8 @@ export type FolderOp =
    * `messages` what the user had put in it, shown until the server's answer; `operationId` comes from the answer to the deletion.
    */
   | { readonly kind: 'undelete'; readonly folder: string; readonly of: string; readonly was: UserFolder; readonly messages: readonly string[]; readonly operationId?: string }
+  /** Takes an operation of the history back (P25.09); `filter`: it had changed one. What that leaves only the server knows, so nothing shows before its answer. */
+  | { readonly kind: 'undo'; readonly folder: string; readonly operationId: string; readonly filter: boolean }
   /** A saved filter: the new one and the one the user started from, as `listUserFolders` gave it. */
   | { readonly kind: 'filter'; readonly folder: string; readonly base: string; readonly definition: string }
   /** One plain setting: the name, the look (icon, color), the place, the notification switch or the pin. */
@@ -89,6 +91,14 @@ export interface UserFolderView {
   readonly revision: number;
   /** IDs of the saved filters of this folder that wait for an answer. */
   readonly conflicts: readonly string[];
+}
+
+/** What the undo of an operation did to the messages it had moved (P25.09), as far as they are on this device. */
+export interface UndoneMessages {
+  /** Back in the place from before. */
+  readonly back: number;
+  /** Moved again since: they stay where they are. */
+  readonly stayed: number;
 }
 
 // ── State ──────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -217,6 +227,7 @@ export function applyFolderOp(s: Folders, op: FolderOp): AppliedFolders {
   if (op.kind === 'create') return create(s, op);
   if (op.kind === 'undelete') return undelete(s, op);
   if (op.kind === 'operation') return operate(s, op.changes);
+  if (op.kind === 'undo') return ok(s);
   const folder = find(s, op.folder);
   if (folder === undefined) return { refused: 'folder_not_found' };
   switch (op.kind) {
@@ -396,6 +407,20 @@ export function writeServerPlacementsTx(db: SqlDb, placements: readonly { readon
     const id = rowOf(db, p.message_id);
     if (id !== null) writePlacementTx(db, id, p.placement ?? null);
   }
+}
+
+/** Where the server has the user's messages by hand: message row → place. */
+export const serverPlaces = (db: SqlDb): ReadonlyMap<number, string> => new Map(
+  db.selectArrays(`SELECT message, coalesce(server_folder_id, '${PRIMARY}') FROM folder_placements WHERE server_placed = 1`).map(([id, place]) => [Number(id), String(place)]));
+
+/** Sorts the messages of an undone operation by what stood before: the server names all it may have moved, with the place they have now. */
+export function undoneMessages(db: SqlDb, before: ReadonlyMap<number, string>, placements: readonly { readonly message_id: string; readonly placement?: string }[]): UndoneMessages {
+  const n = { back: 0, stayed: 0 };
+  for (const p of placements) {
+    const id = rowOf(db, p.message_id);
+    if (id !== null && (before.has(id) || p.placement !== undefined)) n[before.get(id) === p.placement ? 'stayed' : 'back']++;
+  }
+  return n;
 }
 
 /** The server has the folder no more: nothing lies in it. */

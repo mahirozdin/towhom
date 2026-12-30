@@ -162,8 +162,11 @@ export function MailArea({ shell, api, organizationId, store, features, refreshK
     };
   }, [api, organizationId, canPush, surface, publicComputer, identities, classification, hints]);
   const withFolders = offers({ features }, 'user_folders');
-  const folders = useMemo(() => (withFolders ? createUserFolderSource(store, () => kickFolders?.(), publicComputer ? undefined : askToKeepStorage(store, surface), folderResults, () => kickFolders?.(true)) : undefined),
-    [store, withFolders, kickFolders, publicComputer, surface, folderResults]);
+  const folders = useMemo(() => (withFolders ? createUserFolderSource(store, () => kickFolders?.(), {
+    onRetry: () => kickFolders?.(true), temporary: publicComputer,
+    history: (folderId, cursor) => api.listFolderOperations({ organizationId, folderId, ...(cursor === undefined ? {} : { cursor }) }),
+    ...(publicComputer ? {} : { onUsed: askToKeepStorage(store, surface) }), ...(folderResults ? { results: folderResults } : {}),
+  }) : undefined), [api, organizationId, store, withFolders, kickFolders, publicComputer, surface, folderResults]);
   const actions = useMemo<WorkspaceActions>(() => ({ onQueued: (accountIds) => accountIds.forEach((id) => kick?.(id)) }), [kick]);
   const commands = useMemo<WorkspaceCommands>(() => {
     const device = surface.devicePlatform();

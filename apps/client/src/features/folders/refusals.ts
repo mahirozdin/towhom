@@ -8,11 +8,13 @@ import type { FolderOp, FolderRefusal } from '../../store/userFolders';
 import type { UserFolderSource } from '../../sync/userFolders';
 
 /** What the user wanted. */
-export type FolderWish = 'create' | 'rename' | 'delete' | 'undelete' | 'change';
+export type FolderWish = 'create' | 'rename' | 'delete' | 'undelete' | 'change' | 'undo';
 
 /** What the last thing done to a folder can still be told. */
 export type FolderNotice =
   | { readonly phase: 'deleted'; readonly name: string; undo(): void }
+  /** An operation of the history was taken back (P25.09). `filter`: it had changed one. */
+  | { readonly phase: 'undone'; readonly filter: boolean; readonly back: number; readonly stayed: number }
   /** `name`: null when nobody here knows it any more. */
   | { readonly phase: 'failed'; readonly wish: FolderWish; readonly name: string | null; readonly code: FolderRefusal };
 
@@ -41,7 +43,13 @@ export function nameProblem(t: Translate, code: FolderRefusal, typed: string): s
 }
 
 export const failureText = (t: Translate, { wish, name, code }: Extract<FolderNotice, { phase: 'failed' }>): string =>
-  `${name === null ? t('folders.failed.unnamed') : t(`folders.failed.${wish}`, { folder: name })} ${refusalText(t, code)}`;
+  `${name === null ? t('folders.failed.unnamed') : t(`folders.failed.${wish}`, { folder: name })} ${wish === 'undo' && code === 'not_found' ? t('folders.changes.old') : refusalText(t, code)}`;
+
+/** What the undo did. After a change of a filter more messages follow than those that were moved, so only those that stay are counted. */
+export function undoneText(t: Translate, { filter, back, stayed }: Extract<FolderNotice, { phase: 'undone' }>): string {
+  if (filter) return stayed > 0 ? t('folders.undone.filterStayed', { count: stayed }) : t('folders.undone.filter');
+  return stayed > 0 ? t('folders.undone.stayed', { count: stayed }) : back > 0 ? t('folders.undone.back', { count: back }) : `${t('mail.actions.undone')}.`;
+}
 
 const wishOf = (op: FolderOp): FolderWish =>
   op.kind === 'create' || op.kind === 'delete' || op.kind === 'undelete' ? op.kind : op.kind === 'setting' && op.set.name !== undefined ? 'rename' : 'change';
@@ -49,7 +57,7 @@ const wishOf = (op: FolderOp): FolderWish =>
 /** Tells what the server refused; what this device had shown is taken back already. */
 export function useFolderRefusals(source: UserFolderSource | undefined, tell: (notice: FolderNotice) => void): void {
   useEffect(() => source?.onResult((r) => {
-    if (r.type !== 'refused') return;
+    if (r.type !== 'refused' || r.op.kind === 'undo') return; // an undo is told by the list of changes (useOwnFolders)
     const { op, code } = r;
     const say = (name: string | null) => tell({ phase: 'failed', wish: wishOf(op), name, code });
     if (op.kind === 'create') say(op.name);

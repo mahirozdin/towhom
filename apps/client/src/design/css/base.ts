@@ -110,6 +110,7 @@ ${[1, 2, 3, 4, 5, 6].map((n) => `.avatar[data-tint="${n}"] { background: var(--t
 .menu-item > .icon { color: var(--color-text-muted); }
 .menu-item:is(:hover, .hover, :focus-visible, [aria-selected="true"], [data-active]) { background: var(--color-current); }
 .menu-item:is(:disabled, [aria-disabled="true"]) { background: none; color: var(--color-text-muted); cursor: default; }
+.menu-item[data-danger], .menu-item[data-danger] > .icon { color: var(--color-danger); }
 .menu-item .spacer { min-inline-size: 1rem; }
 .menu-item:has(.menu-text small) { min-block-size: 3.25rem; }
 .menu-item > .menu-text { display: grid; min-inline-size: 0; overflow-wrap: anywhere; }

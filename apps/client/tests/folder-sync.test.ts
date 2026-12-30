@@ -465,3 +465,62 @@ describe('P25.07 row 9: the order', () => {
     }
   });
 });
+
+describe('P25.09: an operation of the history taken back', () => {
+  /** m1 and m2 go to A for good; m2 is moved on to B. */
+  async function moved() {
+    const { server, d } = await world();
+    await d.does(operation(place('A', 'm1', 'm2'), add('A', 'x@y.example')));
+    await d.does(operation(place('B', 'm2')));
+    await d.dispatcher.run();
+    server.requests.length = 0;
+    d.results.length = 0;
+    const undo: FolderOp = { kind: 'undo', folder: 'A', operationId: 'op-1', filter: true };
+    return { server, d, undo };
+  }
+
+  it('case 9: nothing shows before the answer; then only that operation is gone, and the result counts what is back and what stayed', async () => {
+    const { server, d, undo } = await moved();
+    await d.does(undo);
+    expect([d.places(), sendersOf((await d.folder('A'))?.definition)]).toEqual([{ m1: 'A', m2: 'B' }, ['x@y.example']]);
+    await d.dispatcher.run();
+    expect([d.places(), sendersOf((await d.folder('A'))?.definition)]).toEqual([{ m2: 'B' }, []]);
+    expect(d.results).toMatchObject([{ type: 'done', undone: { back: 1, stayed: 1 } }]);
+    expect(what(server)).toEqual(['undo op-1']);
+  });
+
+  it('pressed twice it is one entry; a lost answer is asked again under the same key, and the numbers are the same', async () => {
+    const { server, d, undo } = await moved();
+    expect((await d.does(undo)).id).toBe((await d.does(undo)).id);
+    server.loseAnswers = 1;
+    await d.dispatcher.run();
+    d.clock.now += 60_000;
+    await d.dispatcher.run();
+    expect(new Set(server.requests.map((r) => r.key)).size).toBe(1);
+    expect([server.requests.length, d.results.length]).toEqual([2, 1]);
+    expect(d.results[0]).toMatchObject({ undone: { back: 1, stayed: 1 } });
+  });
+
+  it('the sync that brings the new places before the answer changes no number', async () => {
+    const { server, d, undo } = await moved();
+    await d.does(undo);
+    const apply = server.undoFolderOperation;
+    server.undoFolderOperation = async (o) => {
+      const answer = await apply(o);
+      // what the feed does with a new place: the server's part is written at once
+      await d.store.settleFolderOp('another', { type: 'done', placements: answer.placements });
+      return answer;
+    };
+    await d.dispatcher.run();
+    expect(d.results).toMatchObject([{ undone: { back: 1, stayed: 1 } }]);
+  });
+
+  it('one that left the history is refused, and nothing here changes', async () => {
+    const { server, d, undo } = await moved();
+    server.prune(server.log.length);
+    await d.does(undo);
+    await d.dispatcher.run();
+    expect(d.results).toMatchObject([{ type: 'refused', code: 'not_found' }]);
+    expect([d.places(), await d.store.listFolderOps()]).toEqual([{ m1: 'A', m2: 'B' }, []]);
+  });
+});

@@ -2,20 +2,29 @@
 // The user's own folders on the mail screen (P25.07): what the store says of them, what the sidebar can do with them, and their
 // dialogs. The list is read again right after a change, the numbers with all the others of the sidebar (`CountReads`). Every
 // change is shown at once and sent later (P25.05); what the server refuses then is told by `useFolderRefusals`.
+// P25.09: one editor at a time. On the folder's page it stands in the list pane (`slot`), or as a dialog after "Widen" and where one
+// pane is all there is; what the user asks for next waits until its unsaved changes were answered. The list of changes takes
+// operations back, and says what that did; when it is closed by then, a notice does.
 import { type ReactNode, Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
+import type { FolderHistoryItem } from '../../generated/api';
+import { useT } from '../../i18n/I18nProvider';
 import type { FolderScanProgress, HiddenMail } from '../../store/folderMembers';
 import type { MailStoreCaller } from '../../store/mailbox';
 import type { EnqueuedFolderOp, FolderOp, QueuedFolderOp, UserFolderView } from '../../store/userFolders';
-import type { UserFolderSource } from '../../sync/userFolders';
-import type { FolderCommands, TreeFolder } from './FolderList';
+import type { FolderOffer, UserFolderSource } from '../../sync/userFolders';
+import { changesFilter } from './changeText';
+import type { TreeFolder } from './FolderList';
+import type { FolderCommands } from './folderMenu';
 import type { FilterAccount } from './FilterCards';
 import { DeleteFolder, FolderNameForm } from './FolderNameForm';
-import type { FolderNotice } from './refusals';
+import { type FolderNotice, failureText, undoneText } from './refusals';
 
 const loadEditor = () => import('./FilterEditor');
 /** The filter editor (P25.08): its own chunk, fetched once the folders are on screen. */
 const FilterEditor = lazy(() => loadEditor().then((m) => ({ default: m.FilterEditor })));
+const loadChanges = () => import('./FolderChanges');
+const FolderChanges = lazy(() => loadChanges().then((m) => ({ default: m.FolderChanges })));
 
 export interface OwnFoldersOptions {
   /** Omitted = the server keeps no folders: there is no list, no command and no request. */
@@ -30,6 +39,12 @@ export interface OwnFoldersOptions {
   onOpen(folderId: string | null): void;
   /** Something changed that the numbers of the sidebar follow. */
   onChanged(): void;
+  /** The list has a pane beside the others: the editor can stand in it. */
+  inPlace: boolean;
+  /** The page of the open folder says how many messages it has. */
+  counted: boolean;
+  /** Opens a message in the reader. */
+  onMessage(messageId: string): void;
 }
 
 export interface OwnFolders {
@@ -43,27 +58,48 @@ export interface OwnFolders {
   /** Reads list and numbers, without what the snoozes hide; what it answers shows them, together with other numbers. Never rejects. */
   read(hidden: HiddenMail): Promise<() => void>;
   dialog: ReactNode;
+  /** All messages of the open folder, while `counted`. */
+  count: number | null;
+  /** This session forgets what was scanned (a public computer). */
+  temporary: boolean;
+  /** Opens the filter of the open folder on its page. */
+  editHere(folder: UserFolderView): void;
+  /** The editor stands in the list pane, in the element given to `slot`. */
+  editing: boolean;
+  slot(el: HTMLElement | null): void;
+  /** Another number: the editor of the page closed. */
+  turn: number;
 }
 
-type Asking =
-  /** `folder` null: a new one. `kept`: its saved filters that wait for the user's answer. */
-  | { kind: 'editor'; folder: UserFolderView | null; kept: readonly QueuedFolderOp[] }
-  | { kind: 'rename' | 'look'; folder: UserFolderView };
+/** `folder` null: a new one. `kept`: its saved filters that wait for the user's answer. */
+interface Editor { turn: number; folder: UserFolderView | null; kept: readonly QueuedFolderOp[]; place: boolean; wide: boolean }
+interface Asking { kind: 'rename' | 'look'; folder: UserFolderView }
 /** The question before a folder is deleted; it can stand over the editor. */
 interface Deleting { folder: UserFolderView; count: number | null; partial: boolean }
 
 interface Numbers {
   unread: Readonly<Record<string, number>>;
   progress: ReadonlyMap<string, FolderScanProgress>;
+  /** Of the open folder. */
+  count: { folder: string; n: number } | null;
 }
-const NO_NUMBERS: Numbers = { unread: {}, progress: new Map() };
+const NO_NUMBERS: Numbers = { unread: {}, progress: new Map(), count: null };
 const nothing = () => undefined;
 
 export function useOwnFolders(o: OwnFoldersOptions): OwnFolders {
-  const { source, store } = o;
+  const { source, store, tell } = o;
+  const t = useT();
   const [stored, setList] = useState<readonly UserFolderView[] | null>(null);
   const [numbers, setNumbers] = useState(NO_NUMBERS);
   const [asking, setAsking] = useState<Asking | null>(null);
+  const [editor, setEditor] = useState<Editor | null>(null);
+  /** What the user asked for while an editor was open: it asks about its unsaved changes first. */
+  const [next, setNext] = useState<Editor | null>(null);
+  const [slot, setSlot] = useState<HTMLElement | null>(null);
+  const [turn, setTurn] = useState(0);
+  const [offer, setOffer] = useState<FolderOffer | null>(null);
+  const [changesOf, setChangesOf] = useState<UserFolderView | null>(null);
+  const [said, setSaid] = useState<{ text: string; failed: boolean } | null>(null);
   const [deleting, setDeleting] = useState<Deleting | null>(null);
   const list = source ? stored : null;
   /** An older answer never takes the place of a newer list. */
@@ -77,12 +113,14 @@ export function useOwnFolders(o: OwnFoldersOptions): OwnFolders {
       setList(all);
     };
   }, []);
+  const counting = o.counted ? o.currentId : null;
   const read = useCallback((hidden: HiddenMail): Promise<() => void> => (source
-    ? Promise.all([readList(source), store.call('userFolderCounts', hidden), store.call('folderScanProgress')]).then(([show, unread, progress]) => () => {
+    ? Promise.all([readList(source), store.call('userFolderCounts', hidden), store.call('folderScanProgress'), source.offer(), counting === null ? null : store.call('countUserFolder', counting)]).then(([show, unread, progress, offered, n]) => () => {
       show();
-      setNumbers({ unread, progress: new Map(progress.map((p) => [p.folderId, p])) });
+      setNumbers({ unread, progress: new Map(progress.map((p) => [p.folderId, p])), count: counting === null || n === null ? null : { folder: counting, n } });
+      setOffer((was) => (JSON.stringify(was) === JSON.stringify(offered) ? was : offered));
     }, () => nothing)
-    : Promise.resolve(nothing)), [source, store, readList]);
+    : Promise.resolve(nothing)), [source, store, readList, counting]);
 
   const scanning = useCallback((folder: UserFolderView) => {
     const p = numbers.progress.get(folder.folderId);
@@ -108,6 +146,8 @@ export function useOwnFolders(o: OwnFoldersOptions): OwnFolders {
     const wasOpen = o.currentId === folderId;
     flushSync(() => setDeleting(null)); // first: the row gives the focus on when it goes, and the editor under the question does
     setAsking(null);
+    setChangesOf(null);
+    if (editor?.folder?.folderId === folderId) setEditor(null);
     const done = await change({ kind: 'delete', folder: folderId });
     if (done.refused !== undefined) return; // another device was faster
     if (wasOpen) o.onOpen(null);
@@ -122,50 +162,129 @@ export function useOwnFolders(o: OwnFoldersOptions): OwnFolders {
     const count = await store.call('countUserFolder', folder.folderId).catch(() => null);
     setDeleting({ folder, count, partial: scanning(folder) !== null });
   };
-  const openFilter = async (folder: UserFolderView) => {
+  const editors = useRef(0);
+  const open = (e: Omit<Editor, 'turn' | 'wide'>) => {
+    const made = { ...e, turn: ++editors.current, wide: false };
+    if (editor === null) setEditor(made);
+    else if (editor.folder !== null && editor.folder.folderId === e.folder?.folderId) setEditor({ ...editor, wide: !e.place }); // the same filter: in the other frame
+    else setNext(made);
+  };
+  const openFilter = async (folder: UserFolderView, place: boolean) => {
     const kept = folder.conflicts.length === 0 ? [] : (await store.call('listFolderOps').catch(() => [])).filter((q) => folder.conflicts.includes(q.id));
-    setAsking({ kind: 'editor', folder, kept });
+    open({ folder, kept, place });
+  };
+  const closeEditor = () => {
+    if (editor?.place) setTurn((n) => n + 1);
+    setEditor(next);
+    setNext(null);
+  };
+  const pause = async (folder: UserFolderView) => {
+    const { refused } = await change({ kind: 'operation', changes: [folder.pausedAt === null ? { pause: { folder: folder.folderId, at: new Date().toISOString() } } : { resume: { folder: folder.folderId } }] });
+    if (refused !== undefined) tell({ phase: 'failed', wish: 'change', name: folder.name, code: refused });
   };
 
-  const now = useRef({ set, askDelete, openFilter });
+  /** The undos whose end the list of changes waits for; any other one is told when it comes. */
+  const awaited = useRef(new Set<string>());
+  const showing = useRef(false);
   useEffect(() => {
-    now.current = { set, askDelete, openFilter };
+    showing.current = changesOf !== null;
+  }, [changesOf]);
+  const say = useCallback((notice: Extract<FolderNotice, { phase: 'undone' | 'failed' }>) => {
+    if (showing.current) setSaid(notice.phase === 'undone' ? { text: undoneText(t, notice), failed: false } : { text: failureText(t, notice), failed: true });
+    else tell(notice);
+  }, [t, tell]);
+  useEffect(() => source?.onResult((r) => {
+    if (r.op.kind !== 'undo' || awaited.current.has(r.op.operationId)) return;
+    const { folder, filter } = r.op;
+    if (r.type === 'done') say({ phase: 'undone', filter, back: 0, stayed: 0, ...r.undone });
+    else void source.list().then((all) => say({ phase: 'failed', wish: 'undo', name: all.find((f) => f.folderId === folder)?.name ?? null, code: r.code }), nothing);
+  }), [source, say]);
+  const undoChange = async (folder: UserFolderView, item: FolderHistoryItem): Promise<boolean> => {
+    if (!source) return false;
+    if (item.kind === 'create') { // the folder goes: the same question, and the same way back, as for any deletion
+      await askDelete(folder);
+      return false;
+    }
+    const filter = changesFilter(item);
+    setSaid(null);
+    awaited.current.add(item.operation_id);
+    try {
+      const r = await source.undo({ kind: 'undo', folder: folder.folderId, operationId: item.operation_id, filter });
+      if (r.type === 'done') say({ phase: 'undone', filter, back: 0, stayed: 0, ...r.undone });
+      else if (r.type === 'refused') say({ phase: 'failed', wish: 'undo', name: folder.name, code: r.code });
+      else setSaid({ text: t('folders.changes.later'), failed: false });
+      (await readList(source).catch(() => nothing))();
+      o.onChanged();
+      return r.type === 'done';
+    } finally {
+      awaited.current.delete(item.operation_id);
+    }
+  };
+
+  const now = useRef({ set, askDelete, openFilter, open, pause });
+  useEffect(() => {
+    now.current = { set, askDelete, openFilter, open, pause };
   });
+  const pausable = offer !== null && ['pause', 'resume'].every((c) => (offer.changes as readonly string[]).includes(c));
+  const history = source?.history;
   const commands = useMemo<FolderCommands>(() => ({
-    add: () => setAsking({ kind: 'editor', folder: null, kept: [] }),
-    filter: (folder) => void now.current.openFilter(folder),
+    add: () => now.current.open({ folder: null, kept: [], place: false }),
+    filter: (folder) => void now.current.openFilter(folder, false),
     rename: (folder) => setAsking({ kind: 'rename', folder }),
     look: (folder) => setAsking({ kind: 'look', folder }),
     move: (folder, position) => void now.current.set(folder, { position }).catch(nothing),
     remove: (folder) => void now.current.askDelete(folder),
-  }), []);
+    ...(pausable ? { pause: (folder: UserFolderView) => void now.current.pause(folder).catch(nothing) } : {}),
+    ...(history ? { changes: (folder: UserFolderView) => {
+      setSaid(null);
+      setChangesOf(folder);
+    } } : {}),
+  }), [pausable, history]);
 
   const close = () => setAsking(null);
   const hasList = list !== null;
   useEffect(() => {
-    if (hasList) void loadEditor().catch(nothing); // it opens at once, and without a connection
+    if (hasList) for (const load of [loadEditor, loadChanges]) void load().catch(nothing); // they open at once, and without a connection
   }, [hasList]);
+  const folderOf = (f: UserFolderView | null | undefined) => list?.find((x) => x.folderId === f?.folderId) ?? null;
+  const edited = folderOf(editor?.folder);
+  const here = editor !== null && editor.folder?.folderId === o.currentId;
+  const frame = next !== null ? 'away' : !editor?.place || editor.wide || !o.inPlace ? 'dialog' : here && edited !== null ? 'place' : 'away';
+  const shownChanges = folderOf(changesOf);
   const dialog = !source ? null : (
     <>
-      {asking === null ? null : asking.kind === 'editor' ? (
+      {editor === null ? null : (
         <Suspense>
-          <FilterEditor store={store} source={source} opened={asking.folder} folder={list?.find((f) => f.folderId === asking.folder?.folderId) ?? null} kept={asking.kept} accounts={o.accounts}
+          <FilterEditor key={editor.turn} store={store} source={source} opened={editor.folder} folder={edited} kept={editor.kept} accounts={o.accounts}
             version={numbers} change={change} onSaved={() => {
               void readList(source).then((show) => show(), nothing);
               o.onChanged();
             }} onRemove={(folder) => void askDelete(folder)} onClose={(made) => {
-              close();
+              closeEditor();
               if (made !== undefined) o.onOpen(made);
-            }} />
+            }} frame={frame} slot={slot} onFrame={editor.place && o.inPlace ? (wide) => setEditor({ ...editor, wide }) : undefined}
+            onReturn={() => {
+              setNext(null);
+              if (editor.folder && !here) o.onOpen(editor.folder.folderId);
+            }} onMessage={o.onMessage} />
         </Suspense>
-      ) : (
+      )}
+      {asking === null ? null : (
         <FolderNameForm mode={asking.kind} initial={asking.folder} onClose={close}
           onSave={({ name, icon, color }) => set(asking.folder, asking.kind === 'rename' ? { name } : { icon, color })} />
+      )}
+      {shownChanges === null || !history ? null : (
+        <Suspense>
+          <FolderChanges folder={shownChanges} history={history} days={offer?.history_days ?? null} said={said} onUndo={(item) => undoChange(shownChanges, item)} onClose={() => setChangesOf(null)} />
+        </Suspense>
       )}
       {deleting === null ? null : (
         <DeleteFolder name={deleting.folder.name} count={deleting.count} partial={deleting.partial} onDelete={() => void remove(deleting.folder).catch(nothing)} onClose={() => setDeleting(null)} />
       )}
     </>
   );
-  return { list, items, scanning, commands, read, dialog };
+  return {
+    list, items, scanning, commands, read, dialog, turn, slot: setSlot, editing: frame === 'place', temporary: source?.temporary ?? false,
+    count: numbers.count !== null && numbers.count.folder === o.currentId ? numbers.count.n : null, editHere: (folder) => void openFilter(folder, true),
+  };
 }

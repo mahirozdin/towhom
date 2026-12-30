@@ -36,6 +36,14 @@ export interface UserFolderQuery {
   before?: { receivedAt: string; messageId: string };
 }
 
+/** Where else a message of a folder's list is (P25.09). */
+export interface InUserFolders {
+  /** The user put it here, so it is in no other folder. */
+  readonly byHand: boolean;
+  /** The folders that have it, this one too, in no order. */
+  readonly folders: readonly string[];
+}
+
 /** One step of the scan. */
 export interface ScanChunk {
   /** Something is left to do. */
@@ -205,16 +213,17 @@ function shownWhere(screenerSince: string | null, snoozed: HiddenMail | undefine
 
 /** The two ways into a folder. The CROSS JOIN keeps the index of the folder outside, so its order is the order of the walk. */
 const WAYS = [
-  { from: 'folder_matches f CROSS JOIN messages m ON m.id = f.message', where: 'NOT EXISTS (SELECT 1 FROM folder_placements p WHERE p.message = m.id AND p.placed = 1)' },
-  { from: 'folder_placements f CROSS JOIN messages m ON m.id = f.message', where: 'f.placed = 1' },
+  { byHand: false, others: '(SELECT group_concat(x.folder_id) FROM folder_matches x WHERE x.message = m.id)', from: 'folder_matches f CROSS JOIN messages m ON m.id = f.message', where: 'NOT EXISTS (SELECT 1 FROM folder_placements p WHERE p.message = m.id AND p.placed = 1)' },
+  { byHand: true, others: 'f.folder_id', from: 'folder_placements f CROSS JOIN messages m ON m.id = f.message', where: 'f.placed = 1' },
 ] as const;
 
 /**
  * The row IDs of one page of a folder, newest first. A message ID is time order (`timeKey`), but within one second the lists
  * order by `message_id`: the second of the last row is read whole, and the page is sorted and cut. The rows whose ID says
- * nothing about their time (`key_stale`, normally none) are read beside the walks.
+ * nothing about their time (`key_stale`, normally none) are read beside the walks. The walk also says which folders have the
+ * message, so that no row is read again for it.
  */
-export function userFolderPage(db: SqlDb, q: UserFolderQuery, limit: number, screenerSince: string | null): number[] {
+export function userFolderPage(db: SqlDb, q: UserFolderQuery, limit: number, screenerSince: string | null): ({ id: number } & InUserFolders)[] {
   if (db.selectValue('SELECT 1 FROM user_folders WHERE folder_id = ? AND shown = 1', [q.folderId]) === undefined) return [];
   const shown = shownWhere(screenerSince, q.snoozed);
   const where = [shown.sql];
@@ -230,29 +239,31 @@ export function userFolderPage(db: SqlDb, q: UserFolderQuery, limit: number, scr
     const second = Math.floor(Date.parse(q.before.receivedAt) / 1000);
     if (second >= 0 && second < KEY_MAX_SECOND) end = (second + 1) * KEY_SLOTS;
   }
-  const page: { id: number; at: string; messageId: string }[] = [];
+  const page: ({ id: number; at: string; messageId: string } & InUserFolders)[] = [];
   const read = (sql: string, params: SqlValue[]) => {
-    const rows = db.selectArrays(sql, params).map(([id, at, messageId]) => ({ id: Number(id), at: String(at), messageId: String(messageId) }));
+    const rows = db.selectArrays(sql, params).map(([id, at, messageId, folders, byHand]) =>
+      ({ id: Number(id), at: String(at), messageId: String(messageId), folders: String(folders).split(','), byHand: byHand === 1 }));
     page.push(...rows);
     return rows;
   };
   const overlay = 'LEFT JOIN message_overlay o ON o.message = m.id';
   for (const way of WAYS) {
-    const sql = (more: string) => `SELECT m.id, m.received_at, m.message_id FROM ${way.from} ${overlay}
+    const sql = (more: string) => `SELECT m.id, m.received_at, m.message_id, ${way.others}, ${Number(way.byHand)} FROM ${way.from} ${overlay}
       WHERE f.folder_id = ? AND f.message >= ? AND f.message < ? AND ${way.where} AND m.key_stale = 0 AND ${where.join(' AND ')} ${more}`;
     const rows = read(sql('ORDER BY f.message DESC LIMIT ?'), [q.folderId, 0, end, ...bind, limit]);
     const last = rows.at(-1);
     if (last !== undefined && rows.length === limit) read(sql(''), [q.folderId, Math.floor(last.id / KEY_SLOTS) * KEY_SLOTS, last.id, ...bind]);
   }
   if (db.selectValue('SELECT 1 FROM messages WHERE key_stale = 1 LIMIT 1') !== undefined) {
-    read(`SELECT m.id, m.received_at, m.message_id FROM messages m ${overlay} WHERE m.key_stale = 1
-      AND CASE WHEN EXISTS (SELECT 1 FROM folder_placements p WHERE p.message = m.id AND p.placed = 1)
+    const byHand = 'EXISTS (SELECT 1 FROM folder_placements p WHERE p.message = m.id AND p.placed = 1)';
+    read(`SELECT m.id, m.received_at, m.message_id, CASE WHEN ${byHand} THEN ? ELSE ${WAYS[0].others} END, ${byHand} FROM messages m ${overlay} WHERE m.key_stale = 1
+      AND CASE WHEN ${byHand}
         THEN EXISTS (SELECT 1 FROM folder_placements p WHERE p.message = m.id AND p.placed = 1 AND p.folder_id = ?)
         ELSE EXISTS (SELECT 1 FROM folder_matches f WHERE f.message = m.id AND f.folder_id = ?) END
-      AND ${where.join(' AND ')} ORDER BY m.received_at DESC, m.message_id DESC LIMIT ?`, [q.folderId, q.folderId, ...bind, limit]);
+      AND ${where.join(' AND ')} ORDER BY m.received_at DESC, m.message_id DESC LIMIT ?`, [q.folderId, q.folderId, q.folderId, ...bind, limit]);
   }
   const less = (a: string, b: string) => (a < b ? 1 : a > b ? -1 : 0);
-  return page.sort((a, b) => less(a.at, b.at) || less(a.messageId, b.messageId)).slice(0, limit).map((m) => m.id);
+  return page.sort((a, b) => less(a.at, b.at) || less(a.messageId, b.messageId)).slice(0, limit);
 }
 
 /** All messages of one folder, by the clause of its list; what a live snooze hides is in it too. */

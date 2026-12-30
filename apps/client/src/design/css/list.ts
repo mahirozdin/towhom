@@ -101,6 +101,7 @@ export const listCss = `
 .pane-empty > .icon { inline-size: 2rem; block-size: 2rem; margin-block-end: 0.25rem; }
 .pane-empty > h2 { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); color: var(--color-text); }
 .pane-empty > p { max-inline-size: 22rem; font-size: var(--font-size-sm); }
+.pane-empty > .pane-empty-foot { font-size: var(--font-size-xs); }
 .pane-empty > .btn { margin-block-start: 0.5rem; white-space: normal; }
 /* As high as a row: the first rows take their place without a move. */
 .inbox-skeleton { display: grid; grid-template-columns: 2.25rem minmax(0, 1fr); align-content: center; gap: 0.375rem 0.75rem; padding: 0 0.75rem; }

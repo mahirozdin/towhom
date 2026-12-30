@@ -224,6 +224,7 @@ const REGISTRY: Record<Capability | ReaderCapability | AreaCapability, Entry> = 
   } },
   userFolders: { features: ['user_folders'], routes: [{ method: 'GET', path: '/v1/user-folders', answer: () => ({ folders: [], limits: {}, history_days: 90, fields: [], changes: [] }) }, { method: 'POST', path: '/v1/user-folders', answer: (s) => ({ icon: 'folder', color: 0, definition: EMPTY, position: 1, notify: false, revision: 1, ...(s.body as object) }) }], async probe(app) {
     await tap(app, '[data-action="folder-new"]');
+    await need(app, '#folder-name'); // the editor is a chunk of its own
     await app.type('#folder-name', 'Faturalar');
     await app.submit('#folder-name');
     expect((await sent(app, 'POST', /^\/v1\/user-folders$/)).body).toMatchObject({ name: 'Faturalar' });

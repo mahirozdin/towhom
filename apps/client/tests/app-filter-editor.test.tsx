@@ -389,13 +389,13 @@ describe('16: another device changes the filter while the editor is open', () =>
     a.net.online = true;
     await a.online();
     await a.shown('[data-action="open-filter"]');
-    expect(a.q('.list-notice')?.textContent).toBe('Your change to this filter waits: the same condition was changed on another device.Open filter');
+    expect(a.q('.filter-line')?.textContent).toBe('Your change to this filter waits: the same condition was changed on another device.Subject contains "dekont".Open filter');
     expect((await a.call('listUserFolders'))[0]?.definition).toBe(card('dekont'));
     await a.press('[data-action="open-filter"]');
     await a.shown('.filter-question');
     await a.press('[data-action="use-mine"]');
     await a.save();
-    await a.gone('.folder-editor');
+    await a.gone('.filter-place'); // it stands in the page since P25.09
     await a.gone('[data-action="open-filter"]');
     expect(a.server.folder('F')?.definition).toBe(card('fatura', 'makbuz'));
     expect(await a.call('listFolderOps')).toEqual([]);

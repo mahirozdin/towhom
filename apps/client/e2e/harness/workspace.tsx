@@ -159,7 +159,16 @@ async function seedFolders(): Promise<void> {
 }
 // no server answers here; the filters run over the mail as in the app
 const scanner = new FolderScanner({ store, onChange: () => synced() });
-const FOLDERS = createUserFolderSource(store, () => void scanner.run());
+/** What was done to the first folder, for its list of changes (P25.09). */
+const HISTORY = [
+  { operation_id: 'op-4', kind: 'pause' as const, changes: '{"version":1,"changes":[{"pause":{"folder":"uf-1","at":"2026-12-28T09:00:00Z"}}]}', message_count: 0, applied_at: '2026-12-28T09:00:00Z' },
+  { operation_id: 'op-3', kind: 'move' as const, changes: '{"version":1,"changes":[{"place":{"messages":[],"to":"uf-1"}},{"add":{"folder":"uf-1","sender":{"kind":"address","value":"mehmet@example.com.tr"}}}]}', message_count: 3, applied_at: '2026-12-27T14:30:00Z' },
+  { operation_id: 'op-2', kind: 'edit' as const, changes: '{"version":1,"changes":[{"edit":{"folder":"uf-1","removed":[],"added":[{"card":{"id":"0193d3c2-7a10-7000-8000-00000000c001","rows":[{"field":"subject","any":["fatura"]}]}}]}}]}', message_count: 0, applied_at: '2026-12-26T08:05:00Z', undone_at: '2026-12-26T08:06:00Z' },
+  { operation_id: 'op-1', kind: 'create' as const, changes: '{"version":1,"changes":[{"create":{"folder":"uf-1"}}]}', message_count: 0, applied_at: '2026-12-25T10:00:00Z' },
+];
+const FOLDERS = createUserFolderSource(store, () => void scanner.run(), {
+  history: async (id) => ({ operations: id === 'uf-1' ? HISTORY : [] }),
+});
 const withDrafts = new URLSearchParams(globalThis.location.search).get('drafts') === '1';
 const seeded = seed().then(() => (withDrafts ? seedDrafts() : withSends ? seedSends() : withLong ? addLong(LONG) : withFolders ? seedFolders() : undefined));
 Object.assign(globalThis, {

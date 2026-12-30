@@ -129,7 +129,7 @@ function FilterRow({ row, siblings, except, blank, props }: { row: DraftRow; sib
     </select>
   ) : row.field === 'size' ? <SizeValue row={row} error={error} errorId={errorId} change={change} />
     : row.field === 'account' ? <AccountValues row={row} accounts={accounts} except={except} change={change} />
-      : <ValueInput key={row.field} row={row} except={except} after={after} error={error} errorId={errorId} onText={onText} onRemove={(index) => change({ type: 'remove', row: row.key, index })} />;
+      : <ValueInput key={row.field} row={row} except={except} added={(value) => !JSON.stringify(draft.base).includes(JSON.stringify(value))} after={after} error={error} errorId={errorId} onText={onText} onRemove={(index) => change({ type: 'remove', row: row.key, index })} />;
   const time = timeOf(row.window);
   return (
     <div className="filter-row" data-filter-row={row.key} data-field={row.field}>

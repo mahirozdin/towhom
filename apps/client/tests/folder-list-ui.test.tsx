@@ -70,6 +70,8 @@ async function show(folders: UserFolder[], width = 1280) {
   };
   return ui;
 }
+/** With its second line (P25.09). */
+const DELETE = 'Delete folderYour messages are not deleted';
 const items = (ui: Awaited<ReturnType<typeof show>>) => [...ui.el.querySelectorAll('.menu-item')].map((x) => x.textContent);
 
 describe('the order of the folders', () => {
@@ -80,10 +82,10 @@ describe('the order of the folders', () => {
       await ui.key('Enter');
     };
     await menu('A');
-    expect(items(ui)).toEqual(['Add filter', 'Rename', 'Icon and color', 'Move later', 'Delete folder']);
+    expect(items(ui)).toEqual(['Add filter', 'Rename', 'Icon and color', 'Move later', DELETE]);
     await ui.key('Escape');
     await menu('C');
-    expect(items(ui)).toEqual(['Add filter', 'Rename', 'Icon and color', 'Move earlier', 'Delete folder']);
+    expect(items(ui)).toEqual(['Add filter', 'Rename', 'Icon and color', 'Move earlier', DELETE]);
     await act(async () => ui.q('[data-menu-item="earlier"]')?.click());
     await ui.settle();
     expect(ui.names()).toEqual(['A', 'C', 'B']);
@@ -119,7 +121,7 @@ describe('11: the keyboard alone', () => {
     }
     await ui.key('Enter');
     await ui.key('End');
-    expect(ui.at().textContent).toBe('Delete folder');
+    expect(ui.at().textContent).toBe(DELETE);
     await ui.key('Enter');
     expect(ui.at().dataset['action']).toBe('folder-cancel');
     await ui.key('Escape');

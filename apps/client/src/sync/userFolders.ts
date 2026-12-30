@@ -10,10 +10,11 @@
 //     most `MAX_MERGES` times in one run. Where both sides changed one entry the store sets it aside until the user answers;
 //   - waiting is that of the outbox (`outcomeOfError`): no connection waits as long as it takes, a connection that is back ends
 //     the backoff but never a pause the server asked for.
-import { ApiError, type ApiClient, type FolderChange, type UserFolderList } from '../generated/api';
-import type { MailStoreCaller } from '../store/mailbox';
-import type { EnqueuedFolderOp, FolderOp, FolderOpOutcome, FolderRefusal, QueuedFolderOp, UserFolderView } from '../store/userFolders';
+import { ApiError, type ApiClient, type FolderChange, type FolderOperationPage, type UserFolderList } from '../generated/api';
+import { type MailStoreCaller, UnansweredError } from '../store/mailbox';
+import type { EnqueuedFolderOp, FolderOp, FolderOpOutcome, FolderRefusal, QueuedFolderOp, UndoneMessages, UserFolderView } from '../store/userFolders';
 import type { FolderResults } from './hints';
+import { noAnswer } from './network';
 import { outcomeOfError } from './outbox';
 
 export type UserFolderApi = Pick<ApiClient,
@@ -34,6 +35,8 @@ export type FolderOpResult =
     readonly notPinned: readonly string[];
     /** Messages that were left out, without a reason. */
     readonly skipped: readonly string[];
+    /** An undo: what became of the messages the operation had moved. */
+    readonly undone?: UndoneMessages;
   }
   /** `dropped`: later operations that went with it, because it was to make their folder. */
   | { readonly type: 'refused'; readonly id: string; readonly op: FolderOp; readonly code: FolderRefusal; readonly dropped: readonly FolderOp[] };
@@ -49,6 +52,9 @@ export type SavedFilter =
   | { readonly type: 'conflict'; readonly id: string }
   /** The folder changed under it `MAX_MERGES` times in a row. */
   | { readonly type: 'busy'; readonly id: string };
+
+/** What became of an undo while the list of changes still stands there (P25.09). */
+export type UndoneOp = SavedFilter & { readonly undone?: UndoneMessages | undefined };
 
 /** How long the editor waits for the server: for a request on its way, and for one that nobody has begun to send. */
 const ANSWER_MS = 5000;
@@ -83,6 +89,12 @@ export interface UserFolderSource {
   save(op: Extract<FolderOp, { kind: 'filter' }>, answers: readonly string[]): Promise<SavedFilter>;
   /** Tries a saved filter again at once that is still in the queue. */
   retry(id: string): Promise<SavedFilter>;
+  /** Takes an operation of the history back; a queue entry, so an answer that gets lost never undoes twice. */
+  undo(op: Extract<FolderOp, { kind: 'undo' }>): Promise<UndoneOp>;
+  /** What was done to a folder, the newest first, a page at a time; always from the server, so without a connection it rejects with `UnansweredError`. Omitted: no way to it. */
+  history?: FolderHistory;
+  /** This device keeps nothing after the session (a public computer): every filter runs again over all mail. */
+  temporary: boolean;
   /** Null until the server's list was read once on this device. */
   offer(): Promise<FolderOffer | null>;
   /** The user opened one of the folders. */
@@ -91,8 +103,21 @@ export interface UserFolderSource {
   onResult(fn: (result: FolderOpResult) => void): () => void;
 }
 
-/** `onQueued`: something waits to be sent. `onRetry`: the user does not want to wait for its next try. `onUsed`: the user made a folder or opened one (P25.06). `results`: what the dispatcher tells. */
-export function createUserFolderSource(store: MailStoreCaller, onQueued: () => void, onUsed: () => void = () => undefined, results?: Pick<FolderResults, 'subscribe'>, onRetry: () => void = onQueued): UserFolderSource {
+export type FolderHistory = (folderId: string, cursor?: string) => Promise<FolderOperationPage>;
+
+export interface UserFolderSourceOptions {
+  /** The user made a folder or opened one (P25.06). */
+  onUsed?(): void;
+  /** What the dispatcher tells. */
+  results?: Pick<FolderResults, 'subscribe'>;
+  /** The user does not want to wait for the next try of what is queued. */
+  onRetry?(): void;
+  history?: FolderHistory;
+  temporary?: boolean;
+}
+
+/** `onQueued`: something waits to be sent. */
+export function createUserFolderSource(store: MailStoreCaller, onQueued: () => void, { onUsed = () => undefined, results, onRetry = onQueued, history, temporary = false }: UserFolderSourceOptions = {}): UserFolderSource {
   /** Hears the dispatcher from before `begin`, so that no answer is too early. */
   const watched = async (begin: () => Promise<string | SavedFilter>): Promise<SavedFilter> => {
     const heard = new Map<string, FolderOpResult>();
@@ -131,6 +156,26 @@ export function createUserFolderSource(store: MailStoreCaller, onQueued: () => v
       }
       return id;
     }),
+    async undo(op) {
+      let undone: UndoneMessages | undefined;
+      const stop = results?.subscribe((r) => {
+        if (r.type === 'done' && r.op.kind === 'undo' && r.op.operationId === op.operationId) ({ undone } = r);
+      });
+      try {
+        return { ...await watched(async () => {
+          const r = await store.call('enqueueFolderOp', op);
+          if (r.refused !== undefined) return { type: 'refused', code: r.refused };
+          onQueued();
+          return r.id;
+        }), undone };
+      } finally {
+        stop?.();
+      }
+    },
+    ...(history ? { history: (folderId: string, cursor?: string) => history(folderId, cursor).catch((e: unknown) => {
+      throw noAnswer(e) ? new UnansweredError() : e;
+    }) } : {}),
+    temporary,
     opened: onUsed,
     onResult: (fn) => results?.subscribe(fn) ?? (() => undefined),
     offer: async () => (await store.call('getSetting', OFFER_SETTING)) as FolderOffer | null,
@@ -257,12 +302,12 @@ export class FolderOpDispatcher {
     const { outcome } = answer;
     if (outcome.type === 'retry' && outcome.uncounted) this.waits.set(q.id, (this.waits.get(q.id) ?? 0) + 1);
     else this.waits.delete(q.id);
-    const { changed, dropped } = await this.o.store.call('settleFolderOp', q.opKey, outcome);
+    const { changed, dropped, undone } = await this.o.store.call('settleFolderOp', q.opKey, outcome);
     if (changed || outcome.type === 'done' || outcome.type === 'refused') this.o.onChange?.();
     if (outcome.type === 'done') {
       this.o.onResult?.({
         type: 'done', id: q.id, op: q.op, notPinned: answer.notPinned ?? [], skipped: answer.skipped ?? [],
-        ...(answer.operationId === undefined ? {} : { operationId: answer.operationId }),
+        ...(answer.operationId === undefined ? {} : { operationId: answer.operationId }), ...(undone === undefined ? {} : { undone }),
       });
     } else if (outcome.type === 'refused') {
       this.listWanted = true; // the server knows something that this device does not
@@ -288,6 +333,10 @@ export class FolderOpDispatcher {
       case 'undelete': {
         // the deletion of another device came first: this one does not know its operation
         if (op.operationId === undefined) return { outcome: { type: 'refused', code: 'not_found' } };
+        const a = await api.undoFolderOperation({ ...o, operationId: op.operationId });
+        return { outcome: { type: 'done', folders: a.folders, placements: a.placements }, notPinned: a.not_pinned };
+      }
+      case 'undo': {
         const a = await api.undoFolderOperation({ ...o, operationId: op.operationId });
         return { outcome: { type: 'done', folders: a.folders, placements: a.placements }, notPinned: a.not_pinned };
       }

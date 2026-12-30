@@ -30,7 +30,8 @@ import {
   type BoxCounts, type InboxCounts, type InboxView, type MailboxAccount, SMART_CATEGORIES, type SmartCategory, categoryView,
 } from '../../store/importance';
 import type { MailboxFolder } from '../../store/mailboxes';
-import { type FolderCommands, FolderList, type TreeFolder } from '../folders/FolderList';
+import { FolderList, type TreeFolder } from '../folders/FolderList';
+import type { FolderCommands } from '../folders/folderMenu';
 import { folderIcon } from './MoveMenu';
 import { useSyncHealth } from './SyncHealth';
 import { TreeCount } from './TreeCount';

@@ -2,7 +2,7 @@
 // The values of one condition (P25.08): each stands with its own remove button, and a field takes more of them. Enter, a comma, a
 // paste or leaving the field turns text into values; Backspace in the empty field takes the last one away. What cannot be a value
 // stays in the field with the reason. The recipients of a message work the same way (composer/RecipientField.tsx).
-import { Fragment, useRef, useState } from 'react';
+import { Fragment, createContext, use, useEffect, useRef, useState } from 'react';
 import { sanitizePlainPaste } from '../../composer/paste';
 import { Icon } from '../../design/Icon';
 import { x as cross } from '../../design/icons/entry';
@@ -14,6 +14,10 @@ import { dateOf } from './FilterSentence';
 
 const EXAMPLE = 'firma.example';
 
+/** What stands in the open fields, by row: the editor can change its frame without losing it (P25.09). */
+export type TypedFields = Map<string, { readonly typed: string; readonly adding: boolean }>;
+export const TypedContext = createContext<TypedFields | null>(null);
+
 /** When the entry counts, or null for always. */
 export function useTime(): (w: Window) => string | null {
   const t = useT();
@@ -24,10 +28,10 @@ export function useTime(): (w: Window) => string | null {
   };
 }
 
-export function ValueChip({ text, time = null, except, onRemove }: { text: string; time?: string | null; except: boolean; onRemove(): void }) {
+export function ValueChip({ text, time = null, except, added = false, onRemove }: { text: string; time?: string | null; except: boolean; added?: boolean; onRemove(): void }) {
   const t = useT();
   return (
-    <span className="value-chip" {...(except ? { 'data-except': '' } : {})}>
+    <span className="value-chip" {...(except ? { 'data-except': '' } : {})} {...(added ? { 'data-new': '' } : {})}>
       <span className="value-text"><span dir="auto">{text}</span>{time ? <small>{time}</small> : null}</span>
       <button type="button" className="value-remove" data-action="remove-value" aria-label={t('folders.remove.value', { value: text })} onClick={onRemove}><Icon of={cross} small /></button>
     </span>
@@ -37,6 +41,8 @@ export function ValueChip({ text, time = null, except, onRemove }: { text: strin
 export interface ValueInputProps {
   row: DraftRow;
   except: boolean;
+  /** The value came in this session. */
+  added(value: string): boolean;
   /** The word that stands after the values in this language. */
   after?: string;
   /** Why the row cannot be saved, for the eye and the screen reader. */
@@ -47,13 +53,17 @@ export interface ValueInputProps {
   onRemove(index: number): void;
 }
 
-export function ValueInput({ row, except, after, error, errorId, onText, onRemove }: ValueInputProps) {
+export function ValueInput({ row, except, added, after, error, errorId, onText, onRemove }: ValueInputProps) {
   const t = useT();
   const timeOf = useTime();
   const input = useRef<HTMLInputElement>(null);
-  const [typed, setTyped] = useState('');
+  const held = use(TypedContext);
+  const [typed, setTyped] = useState(() => held?.get(row.key)?.typed ?? '');
   const [why, setWhy] = useState<Taken['why']>(null);
-  const [adding, setAdding] = useState(false);
+  const [adding, setAdding] = useState(() => held?.get(row.key)?.adding ?? false);
+  useEffect(() => {
+    held?.set(row.key, { typed, adding });
+  }, [held, row.key, typed, adding]);
   const isSenders = row.field === 'from' || row.field === 'to_cc';
   const values = isSenders ? row.senders.map((s) => ({ key: `${s.value} ${s.after} ${s.before}`, text: s.value, time: timeOf(s) })) : row.texts.map((text) => ({ key: text, text, time: null }));
   const open = adding || values.length === 0 || typed !== '';
@@ -76,7 +86,7 @@ export function ValueInput({ row, except, after, error, errorId, onText, onRemov
       {values.map((v, i) => (
         <Fragment key={v.key}>
           {i > 0 ? <span className="filter-word">{t('folders.join.or')}</span> : null}
-          <ValueChip text={v.text} time={v.time} except={except} onRemove={() => remove(i)} />
+          <ValueChip text={v.text} time={v.time} except={except} added={added(v.text)} onRemove={() => remove(i)} />
         </Fragment>
       ))}
       {after && values.length > 0 ? <span className="filter-word">{after}</span> : null}

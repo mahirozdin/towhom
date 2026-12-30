@@ -146,8 +146,12 @@ describe('what a folder shows', () => {
     await d.store.applyUserFolders([own('F', FIRMA), own('G', FIRMA, 2), own('H', EMPTY, 3)]);
     await mail(d, { m1: ['a-in'], m2: ['a-in'] });
     expect([await ids(d.store, 'F'), await ids(d.store, 'G'), await ids(d.store, 'H')]).toEqual([['m2', 'm1'], ['m2', 'm1'], []]);
+    const why = async (folderId: string) => (await d.store.listUserFolder({ folderId })).map((m) => [m.messageId, m.userFolders?.byHand, [...m.userFolders?.folders ?? []].sort().join()]);
+    expect(await why('F')).toEqual([['m2', false, 'F,G'], ['m1', false, 'F,G']]); // P25.09: what the rows say
     await d.does(operation(place('G', 'm1')));
     expect([await ids(d.store, 'F'), await ids(d.store, 'G')]).toEqual([['m2'], ['m2', 'm1']]);
+    expect([await why('F'), await why('G')]).toEqual([[['m2', false, 'F,G']], [['m2', false, 'F,G'], ['m1', true, 'G']]]);
+    expect((await d.store.getMessage('m1'))?.userFolders).toBeUndefined(); // only in a list of a folder
     await d.does(operation(place('H', 'm1')));
     expect([await ids(d.store, 'F'), await ids(d.store, 'G'), await ids(d.store, 'H')]).toEqual([['m2'], ['m2'], ['m1']]);
     await d.does(operation(place('primary', 'm1')));

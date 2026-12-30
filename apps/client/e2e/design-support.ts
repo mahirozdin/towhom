@@ -84,13 +84,14 @@ export const userFolder = (id: string, name: string, color = 0, senders: string[
 export const FOLDERS = () => [
   userFolder('uf-1', 'Sergi', 3, ['selin@arikanmimarlik.example', 'marcus.hale@halelegal.example', 'priya@nairlighting.example', 'emre@kocakahsap.example']),
   userFolder('uf-2', 'Faturalar', 4, ['fatura@liman.example', 'post@nordlys.example'], 'file-text'),
-  userFolder('uf-3', 'Dernek', 6, ['yonetim@kiyidernegi.example', 'zeynep@kiyidernegi.example']),
+  { ...userFolder('uf-3', 'Dernek', 6, ['yonetim@kiyidernegi.example', 'zeynep@kiyidernegi.example']), paused_at: '2027-01-01T00:00:00Z' },
   userFolder('uf-4', 'Okunacaklar', 0, [], 'book-open'),
 ];
 /** What breaks the sidebar: a name of 80 characters, mail with a count, and many of them. */
 export const LONG_FOLDERS = () => [
   userFolder('uf-long', LONG_WORD.slice(0, 80), 4, [LONG_ADDRESS]),
-  ...Array.from({ length: 30 }, (_, i) => userFolder(`uf-${i}`, `Klasör ${i + 1}`, i % 7)),
+  // two more with the same mail, so that its rows name the first one
+  ...Array.from({ length: 30 }, (_, i) => userFolder(`uf-${i}`, `Klasör ${i + 1}`, i % 7, i < 2 ? [LONG_ADDRESS] : [])),
 ];
 
 /** The mailboxes, each call with mail of its own: a test may change it, and the next test of the worker sees nothing of that. */
@@ -172,6 +173,15 @@ export class DesignBackend {
     }
     if (this.folders && path === '/v1/user-folders' && req.method() === 'GET') {
       return reply(200, { folders: this.folders.map((f, i) => ({ ...f, position: i + 1 })), limits: {}, history_days: 90, fields: ['from', 'to_cc', 'subject', 'has_attachment', 'size', 'account'], changes: ['place', 'add', 'close', 'pause', 'resume', 'pin'] });
+    }
+    if (this.folders && path === '/v1/folder-operations' && req.method() === 'GET') {
+      const folder = url.searchParams.get('folder_id') ?? '';
+      const long = this.long ? LONG_ADDRESS : 'fatura@liman.example';
+      return reply(200, { operations: [
+        { operation_id: 'op-3', kind: 'move', changes: JSON.stringify({ version: 1, changes: [{ place: { messages: [], to: folder } }, { add: { folder, sender: { kind: 'address', value: long } } }] }), message_count: 3, applied_at: '2026-12-20T09:00:00Z' },
+        { operation_id: 'op-2', kind: 'pause', changes: JSON.stringify({ version: 1, changes: [{ pause: { folder, at: '2026-12-19T09:00:00Z' } }] }), message_count: 0, applied_at: '2026-12-19T09:00:00Z', undone_at: '2026-12-19T10:00:00Z' },
+        { operation_id: 'op-1', kind: 'create', changes: JSON.stringify({ version: 1, changes: [{ create: { folder } }] }), message_count: 0, applied_at: '2026-12-18T09:00:00Z' },
+      ] });
     }
     if (path === '/v1/search') return reply(200, { hits: [], complete: true });
     if (path === '/v1/actions' && req.method() === 'POST') {

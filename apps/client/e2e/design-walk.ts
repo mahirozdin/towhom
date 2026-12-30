@@ -89,6 +89,36 @@ export async function walk(page: Page, width: number, check: (what: string) => P
   await own.locator('.tree-item').click();
   await expect(page.locator('.inbox-row').first()).toBeVisible();
   await check('list of a folder');
+  // its page (P25.09): the menu, the list of changes, the editor in the place of the list, a row that names other folders, no filter
+  await click('[data-action="folder-page-more"]');
+  await check('page of a folder, menu');
+  await click('[data-menu-item="changes"]');
+  await expect(page.locator('.change-row')).toHaveCount(3);
+  await check('changes of a folder');
+  await click('[data-action="changes-close"]');
+  await click('[data-action="filter-line"]');
+  await expect(page.locator('.preview-row').first()).toBeVisible();
+  await check('filter in place');
+  if (width >= 640) {
+    await click('.filter-place [data-action="add-value"]');
+    await page.locator('.filter-place .value-input').fill(`${'uzunbiradres'.repeat(5)}@${'alan'.repeat(12)}.example`);
+    await page.keyboard.press('Enter');
+    await click('.filter-place [data-action="add-except"]');
+    await page.locator('.filter-place [data-menu-item="subject"]').click();
+    await check('filter in place, changed');
+    await click('[data-action="filter-frame"]');
+    await expect(page.locator('.folder-editor')).toBeVisible();
+    await check('filter in place, widened');
+    await click('[data-action="folder-close"]');
+    await click('[data-action="folder-discard"]');
+  } else await escape();
+  await expect(page.locator('.filter-line')).toBeVisible();
+  for (const id of ['uf-1', 'uf-3']) {
+    await sidebar();
+    await click(`.workspace-sidebar [data-user-folder="${id}"]`);
+    await expect(page.locator(id === 'uf-1' ? '.inbox-folders' : '.folder-empty').first()).toBeVisible();
+    await check(`folder ${id}`);
+  }
   await sidebar();
   await click('.workspace-sidebar [data-view="all"]');
 

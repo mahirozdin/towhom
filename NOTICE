@@ -46,8 +46,8 @@ Bundled into the client build (apps/client):
                      These of them are derived from the Feather project: arrow-left, at-sign,
                      calendar, check, chevron-down, chevron-left, chevron-right, chevron-up,
                      circle-alert, circle-pause, clock, code, download, ellipsis, external-link,
-                     italic, lock, log-in, log-out, minus, octagon-alert, plus, search, server,
-                     trash-2, triangle-alert, type, x. For them: MIT License, Copyright (c)
+                     italic, lock, log-in, log-out, minimize-2, minus, octagon-alert, plus, search,
+                     server, trash-2, triangle-alert, type, x. For them: MIT License, Copyright (c)
                      2013-present Cole
                      Bemis: Permission is hereby granted, free of charge, to any person obtaining a copy of this
                      software and associated documentation files (the "Software"), to deal in the Software

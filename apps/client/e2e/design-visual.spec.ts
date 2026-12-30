@@ -32,6 +32,14 @@ const toSettings = async (page: Page, phone: boolean, name: string) => {
   await press(page, `[data-settings-page="${name}"]`);
 };
 
+const openFolder = async (page: Page, phone: boolean, id: string) => {
+  if (phone) await press(page, '.list-bar [data-action="boxes"]');
+  await expect(page.locator('[data-user-folder="uf-1"] .tree-count')).toHaveText('3'); // all mail was tested
+  await press(page, `[data-user-folder="${id}"]`);
+  await expect(page.locator('.filter-line')).toBeVisible();
+  await expect(page.locator('.folder-scan')).toHaveCount(0);
+};
+
 const SCREENS: Screen[] = [
   { name: 'inbox', boxes: BOXES, async show(page, phone) {
     if (phone) return; // the message itself is screen "reading"
@@ -80,6 +88,30 @@ const SCREENS: Screen[] = [
     await press(page, '[data-menu-item="subject"]');
     await value('teklif');
     await expect(page.locator('[data-action="folder-save"]')).toHaveText(/^Kaydet: \d+ girecek, \d+ çıkacak$/);
+  } },
+  // the page of a folder: its filter under the title and rows that say where else a message is, the editor in its place, empty, paused (P25.09)
+  { name: 'folder', boxes: BOXES, folders: true, async show(page, phone) {
+    await openFolder(page, phone, 'uf-1');
+    await expect(page.locator('.mail-list .inbox-row')).toHaveCount(4);
+    if (phone) await expect(page.locator('.filter-line-count')).toBeVisible();
+  } },
+  { name: 'folder-edit', boxes: BOXES, folders: true, async show(page, phone) {
+    await openFolder(page, phone, 'uf-1');
+    await press(page, '[data-action="filter-line"]');
+    await page.locator('[data-action="add-value"]').first().click();
+    await page.locator('.value-input:focus').fill('liman.example');
+    await page.keyboard.press('Enter');
+    await press(page, '[aria-label^="marcus.hale@halelegal.example"][data-action="remove-value"]');
+    await expect(page.locator('[data-action="folder-save"]')).toHaveText(/^Kaydet: \d+ girecek, 1 çıkacak$/);
+  } },
+  { name: 'folder-empty', boxes: BOXES, folders: true, async show(page, phone) {
+    await openFolder(page, phone, 'uf-4');
+    await expect(page.locator('[data-action="add-filter"]')).toBeVisible();
+  } },
+  { name: 'folder-paused', boxes: BOXES, folders: true, async show(page, phone) {
+    await openFolder(page, phone, 'uf-3');
+    await expect(page.locator('[data-action="folder-resume"]')).toBeVisible();
+    await expect(page.locator('.mail-list .inbox-row').first()).toBeVisible();
   } },
   { name: 'reading', boxes: BOXES, async show(page) {
     await row(page, 'Sergi').click();

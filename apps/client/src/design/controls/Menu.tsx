@@ -22,6 +22,8 @@ export interface MenuItem {
   /** Present = the item switches something on and off; true = it is on. */
   toggled?: boolean;
   disabled?: boolean;
+  /** It takes something away. */
+  danger?: boolean;
   /** Hooks for tests, on the item. */
   data?: Readonly<Record<`data-${string}`, string>>;
   onSelect(): void;
@@ -94,7 +96,7 @@ function MenuPanel({ onClose, opener, label, entries, placement = 'start', capti
     <div ref={panel} className={`menu${placementClass(placement)}`} role="menu" aria-label={label} tabIndex={-1} data-menu-open="" {...data} onKeyDown={onKeyDown}>
       {caption ? <div role="presentation" className="menu-caption">{caption}</div> : null}
       {entries.map((entry, i) => (entry === 'separator' ? <div key={`separator-${i}`} role="separator" className="menu-separator" /> : (
-        <button key={entry.key} type="button" tabIndex={-1} className="menu-item" data-menu-item={entry.key} data-label={entry.label} disabled={entry.disabled} {...entry.data}
+        <button key={entry.key} type="button" tabIndex={-1} className="menu-item" data-menu-item={entry.key} data-label={entry.label} disabled={entry.disabled} {...(entry.danger ? { 'data-danger': '' } : {})} {...entry.data}
           {...(entry.checked !== undefined ? { role: 'menuitemradio', 'aria-checked': entry.checked }
             : entry.toggled !== undefined ? { role: 'menuitemcheckbox', 'aria-checked': entry.toggled } : { role: 'menuitem' })}
           onClick={() => {
