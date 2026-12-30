@@ -7,9 +7,11 @@
 //   * the head of the composer keeps its height when the draft is saved, and Undo of a send is seen at text size 2;
 //   * no word is broken into letters, no menu leaves the screen, an ordinary address stays on its line;
 //   * the marked suggestion, the Search button of the filters and the search button of the sidebar are on screen;
+//   * the folders of a move (P26.09): with the keyboard open, or the phone turned to 320 px, the search and one result are on screen; the question
+//     after it at 360 × 640 with text size 2 has its button on screen while its middle scrolls;
 //   * the settings of a mailbox end with their page; a finger leaves no tooltip behind.
 import { expect, type Locator, type Page, type TestInfo } from '@playwright/test';
-import { BOXES, DesignBackend, TIME_ZONE, openDesign, row } from './design-support';
+import { BOXES, DesignBackend, EIGHT_FOLDERS, TIME_ZONE, openDesign, row } from './design-support';
 import { test } from './network-change';
 
 const LARGEST = { v: 1, textScale: 2 };
@@ -367,6 +369,63 @@ for (const [width, height] of [[390, 844], [820, 1180], [1180, 820]] as const) {
         expect(await seen()).toBe(true);
       }
     });
+  });
+}
+
+for (const [name, look] of [['EN', EN], ['TR', TR]] as const) {
+  test.describe(`moving on a small phone, ${name} (P26.09)`, () => {
+    test.use({ ...look, viewport: PHONE });
+    const sheet = async (page: Page, textScale = 1) => {
+      await openDesign(page, new DesignBackend(BOXES()).withFolders(EIGHT_FOLDERS()), { v: 1, textScale });
+      await page.locator('.mail-list li input[type="checkbox"]').first().click({ force: true });
+      await page.locator('.selection-bar [data-action="move"]').click();
+      await expect(page.locator('.move-sheet')).toBeVisible();
+    };
+    for (const textScale of [1, 2]) {
+      test(`the keyboard over the folders, the phone turned, text size ${textScale}`, async ({ page }, info) => {
+        await sheet(page, textScale);
+        for (const [width, height, over] of [[KEYBOARD.width, KEYBOARD.height, 0], [568, 320, 0], [360, 640, 340]] as const) {
+          await page.setViewportSize({ width, height });
+          if (over > 0) await overlay(page, over);
+          const field = page.locator('.move-sheet input');
+          await field.fill('fat');
+          const bottom = over || height;
+          for (const at of [field, page.locator('.move-sheet [data-folder-move="uf-2"]')]) {
+            await expect.poll(async () => {
+              const b = await at.boundingBox();
+              return b !== null && b.y >= 0 && b.y + b.height <= bottom + 0.5;
+            }, `${width} x ${height}, ${over}`).toBe(true);
+            expect(await at.evaluate((x) => { const r = x.getBoundingClientRect(); return x.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)); })).toBe(true);
+          }
+          await field.fill('');
+          await picture(page, info, `folders-${width}-${height}-${over}-${textScale}`);
+        }
+      });
+    }
+
+    for (const [width, height] of [[360, 640], [390, 844]] as const) {
+      test(`the question at text size 2, ${width} x ${height}: its button is on screen, the middle scrolls, nothing is cut off`, async ({ page }, info) => {
+        await page.setViewportSize({ width, height });
+        await sheet(page, 2);
+        await page.locator('[data-folder-move="uf-7"]').click();
+        const panel = page.locator('.move-question');
+        const middle = panel.locator('.move-question-middle');
+        await panel.locator('input[value="senders"]').check();
+        await expect(panel.locator('.move-more')).toBeVisible();
+        for (const to of [0, 10_000]) {
+          await middle.evaluate((x, top) => { x.scrollTop = top; }, to);
+          await fits(panel.locator('[data-action="move-apply"]'));
+          for (const s of ['[data-action="move-question-close"]', '[data-action="undo-move"]']) await fits(panel.locator(s));
+          await picture(page, info, `question-${width}-${to}`);
+        }
+        expect(await middle.evaluate((x) => x.scrollHeight - x.clientHeight)).toBeGreaterThan(0);
+        expect(await panel.evaluate((x) => [x, ...x.querySelectorAll('.move-question-middle, .move-option, .btn')].filter((y) => y.scrollWidth > y.clientWidth + 1).length)).toBe(0);
+        expect(await wordsWhole(page, '.move-question .btn, .move-option b')).toEqual([]);
+        const [box, own] = await Promise.all([panel.boundingBox(), page.locator('.workspace').boundingBox()]);
+        expect([box?.x, box?.width, Math.round((box?.y ?? 0) + (box?.height ?? 0))]).toEqual([0, width, height]);
+        expect(box?.height).toBeLessThanOrEqual((own?.height ?? 0) * 0.92 + 1);
+      });
+    }
   });
 }
 

@@ -130,7 +130,7 @@ export async function walk(page: Page, width: number, check: (what: string) => P
   await check('message');
   for (const name of ['move', 'snooze', 'more']) {
     await click(`.reader-bar [data-action="${name}"]`);
-    await expect(page.locator('.reader-bar .menu')).toBeVisible();
+    await expect(page.locator('.reader-bar .menu, .move-sheet')).toBeVisible(); // P26.09: the folders are a sheet on a phone
     await check(name);
     if (name === 'snooze') {
       await click('[data-action="reminder-pick"]');
@@ -191,6 +191,11 @@ export async function walk(page: Page, width: number, check: (what: string) => P
   await click('.mail-actions-bulk [data-action="more"]');
   await check('more on them');
   await escape();
+  if (await phone()) { // P26.09
+    await click('.selection-bar [data-action="move"]');
+    await check('the sheet of the folders');
+    await escape();
+  }
   await click('[data-action="clear-selection"]');
 
   // search: opened, its filters, results and none

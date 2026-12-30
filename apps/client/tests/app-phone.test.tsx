@@ -154,8 +154,10 @@ describe('the bar under the list (P22.08a)', () => {
     expect(bar()).toEqual(all);
     expect(app.el.querySelector('.list-bar')?.getAttribute('aria-label')).toBe('Bottom bar');
     expect(app.has('.pane-header [data-action="compose"], .pane-header [data-action="back"]')).toBe(false);
-    await app.tap('.inbox-select');
-    expect(bar()).toEqual(all);
+    await app.tap('.inbox-select'); // P26.09: the actions of the ticked rows stand there until the selection ends
+    expect([bar(), app.has('.selection-bar')]).toEqual([[], true]);
+    await app.tap('[data-action="clear-selection"]');
+    expect([bar(), app.has('.selection-bar')]).toEqual([all, false]);
     await app.tap('.list-bar [data-action="boxes"]');
     expect(app.has('.list-bar')).toBe(false);
     await app.tap('[data-library="drafts"]');
@@ -262,8 +264,8 @@ describe('the boxes on a phone (P24.08)', () => {
     }
   }, TIMEOUT);
 
-  // guard (P24.04): the narrow bar has the same list of folders
-  it('ticked rows of two mailboxes: Move is the first of More; a folder that one of them lacks is off', async () => {
+  // guard (P24.04): the sheet has the same list of folders
+  it('ticked rows of two mailboxes: Move has its own button (P26.09); a folder that one of them lacks is off', async () => {
     resize(390);
     const net: Net = { online: true };
     threeMailboxes(net);
@@ -271,12 +273,10 @@ describe('the boxes on a phone (P24.08)', () => {
     await app.until(() => app.el.querySelectorAll('.inbox-row').length === 3);
     await app.settle();
     for (const x of ['a1', 'g1']) await app.press(`[data-select="${x}"]`);
-    await app.press('.mail-actions-bulk [data-action="more"]');
-    expect(app.el.querySelector('.mail-actions-bulk [role="menuitem"]')?.getAttribute('data-action')).toBe('move');
     await app.press('.mail-actions-bulk [data-action="move"]');
-    const off = [...app.el.querySelectorAll('.menu-search [role="option"][aria-disabled="true"]')].map((x) => x.textContent);
+    const off = [...app.el.querySelectorAll('.move-sheet [role="option"][aria-disabled="true"]')].map((x) => x.textContent);
     expect(off).toContain('VergiNot in deniz.aksoy@posta.example');
-    expect(app.el.querySelector(`.menu-search [data-folder-target='path:["faturalar"]']:not([aria-disabled="true"])`)).not.toBeNull();
+    expect(app.el.querySelector(`.move-sheet [data-folder-target='path:["faturalar"]']:not([aria-disabled="true"])`)).not.toBeNull();
   }, TIMEOUT);
 });
 

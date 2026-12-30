@@ -12,7 +12,7 @@
 //   - Palette: the available commands plus one "Switch to <mailbox>" entry per active mailbox and one "Go to <folder>" per folder of the user (P26.03); entries carry the
 //     other language's label as a keyword, so either word finds them.
 //   - Gestures: the pointer handlers of the inbox list (useGestures.ts); a swipe runs its command on that row only, a mouse drags
-//     (P26.08), also without the command layer.
+//     (P26.08) and a finger that rests selects (P26.09), also without the command layer.
 // The workspace passes the commands available right now as `handlers`; a missing handler is an unavailable command
 // (no shortcut effect, no palette entry).
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
@@ -61,6 +61,8 @@ export interface CommandContext {
   onSearch?: ((text: string) => (() => void) | null) | undefined;
   /** A swipe on a row: the gesture's command on that message only. */
   onGesture(command: CommandId, messageId: string): void;
+  /** P26.09: a finger rested on a row; false = nothing comes of it. */
+  onPress?(messageId: string): boolean;
   /** P26.08: what dragging a row takes along; null = that row cannot be dragged, omitted = none can. */
   onDrag?(messageId: string): DragPlan | null;
 }
@@ -72,7 +74,7 @@ function modalOpen(): boolean {
 
 const OTHER: Record<Locale, Locale> = { en: 'tr', tr: 'en' };
 
-export function useWorkspaceCommands({ store, config, handlers, typingSoon, absent, accounts, onAccount, folders, onFolder, onSearch, onGesture, onDrag }: CommandContext): {
+export function useWorkspaceCommands({ store, config, handlers, typingSoon, absent, accounts, onAccount, folders, onFolder, onSearch, onGesture, onPress, onDrag }: CommandContext): {
   overlay: ReactNode; gestures: GestureHandlers; openPalette: (() => void) | null; keysOf(command: CommandId): string | undefined;
 } {
   const t = useT();
@@ -158,6 +160,7 @@ export function useWorkspaceCommands({ store, config, handlers, typingSoon, abse
     },
     plan: (row) => onDrag?.(row.dataset.messageId ?? '') ?? null,
     ...(enabled ? { swipe: (row, swipe) => onGesture(GESTURES[swipe], row.dataset.messageId ?? '') } : {}),
+    ...(onPress ? { press: (row) => onPress(row.dataset.messageId ?? '') } : {}),
   });
 
   const node = !enabled ? null : overlay === 'palette' ? (

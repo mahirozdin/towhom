@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-30 — P26.08, P26.07, P26.06, P26.04, P26.03, P26.02, P25.09, P25.08, P25.07, P24.08, P24.07, P24.06, P24.05, P24.04, P24.02, P24.00, P22.47, P22.46, P22.44, P22.43, P22.41, P22.40, P22.38, P23.06, P22.37, P22.36, P22.35, P22.34, P22.33, P22.32, P22.31, P22.30, P22.22, P20.26, P22.21, P22.20, P22.19, P22.18, P22.17, P22.16, P22.15, P22.13, P22.12, P22.10, P20.25, P22.08, P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
+> Last updated: 2026-12-30 — P26.09, P26.08, P26.07, P26.06, P26.04, P26.03, P26.02, P25.09, P25.08, P25.07, P24.08, P24.07, P24.06, P24.05, P24.04, P24.02, P24.00, P22.47, P22.46, P22.44, P22.43, P22.41, P22.40, P22.38, P23.06, P22.37, P22.36, P22.35, P22.34, P22.33, P22.32, P22.31, P22.30, P22.22, P20.26, P22.21, P22.20, P22.19, P22.18, P22.17, P22.16, P22.15, P22.13, P22.12, P22.10, P20.25, P22.08, P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -175,7 +175,7 @@ single-key shortcuts never fire in a text field or during IME composition, and n
 dialog (e.g. the Snooze / Follow up picker, the app lock) is open, so its focus trap keeps every key. Remaps are stored on the device
 (`commands.shortcuts`, differences only) and refused when another command holds the chord, when the browser keeps it
 (web: tabs, windows, reload, zoom, find, devtools) or when the OS / editing / focus keys keep it (every surface); the
-palette always keeps a shortcut. What a pointer does on a row is decided in one place (`gestures.ts`): a click, a swipe, or with a mouse a [drag](#screens-and-acceptance-criteria) (P26.08). Touch/pen swipes on a row archive (towards the start) or toggle read (towards the
+palette always keeps a shortcut. What a pointer does on a row is decided in one place (`gestures.ts`): a click, a swipe, with a finger a [long press](#phone) (P26.09), or with a mouse a [drag](#screens-and-acceptance-criteria) (P26.08). Touch/pen swipes on a row archive (towards the start) or toggle read (towards the
 end), mirrored in RTL, also from the avatar on (P22.20; `e2e/phone.spec.ts` with a real browser's touch events); each also has a shortcut (one per direction of read / unread), a palette entry and an action-bar
 button. Locked by `apps/client/tests/commands.test.ts` and `apps/client/tests/commands-ui.test.tsx`.
 
@@ -828,7 +828,7 @@ leave the app.
 
 - **What counts as open:** a message, a box or list other than the first one, the boxes and the drawer, the search, Settings, on a
   phone each page of it, one mailbox in Settings, the custom boxes, a screen of "Add account" with a way back, every menu and dialog,
-  the palette, the file preview, the composer, ticked messages and the form that renews a sign-in over the list (P22.44). Another message, box or page in the same place takes the place of the
+  the palette, the file preview, the composer, ticked messages, on a phone the question after a move (P26.09), and the form that renews a sign-in over the list (P22.44). Another message, box or page in the same place takes the place of the
   one before; it is not one more step.
 - **The composer** becomes a bar beside the list; on a phone it is saved and closed. Back never discards a draft.
 - **What cannot be closed now**, such as a dialog whose request runs, stays, and the app stays with it.
@@ -866,6 +866,12 @@ Below 640 px (P22.08; `design/css/narrow.ts`, `MailWorkspace.tsx`):
   wrap. Rows, account rows and the heading that folds are at least 44 px high; the tree is the only thing that scrolls (P22.37), and the
   foot stands under a line. The drawer from 640 px on has no Close: the scrim, `Escape` and choosing a box close it.
 - **The strip** (P26.03): one row over the list, 44 px high; the open folder, and one that gets the focus, is scrolled into view.
+- **Selecting** (P26.09): a finger or a pen that rests on a row for 500 ms and moves less than 10 px ticks it, at every width; the box in place of the avatar does the same without a gesture. No click, menu or selected text follows, and a finger never drags. While
+  rows are ticked, a press on a row ticks or unticks it instead of opening it. The count and Clear stand in place of the list head, and in place of the bar under the list "Move to folder", archive, delete, read / unread and More, each action once; the strip is off (`inert`).
+- **Move to folder** (P26.09, `features/folders/MoveSheet.tsx`): from that bar and from the reader the list of the Move menu is a sheet with the messages on a card, the search, the groups and a close button; Archive, Spam and Trash are three buttons in one row. With a finger the focus is on
+  the card, so that no keyboard covers the folders; with a mouse it is in the search. When the keyboard or a turned phone leaves up to 448 px, the card gives way. After the move the list is on the screen with the focus on its heading, also when the message stays in it.
+- **The question after a move** (P26.09) is a sheet at the lower edge, at most 92 % high, and no dialog: the list over it scrolls, a message opens, and the question goes along. Its button stays at the lower edge while the middle scrolls. It covers the bar there, which is off meanwhile; over
+  ticked rows it stands above their bar. Back and the close button end it as "Only this message"; each touch in it starts its 10 s again. A window that becomes wide or narrow keeps the question and the answer as far as it was given. A long press in the web view of a real iPhone (text loupe, preview): NOT RUN (MV-11).
 - **A mailbox that needs a sign-in** is named over the list, with the way to sign in, and has its state in Boxes too.
 - **Snoozed, Scheduled, Follow-ups:** the button stands under its row, the
   mailbox beside the name, and a time is not broken.
@@ -874,7 +880,7 @@ Below 640 px (P22.08; `design/css/narrow.ts`, `MailWorkspace.tsx`):
   area around it takes the press; text in a field is at least 16 px, because iOS
   zooms into smaller text. The edges of the screen keep the insets of the device free.
 - **Search filters** (P22.46, at every width): the fields scroll, the Search button under them is always whole on screen.
-- Tests: `apps/client/tests/{app-phone,keyboard-inset}.test.*`; `apps/client/e2e/{phone,small-phone,narrow-heads}.spec.ts`; `apps/client/e2e/overflow.spec.ts` measures every screen from 360 to 1440 px, in English and
+- Tests: `apps/client/tests/{app-phone,app-phone-move,keyboard-inset}.test.*`, `gestures.test.ts`, the pictures `phone-*` of `design-visual.spec.ts`; `apps/client/e2e/{phone,small-phone,narrow-heads}.spec.ts`; `apps/client/e2e/overflow.spec.ts` measures every screen from 360 to 1440 px, in English and
   Turkish, right to left and at text size 2; `e2e/states.spec.ts` runs axe on every screen at 390 px.
 
 ### States

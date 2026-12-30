@@ -315,6 +315,34 @@ for (const [name, theme, screen] of [
   });
 }
 
+// P26.09: the same on a phone: ticked rows, the sheet of the folders, the question, for good, and the result.
+const PHONE_STEPS = ['phone-selection', 'phone-move', 'phone-question', 'phone-permanent', 'phone-result'] as const;
+for (const [n, theme] of [[0, 'light'], [1, 'light'], [2, 'light'], [2, 'dark'], [3, 'light'], [4, 'light']] as const) {
+  const name = PHONE_STEPS[n];
+  test(`${name}, ${theme}, 390`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme: theme });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await shoot(page, { ...asked('', null, async () => undefined), async show(p, _phone, fake) {
+      await expect(p.locator('.folder-strip [data-strip="uf-1"] .strip-count')).toHaveText('3');
+      await row(p, 'yola çıktı').locator('xpath=ancestor::li').locator('[data-select]').check();
+      await expect(p.locator('.selection-bar')).toBeVisible();
+      if (n === 0) return;
+      await press(p, '.selection-bar [data-action="move"]');
+      await expect(p.locator('[data-folder-move="uf-4"]')).toBeVisible();
+      if (n === 1) return;
+      await press(p, '[data-folder-move="uf-4"]');
+      await expect(p.locator('.move-choices')).toBeVisible();
+      await p.locator('.move-question-title').hover(); // its time stands still
+      if (n > 2) await forGood(p);
+      if (n < 4) return;
+      fake.online = false;
+      await press(p, '[data-action="move-apply"]');
+      await expect(p.locator('.move-question-result')).not.toBeEmpty();
+      await p.locator('.move-question-result').hover();
+    } }, true, `${name}-390-${theme}`);
+  });
+}
+
 test('inbox, compact, light, 1440', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await shoot(page, SCREENS[0] as Screen, false, 'inbox-compact-1440-light', { v: 1, density: 'compact' });

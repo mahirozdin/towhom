@@ -30,6 +30,8 @@ export const listCss = `
 /* A finger that goes sideways is a swipe (gestures.ts), up and down it scrolls the list; what the list holds says so, because
    the browser asks only up to the box that scrolls. */
 .inbox-item { position: absolute; inset-inline: 0; display: flex; align-items: stretch; touch-action: pan-y pinch-zoom; }
+/* a finger that rests on a row selects the row, not its words (P26.09) */
+@media (pointer: coarse) { .inbox-item { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; } }
 .entry-list { flex: 1 1 auto; min-block-size: 0; overflow: auto; padding-inline: 0.5rem; }
 .entry-list > .inbox-item { position: relative; }
 .inbox-row { display: grid; flex: 1 1 0; min-inline-size: 0; grid-template-columns: 2.25rem minmax(0, 1fr) auto; grid-template-rows: ${line(1.25)} ${line(1.1875)} minmax(${line(1.125)}, auto); align-content: center; column-gap: 0.75rem; padding: 0 var(--density-row-padding-x); border-radius: var(--radius-md); }

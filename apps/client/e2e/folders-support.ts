@@ -9,7 +9,7 @@
 //     changes are read, all by keyboard; a low window scrolls to the foot;
 //   * a move to a folder (P26.06, rows 1, 15 and 19) by keyboard: the next row has the focus, the panel stands above the reply bar inside its pane,
 //     also at 1024 × 600 with text at 200 %, axe is clean with the menu and the panel, and J, E and / go on;
-//     with more text than the pane has room for, only the middle of the panel scrolls: title, close button and Undo stay where they are;
+//     with more text than the pane has room for, at 390 px as a sheet (P26.09), only the middle of the panel scrolls: title, close button and Undo stay where they are;
 //   * the question after the move (P26.07, rows 1, 20 and 24) by keyboard alone: palette, arrows, Enter; the parts have their measures, axe is clean
 //     with the question, the longer panel and the result, a line of an example is only text, and the row of a sender is a control;
 //   * dragging with the real mouse (P26.08, rows 7, 8, 13, 15, 18): over the frame of the reader and on to the strip, out of a list that grows and
@@ -426,7 +426,8 @@ export const SCENARIOS: Scenario[] = [
             return { s, top: Math.round(r.top), seen: r.height > 0 && r.top >= p.top && r.bottom <= p.bottom && el?.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)) === true };
           });
           const title = document.querySelector('.move-question-title');
-          return { parts, titleOver: (title?.scrollHeight ?? 0) - (title?.clientHeight ?? 0), low: p.height <= pane.getBoundingClientRect().height - 96 + 1, inWindow: p.top >= 0 && p.bottom <= innerHeight, panelScrolls: panel.scrollHeight - panel.clientHeight, sideways: panel.scrollWidth - panel.clientWidth,
+          return { parts, titleOver: (title?.scrollHeight ?? 0) - (title?.clientHeight ?? 0), // a sheet (P26.09) takes at most 92 % of the screen
+            low: p.height <= (panel.matches('[data-sheet]') ? (document.querySelector('.workspace')?.getBoundingClientRect().height ?? 0) * 0.92 : pane.getBoundingClientRect().height - 96) + 1, inWindow: p.top >= 0 && p.bottom <= innerHeight, panelScrolls: panel.scrollHeight - panel.clientHeight, sideways: panel.scrollWidth - panel.clientWidth,
             middle: middle ? { over: middle.scrollHeight - middle.clientHeight, height: middle.clientHeight, top: Math.round(middle.scrollTop) } : null };
         });
         const before = await look();

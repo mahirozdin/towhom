@@ -56,7 +56,7 @@ const keysProps = (keysOf: (command: CommandId) => string | undefined): Keys => 
   const keys = keysOf(command);
   return keys === undefined ? {} : { keys };
 };
-const item = (action: string, label: string, icon: IconShape, onSelect: () => void, more: Partial<MenuItem> = {}): MenuItem =>
+export const item = (action: string, label: string, icon: IconShape, onSelect: () => void, more: Partial<MenuItem> = {}): MenuItem =>
   ({ key: action, label, icon, onSelect, ...more, data: { 'data-action': action } });
 /** Groups with a line between them; an empty group has none. */
 const grouped = (...groups: readonly MenuItem[][]): MenuEntry[] =>
@@ -83,13 +83,13 @@ export function answerItems(answer: (mode: ReplyMode) => void, t: Translate): Me
 }
 
 /** Archive or Delete. Where it would change nothing it keeps its place and does nothing: no other button moves under the pointer (P22.32). */
-function LeaveButton({ kind, targets, folders, onAction, keys }: {
-  kind: 'archive' | 'trash'; targets: readonly StoredMessage[]; folders: readonly MailboxFolder[]; onAction(request: ActionRequest): void; keys: { keys?: string };
+export function LeaveButton({ kind, targets, folders, onAction, keys, tooltip = 'start' }: {
+  kind: 'archive' | 'trash'; targets: readonly StoredMessage[]; folders: readonly MailboxFolder[]; onAction(request: ActionRequest): void; keys: { keys?: string }; tooltip?: 'start' | 'up';
 }) {
   const t = useT();
   const off = movedBy({ kind }, targets, folders).length === 0;
   return (
-    <IconButton icon={kind === 'archive' ? archive : trash2} data-action={kind} label={t(`mail.actions.${kind}`)} {...keys} {...(off ? { 'aria-disabled': true } : {})}
+    <IconButton icon={kind === 'archive' ? archive : trash2} data-action={kind} label={t(`mail.actions.${kind}`)} tooltip={tooltip} {...keys} {...(off ? { 'aria-disabled': true } : {})}
       onClick={() => (off ? undefined : onAction({ kind }))} />
   );
 }
@@ -138,7 +138,7 @@ export function ActionBar({ message, size, folders, onAction, move, ownTargets, 
           <>
             <LeaveButton kind="archive" targets={targets} folders={folders} onAction={act} keys={withKeys('mail.archive')} />
             <LeaveButton kind="trash" targets={targets} folders={folders} onAction={act} keys={withKeys('mail.trash')} />
-            <MoveMenu folders={moveTo} ownTargets={ownTargets} onMoveTo={onMoveTo} accounts={accounts} control={move} keys={keysOf('mail.move')} notIn={() => ''} onMove={(to) => act({ kind: 'move', targets: to.targets })} />
+            <MoveMenu folders={moveTo} ownTargets={ownTargets} onMoveTo={onMoveTo} accounts={accounts} control={move} sheet={size === 'phone'} keys={keysOf('mail.move')} notIn={() => ''} onMove={(to) => act({ kind: 'move', targets: to.targets })} />
             {reminders ? (
               <span className="menu-layer">
                 <IconButton ref={snooze} icon={alarmClock} data-action="snooze" label={t('reminders.action.snooze')} {...withKeys('mail.snooze')}
@@ -195,12 +195,10 @@ export interface BulkBarProps extends OwnMoves {
   keysOf(command: CommandId): string | undefined;
 }
 
-/** The bar over ticked rows; it stands in place of the list head (P22.03). */
-export function BulkBar({ targets, folders, accounts, wide, narrow, onAction, onClear, onSnooze, reminders, move, ownTargets, onMoveTo, keysOf }: BulkBarProps) {
+/** What the ticked messages offer, for the bar of every width. */
+export function useBulkActions({ targets, folders, accounts, onAction, onSnooze, ownTargets, onMoveTo, keysOf }: Pick<BulkBarProps, 'targets' | 'folders' | 'accounts' | 'onAction' | 'onSnooze' | 'ownTargets' | 'onMoveTo' | 'keysOf'>) {
   const t = useT();
   const locale = useLocale();
-  const more = useRef<HTMLButtonElement>(null);
-  const [open, setOpen] = useState(false);
   const allSeen = targets.every((m) => m.flags.seen);
   const allFlagged = targets.every((m) => m.flags.flagged);
   const moveTo = moveTargets(targets, folders, { accounts, roles: roleNames(t) });
@@ -213,13 +211,23 @@ export function BulkBar({ targets, folders, accounts, wide, narrow, onAction, on
   const moves = { folders: moveTo, ownTargets, onMoveTo, accounts, onMove, notIn };
   const canMove = moveTo.length + (ownTargets?.length ?? 0) > 0;
   const entries = [
-    ...(!wide && canMove ? [item('move', t('mail.actions.move'), folderInput, () => move.onOpen(true), withKeys('mail.move'))] : []),
     item(allFlagged ? 'unstar' : 'star', allFlagged ? t('mail.actions.unstar') : t('mail.actions.star'), star, () => onAction({ kind: 'set_flagged', value: !allFlagged }), withKeys('mail.star')),
     ...(spam ? [item(spam.request.spam ? 'spam' : 'not-spam', t(spam.request.spam ? 'mail.actions.spam' : 'mail.actions.notSpam'), octagonAlert, () => onAction(spam.request),
       spam.missing.length === 0 ? {} : { disabled: true, detail: notIn(spam.missing) })] : []),
     ...(onSnooze ? [item('snooze', t('reminders.action.snooze'), alarmClock, onSnooze, withKeys('mail.snooze'))] : []),
   ];
-  const count = t('mail.actions.selected', { count: targets.length });
+  const reading = { action: allSeen ? 'unread' : 'read', icon: allSeen ? mail : mailOpen, label: t(allSeen ? 'mail.actions.unread' : 'mail.actions.read'), run: () => onAction({ kind: 'set_read', value: !allSeen }) };
+  return { withKeys, moves, canMove, entries, reading, count: t('mail.actions.selected', { count: targets.length }) };
+}
+
+/** The bar over ticked rows; it stands in place of the list head (P22.03). On a phone it is PhoneSelection.tsx. */
+export function BulkBar({ wide, narrow, onClear, reminders, move, ...bulk }: BulkBarProps) {
+  const t = useT();
+  const { targets, folders, onAction, keysOf } = bulk;
+  const more = useRef<HTMLButtonElement>(null);
+  const [open, setOpen] = useState(false);
+  const { withKeys, moves, canMove, entries: others, reading, count } = useBulkActions(bulk);
+  const entries = [...(!wide && canMove ? [item('move', t('mail.actions.move'), folderInput, () => move.onOpen(true), withKeys('mail.move'))] : []), ...others];
   return (
     <div className="mail-actions mail-actions-bulk" role="toolbar" aria-label={t('mail.actions.toolbar')} data-targets={targets.length}>
       <IconButton icon={x} data-action="clear-selection" label={t('mail.actions.clear')} onClick={onClear} />
@@ -228,8 +236,7 @@ export function BulkBar({ targets, folders, accounts, wide, narrow, onAction, on
       <span className="spacer" />
       <LeaveButton kind="archive" targets={targets} folders={folders} onAction={onAction} keys={withKeys('mail.archive')} />
       <LeaveButton kind="trash" targets={targets} folders={folders} onAction={onAction} keys={withKeys('mail.trash')} />
-      <IconButton icon={allSeen ? mail : mailOpen} data-action={allSeen ? 'unread' : 'read'} label={allSeen ? t('mail.actions.unread') : t('mail.actions.read')} tooltip="end"
-        onClick={() => onAction({ kind: 'set_read', value: !allSeen })} />
+      <IconButton icon={reading.icon} data-action={reading.action} label={reading.label} tooltip="end" onClick={reading.run} />
       {wide ? <MoveMenu {...moves} control={move} keys={keysOf('mail.move')} /> : null}
       <span className="menu-layer">
         <IconButton ref={more} icon={ellipsis} data-action="more" label={t('mail.actions.more')} tooltip="end" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)} />

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// A move to a folder (P26.06): the groups of the Move menu and the panel after the move.
+// A move to a folder (P26.06): the groups of the Move menu and the panel after the move. P26.09: on a phone both are sheets.
 export const moveCss = `
 .menu-group { padding: 0.5rem 0.625rem 0.25rem; font-size: var(--font-size-xs); font-weight: var(--font-weight-semibold); color: var(--color-text-muted); }
 [role="listbox"] > [role="group"][data-line] { margin-block-start: 0.375rem; border-block-start: 1px solid var(--color-border); }
@@ -70,4 +70,41 @@ export const moveCss = `
   .move-question-head .btn-icon { inline-size: 2.75rem; block-size: 2.75rem; }
   .move-question-card > .btn { min-block-size: 2.75rem; }
 }
+
+/* The panel as a sheet: over the bar at the lower edge, but above the bar of ticked rows. */
+.workspace[data-layout="one"] .move-question-place { order: 2; }
+.workspace[data-layout="one"] .mail-list:has(> .selection-bar) > .move-question-place { order: 0; }
+.move-question[data-sheet] { inset-block-end: 0; inset-inline: 0; inline-size: 100%; max-inline-size: none; padding: 0.75rem 1.25rem max(0.75rem, env(safe-area-inset-bottom)); border-width: 1px 0 0; border-radius: 1.25rem 1.25rem 0 0; }
+.mail-list:has(> .selection-bar) .move-question[data-sheet] { padding-block-end: 0.75rem; }
+[data-sheet] .move-question-head { min-block-size: 2.75rem; }
+[data-sheet] .move-question-title { font-size: var(--font-size-lg); }
+[data-sheet] .move-question-middle { scroll-padding-block-end: 5rem; }
+[data-sheet] .move-option { min-block-size: 3.75rem; padding-inline: 0.75rem; border-radius: 0.75rem; }
+[data-sheet] .move-option b { font-size: var(--font-size-md); }
+[data-sheet] .move-option small { font-size: var(--font-size-sm); }
+[data-sheet] .move-earlier li { min-block-size: 1.5rem; }
+/* the button stays at the lower edge while the middle scrolls */
+[data-sheet] .move-apply { position: sticky; inset-block-end: 0; margin: 0.25rem -0.5rem 0; padding: 0.5rem 0.5rem 0; background: var(--color-surface-raised); }
+[data-sheet] .move-apply > p { flex: 1 1 100%; }
+[data-sheet] :is(.move-apply > .btn, .move-question-finish) { flex: 1 1 100%; min-block-size: 3rem; white-space: normal; }
+[data-sheet] .move-question-finish { flex: none; }
+[data-sheet] .move-question-after > .btn { flex: 1 1 8rem; min-block-size: 3rem; white-space: normal; }
+
+.dialog-backdrop:has(> .move-sheet) { inset-block-end: var(--keyboard, 0px); }
+.dialog.move-sheet { position: relative; display: flex; flex-direction: column; gap: 0.75rem; max-block-size: calc((100dvh - var(--keyboard, 0px)) * 0.92); overflow: hidden; padding: 0.75rem 1.25rem max(0.75rem, env(safe-area-inset-bottom)); }
+.move-sheet > .dialog-body { display: contents; }
+.move-sheet > h2 { flex: none; align-content: center; min-block-size: 2.75rem; padding-inline-end: 2.5rem; }
+.move-sheet > .dialog-body > .tooltip-anchor { position: absolute; inset-block-start: 0.75rem; inset-inline-end: 0.75rem; }
+.move-sheet-close.btn-icon { inline-size: 2.75rem; block-size: 2.75rem; }
+.move-sheet-card:focus-visible { outline: none; }
+.move-sheet .input { flex: none; }
+.move-sheet [role="listbox"] { flex: 0 1 auto; min-block-size: 3rem; margin-inline: -0.625rem; overflow: auto; }
+.move-sheet .menu-item { min-block-size: 3rem; font-size: var(--font-size-md); }
+.move-sheet [role="listbox"]:not([data-grouped]), .move-sheet [role="group"] > ul { display: flex; flex-wrap: wrap; }
+.move-sheet .menu-item { flex: 1 1 100%; }
+/* three buttons of one width, in two rows when their words need it */
+.move-sheet .menu-item:is([data-role="archive"], [data-role="junk"], [data-role="trash"]) { flex: 1 1 calc(6.25rem * var(--text-scale)); justify-content: center; gap: 0.5rem; inline-size: auto; padding-inline: 0.375rem; }
+/* the keyboard, or a phone that was turned, leaves little: the field and the folders have it */
+@media (max-height: 28rem) { .move-sheet-card { display: none; } }
+:root[data-room] .move-sheet-card { display: none; }
 `;

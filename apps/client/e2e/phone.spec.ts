@@ -7,10 +7,13 @@
 //   * every control, a link too, is met by the finger on 44 px, and no two of them claim the same place;
 //   * the screen of the boxes (P24.08): Search, New message and Close in one row with the name, each control at least 44 px high
 //     and wide, the foot stands; also at text size 2, right to left, in English and Turkish;
+//   * a finger that rests on a row for 600 ms ticks it (P26.09): it does not open, no text is selected and no menu comes; one that moves 30 px after
+//     300 ms, scrolls or goes on to the strip ticks and moves nothing; the bar and head of the selection, the sheet of the folders and the question
+//     have the sizes of the specification, and every control is met on 44 px;
 //   * the bar under the list is one row; the tooltip of the Settings button stays on the page.
 import AxeBuilder from '@axe-core/playwright';
 import { type CDPSession, expect, type Page } from '@playwright/test';
-import { BOXES, DesignBackend, TIME_ZONE, openDesign, row } from './design-support';
+import { BOXES, DesignBackend, FOLDERS, TIME_ZONE, pinned, openDesign, row } from './design-support';
 import { test } from './network-change';
 
 const SELIN = 'Sergi duvarı ölçüleri';
@@ -44,11 +47,11 @@ const good = async (page: Page) => {
  * The app with the time each event was made. The clock of openDesign gives an event the time the page first looked at it, so a
  * page that gets no turn in the middle of a swipe would see a slow one.
  */
-async function openTouch(page: Page): Promise<CDPSession> {
+async function openTouch(page: Page, fake = new DesignBackend()): Promise<CDPSession> {
   await page.addInitScript(() => {  // runs before the clock is there
     Object.assign(globalThis, { madeAt: Object.getOwnPropertyDescriptor(Event.prototype, 'timeStamp') });
   });
-  await openDesign(page, new DesignBackend());
+  await openDesign(page, fake);
   await page.evaluate(() => { Object.defineProperty(Event.prototype, 'timeStamp', (globalThis as unknown as { madeAt: PropertyDescriptor }).madeAt); });
   return page.context().newCDPSession(page);
 }
@@ -152,6 +155,111 @@ test.describe('a finger on the list', () => {
     await page.locator('.inbox').evaluate((x) => { x.scrollTop = 0; });
     await expect(page.locator('.inbox-row[data-unread="true"]')).toHaveCount(unread);
     await expect(page.locator('.mail-notice')).toHaveCount(0);
+  });
+
+  /** A finger that comes down, waits, goes on, waits and is lifted: in the time of this machine, so nothing here depends on being fast. */
+  const rests = async (cdp: CDPSession, at: [number, number], ms: number, to?: [number, number], then = 0) => {
+    const touch = (type: 'touchStart' | 'touchMove' | 'touchEnd', p?: [number, number]) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: p ? [{ x: p[0], y: p[1] }] : [] });
+    await touch('touchStart', at);
+    await new Promise((res) => setTimeout(res, ms));
+    if (to) for (let i = 1; i <= 5; i++) await touch('touchMove', [at[0] + (to[0] - at[0]) * i / 5, at[1] + (to[1] - at[1]) * i / 5]);
+    await new Promise((res) => setTimeout(res, then));
+    await touch('touchEnd');
+  };
+  const ticks = (page: Page) => page.locator('.inbox-select:checked');
+
+  test('a long press ticks the row; it opens nothing, selects no text and lets no menu come (P26.09)', async ({ page }) => {
+    const cdp = await openTouch(page);
+    await page.evaluate(() => {
+      Object.assign(globalThis, { menus: [] });
+      addEventListener('contextmenu', (e) => setTimeout(() => (globalThis as unknown as { menus: boolean[] }).menus.push(e.defaultPrevented)));
+    });
+    const b = await place(page, SELIN);
+    await rests(cdp, [b.x + 180, b.middle], 800);
+    await expect(ticks(page)).toHaveCount(1);
+    await expect(row(page, SELIN).locator('xpath=ancestor::li').locator('.inbox-select')).toBeChecked();
+    await expect(page.locator('.workspace')).toHaveAttribute('data-stage', 'list');
+    expect(await page.evaluate(() => [String(getSelection()), (globalThis as unknown as { menus: boolean[] }).menus.includes(false)])).toEqual(['', false]);
+    expect(await row(page, SELIN).evaluate((x) => getComputedStyle(x).userSelect)).toBe('none');
+    // from now on a press ticks and unticks
+    await row(page, 'Contract draft v3').tap();
+    await expect(ticks(page)).toHaveCount(2);
+    await row(page, SELIN).tap();
+    await row(page, 'Contract draft v3').tap();
+    await expect(ticks(page)).toHaveCount(0);
+    await expect(page.locator('.workspace')).toHaveAttribute('data-stage', 'list');
+  });
+
+  test('a finger that moves after 300 ms, scrolls, or pulls a row to the strip ticks and moves nothing (P26.09)', async ({ page }) => {
+    const cdp = await openTouch(page, new DesignBackend(BOXES()).withFolders(pinned(FOLDERS())));
+    await page.locator('.list-bar [data-action="boxes"]').tap();
+    await page.locator('.tree-item[data-view="all"]').tap(); // enough rows to scroll
+    await expect(row(page, 'Contract draft v3')).toBeVisible();
+    const all = await page.locator('.inbox-row').count();
+    const b = await place(page, 'Contract draft v3');
+    await rests(cdp, [b.x + 180, b.middle], 300, [b.x + 210, b.middle], 500);
+    await expect(ticks(page)).toHaveCount(0);
+    await rests(cdp, [b.x + 180, b.middle], 100, [b.x + 175, b.middle - 90], 600);
+    await expect.poll(() => page.locator('.inbox').evaluate((x) => x.scrollTop)).toBeGreaterThan(20);
+    await expect(ticks(page)).toHaveCount(0);
+    await page.locator('.inbox').evaluate((x) => { x.scrollTop = 0; });
+    const strip = await page.locator('[data-strip="uf-1"]').boundingBox();
+    if (!strip) throw new Error('no strip');
+    await rests(cdp, [b.x + 180, b.middle], 100, [strip.x + strip.width / 2, strip.y + strip.height / 2], 100);
+    await expect(page.locator('.drag-card, .move-question, .mail-notice')).toHaveCount(0);
+    await expect(ticks(page)).toHaveCount(0);
+    expect(await page.locator('.inbox-row').count()).toBeGreaterThanOrEqual(all);
+    await expect(page.locator('.workspace')).toHaveAttribute('data-stage', 'list');
+  });
+
+  test('the selection, the folders and the question by finger: their sizes, and the keyboard stays away (P26.09)', async ({ page }) => {
+    await openTouch(page, new DesignBackend(BOXES()).withFolders(pinned(FOLDERS(), 3)));
+    const size = async (selector: string) => {
+      const x = await page.locator(selector).first().boundingBox();
+      if (!x) throw new Error(`no ${selector}`);
+      return [Math.round(x.width), Math.round(x.height)] as const;
+    };
+    const lower = async (selector: string) => page.locator(selector).evaluate((x) => Math.round(innerHeight - x.getBoundingClientRect().bottom));
+    await row(page, 'Kargo').locator('xpath=ancestor::li').locator('.inbox-select-hit').tap();
+    expect(await size('.selection-head')).toEqual([360, 60]);
+    expect(await size('.selection-head .btn-icon')).toEqual([44, 44]);
+    expect((await size('.selection-bar'))[1]).toBeGreaterThanOrEqual(60);
+    expect((await size('.selection-bar'))[1]).toBeLessThanOrEqual(62);
+    expect((await size('.selection-bar > .btn'))[1]).toBe(48);
+    expect(await page.locator('.selection-bar .btn-icon').evaluateAll((all) => all.map((x) => `${x.getBoundingClientRect().width} x ${x.getBoundingClientRect().height}`))).toEqual(Array(4).fill('48 x 48'));
+    expect(await small(page, '.selection-bar')).toEqual([]);
+    await good(page);
+
+    await page.locator('.selection-bar [data-action="move"]').tap();
+    await expect(page.locator('.move-sheet')).toBeVisible();
+    await expect(page.locator('.move-sheet input')).not.toBeFocused(); // else its keyboard would lie over the folders
+    await expect(page.locator('.move-sheet-card')).toBeFocused();
+    expect(await size('.move-sheet-close')).toEqual([44, 44]);
+    expect((await size('.move-sheet input'))[1]).toBe(48);
+    expect((await size('.move-sheet [data-folder-move="uf-1"]'))[1]).toBe(48);
+    const three = await page.locator('.move-sheet [data-role="archive"], .move-sheet [data-role="junk"], .move-sheet [data-role="trash"]').evaluateAll((all) => all.map((x) => x.getBoundingClientRect()).map((r) => [Math.round(r.top), Math.round(r.width), Math.round(r.height)]));
+    expect(three).toHaveLength(3);
+    expect(new Set(three.map(([top]) => top)).size).toBe(1);
+    expect(Math.max(...three.map(([, w]) => w ?? 0)) - Math.min(...three.map(([, w]) => w ?? 0))).toBeLessThanOrEqual(1);
+    expect(three.map(([, , h]) => h)).toEqual([48, 48, 48]);
+    expect([(await size('.move-sheet'))[0], await lower('.move-sheet')]).toEqual([360, 0]);
+    expect((await size('.move-sheet'))[1]).toBeLessThanOrEqual(740 * 0.92);
+    await good(page);
+
+    await page.locator('[data-folder-move="uf-4"]').tap();
+    const panel = page.locator('.move-question');
+    await expect(panel).toBeVisible();
+    await expect(page.locator('#workspace-list-title')).toBeFocused();
+    expect([(await size('.move-question'))[0], await lower('.move-question')]).toEqual([360, 0]);
+    for (const option of await page.locator('.move-option').all()) expect((await option.boundingBox())?.height).toBeGreaterThanOrEqual(60);
+    // the list over it still scrolls, and a message opens
+    await page.locator('.inbox').evaluate((x) => { x.scrollTop = 40; });
+    await page.locator('.move-option').nth(1).tap();
+    await expect(panel.locator('.move-more')).toBeVisible();
+    expect(await page.locator('.move-apply > .btn').evaluate((x) => { const r = x.getBoundingClientRect(); const p = x.closest('.move-question')?.getBoundingClientRect(); return [Math.round(r.width) >= (p?.width ?? 0) - 42, r.height >= 48, Math.round((p?.bottom ?? 0) - r.bottom)]; })).toEqual([true, true, 12]);
+    expect(await small(page, '.move-question')).toEqual([]);
+    await good(page);
+    await page.locator('[data-action="move-apply"]').scrollIntoViewIfNeeded();
   });
 });
 

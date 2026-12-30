@@ -44,9 +44,28 @@ export function SearchMenu({ open, ...panel }: SearchMenuProps) {
   return open ? <SearchPanel {...panel} /> : null;
 }
 
-function SearchPanel({ onClose, opener, label, placeholder, empty, options, onSelect, placement = 'start' }: Omit<SearchMenuProps, 'open'>) {
-  const id = useId();
+function SearchPanel({ opener, onClose, placement = 'start', ...list }: Omit<SearchMenuProps, 'open'>) {
   const panel = useRef<HTMLDivElement>(null);
+  useFocusReturn(panel, opener);
+  usePressOutside(panel, opener, onClose);
+  useBack(true, onClose);
+  return (
+    <div ref={panel} className={`menu menu-search${placementClass(placement)}`} data-menu-open="">
+      <SearchList {...list} takesFocus onClose={onClose} onTab={() => {
+        opener.current?.focus();
+        onClose();
+      }} />
+    </div>
+  );
+}
+
+/** The field and its options without the menu around them: also in a sheet (P26.09). */
+export function SearchList({ label, placeholder, empty, options, onSelect, onClose, onTab, takesFocus = false }: Pick<SearchMenuProps, 'label' | 'placeholder' | 'empty' | 'options' | 'onSelect' | 'onClose'> & {
+  /** Omitted: Tab goes on as anywhere. */
+  onTab?(): void;
+  takesFocus?: boolean;
+}) {
+  const id = useId();
   const field = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState('');
   const [active, setActive] = useState(0);
@@ -59,10 +78,9 @@ function SearchPanel({ onClose, opener, label, placeholder, empty, options, onSe
   const at = Math.min(active, on.length - 1);
   const index = on[at] ?? -1;
   const optionId = (i: number) => `${id}-option-${i}`;
-  useFocusReturn(panel, opener);
-  usePressOutside(panel, opener, onClose);
-  useBack(true, onClose);
-  useLayoutEffect(() => field.current?.focus(), []);
+  useLayoutEffect(() => {
+    if (takesFocus) field.current?.focus();
+  }, [takesFocus]);
 
   const choose = (option: SearchOption | undefined) => {
     if (!option || option.disabled) return;
@@ -88,10 +106,7 @@ function SearchPanel({ onClose, opener, label, placeholder, empty, options, onSe
       e.preventDefault();
       e.stopPropagation();
       onClose();
-    } else if (e.key === 'Tab') {
-      opener.current?.focus();
-      onClose();
-    }
+    } else if (e.key === 'Tab') onTab?.();
   };
 
   const row = (o: SearchOption, i: number) => (
@@ -103,7 +118,7 @@ function SearchPanel({ onClose, opener, label, placeholder, empty, options, onSe
     </li>
   );
   return (
-    <div ref={panel} className={`menu menu-search${placementClass(placement)}`} data-menu-open="">
+    <>
       <input ref={field} type="text" role="combobox" className="input" value={query} dir="auto" autoComplete="off" placeholder={placeholder}
         aria-label={label} aria-expanded={shown.length > 0} aria-controls={`${id}-list`} aria-autocomplete="list"
         {...(index >= 0 ? { 'aria-activedescendant': optionId(index) } : {})}
@@ -123,6 +138,6 @@ function SearchPanel({ onClose, opener, label, placeholder, empty, options, onSe
         })}
       </ul>
       {shown.length === 0 ? <p className="menu-empty" role="status">{empty}</p> : null}
-    </div>
+    </>
   );
 }

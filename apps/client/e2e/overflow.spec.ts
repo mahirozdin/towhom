@@ -27,9 +27,9 @@ const faults = (page: Page) => page.evaluate(() => {
     const r = x.getBoundingClientRect();
     return r.width > 1 && r.height > 1 && getComputedStyle(x).visibility === 'visible' && !x.closest('.visually-hidden, [hidden], [inert]') && x.checkVisibility();
   };
-  const BOXES = '.workspace-pane, .folder-filter, .filter-place, .filter-place-list, .change-list, .folder-editor-scroll, .folder-editor-filter, .folder-editor-preview, .sidebar-scroll, .reader-scroll, .composer, .composer-scroll, .composer-notices, .settings-nav, .settings-content, .dialog, .file-preview, .file-preview-body, .command-palette, .command-palette-list, .menu, .menu-search > ul, .mail-search, .mail-search-filters, .move-question, .move-question-middle, .inbox, .entry-list, .shell-notices, .onboarding-screen, .signin, .onboarding';
+  const BOXES = '.workspace-pane, .folder-filter, .filter-place, .filter-place-list, .change-list, .folder-editor-scroll, .folder-editor-filter, .folder-editor-preview, .sidebar-scroll, .reader-scroll, .composer, .composer-scroll, .composer-notices, .settings-nav, .settings-content, .dialog, .file-preview, .file-preview-body, .command-palette, .command-palette-list, .menu, .menu-search > ul, .move-sheet > .dialog-body > ul, .mail-search, .mail-search-filters, .move-question, .move-question-middle, .inbox, .entry-list, .shell-notices, .onboarding-screen, .signin, .onboarding';
   for (const x of [root, ...root.querySelectorAll(BOXES)]) if (x !== document.body && seen(x) && x.scrollWidth > x.clientWidth + 1) out.push(`${name(x).slice(0, 60)} holds ${x.scrollWidth} px in ${x.clientWidth}`);
-  const BARS = '.folder-strip:not([data-phone]), .reader-bar, .mail-actions-bulk, .composer-head, .composer-actions, .list-bar, .pane-header, .reply-actions, .move-question-head, .move-question-after, .move-apply, .dialog-actions, .mail-search-row, .auth-top, .sidebar-head, .sidebar-foot';
+  const BARS = '.folder-strip:not([data-phone]), .reader-bar, .mail-actions-bulk, .selection-head, .composer-head, .composer-actions, .list-bar, .pane-header, .reply-actions, .move-question-head, .move-question-after, .move-apply, .dialog-actions, .mail-search-row, .auth-top, .sidebar-head, .sidebar-foot';
   for (const x of root.querySelectorAll<HTMLElement>('button, input, select, textarea, summary, a, p, h1, h2, h3, h4, b, label, time, .tree-count, .badge, .notice, .chip, .attachment, .avatar')) {
     if (!seen(x) || x.closest('.deliveries, .folder-strip[data-phone]')) continue; // the strip of a phone scrolls
     const r = x.getBoundingClientRect();
@@ -112,10 +112,13 @@ for (const [what, locale, dir] of [['EN', 'en-GB', 'ltr'], ['TR', 'tr-TR', 'ltr'
     await page.evaluate((d) => { document.documentElement.dir = d; }, dir);
     // the heading of the provider folders and "New message" are too wide for the sidebar at this size, with and without the panel
     const wrong = async () => (await faults(page)).filter((x) => !x.includes('.tree-fold') && !x.includes('[compose]'));
-    for (const width of [1024, 640]) {
+    for (const width of [1024, 640, 390]) { // at 390 px the sheets (P26.09, row 6)
       await page.setViewportSize({ width, height: 900 });
+      if (width < 640) await page.locator('.reader-bar [data-action="back"]').click(); // the message stands there alone
       await page.locator('.mail-list .inbox-row').first().click();
       await page.locator('.reader-bar [data-action="move"]').click();
+      await expect(page.locator('[data-folder-move="uf-long"]')).toBeVisible();
+      expect(await wrong(), `${width}, the folders`).toEqual([]);
       await page.locator('[data-folder-move="uf-long"]').click();
       await page.locator('.move-option input[value="domain"]').check();
       await expect(page.locator('.move-more')).toBeVisible();

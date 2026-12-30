@@ -41,7 +41,7 @@ export const narrowCss = `
 @media (max-width: 47.9375rem) { .workspace[data-layout="two"] .pane-title { font-size: var(--font-size-md); } }
 .workspace[data-layout="one"] { --density-control: 3rem; }
 .workspace[data-layout="one"] .pane-header { padding-inline: 1.25rem 0.5rem; }
-.list-bar { position: sticky; inset-block-end: 0; z-index: 3; display: flex; flex: none; flex-wrap: wrap; gap: 0.25rem; margin-block-start: auto; padding: 0.375rem 0.5rem max(0.375rem, env(safe-area-inset-bottom)); border-block-start: 1px solid var(--color-border); background: var(--color-surface); }
+:is(.list-bar, .selection-bar) { position: sticky; inset-block-end: 0; z-index: 3; display: flex; flex: none; flex-wrap: wrap; gap: 0.25rem; margin-block-start: auto; padding: 0.375rem 0.5rem max(0.375rem, env(safe-area-inset-bottom)); border-block-start: 1px solid var(--color-border); background: var(--color-surface); }
 .list-bar > .btn { flex: 1 1 auto; min-inline-size: 0; padding-inline: 0.5rem; }
 .workspace[data-layout="one"] .composer-row[data-field="to"] > .chips { flex: 1 1 calc(100% - 4.75rem * var(--text-scale)); }
 .workspace[data-layout="one"] .composer-row[data-field="to"] > .btn-link { margin-inline: 0 1rem; }
@@ -50,7 +50,16 @@ export const narrowCss = `
 .workspace[data-layout="one"] .composer-notices .notice { flex-wrap: wrap; }
 .workspace[data-layout="one"] .composer-notices .notice > .btn-link { flex: 0 1 auto; max-inline-size: none; margin-block: 0; margin-inline: 1.875rem auto; text-align: start; }
 .workspace[data-layout="one"] .composer-notices .notice > .icon + div { flex: 1 1 calc(100% - 1.875rem); }
-.workspace[data-layout="one"] .mail-actions-bulk { gap: 0; padding-inline: 0.25rem; }
+/* ticked rows (P26.09): the count over the list, the actions under it */
+.selection-head { display: flex; align-items: center; gap: 0.25rem; min-block-size: 3.75rem; padding-inline: 0.5rem; }
+.selection-head .btn-icon { inline-size: 2.75rem; block-size: 2.75rem; }
+.selection-head > .mail-actions-count { font-size: var(--font-size-lg); }
+.workspace[data-layout="one"] .selection-bar { gap: 0; min-block-size: 3.75rem; padding: 0.375rem 0.5rem max(0.375rem, env(safe-area-inset-bottom)); border-block: 1px solid var(--color-border); border-block-end: 0; }
+/* one row at 360 px in both languages */
+.selection-bar > .btn { flex: 1 1 auto; min-inline-size: 0; padding-inline: 0.5rem; }
+.selection-bar > :is(.tooltip-anchor, .menu-layer) { margin-inline: auto; }
+.selection-bar:has(.menu) { z-index: 48; }
+.folder-strip[data-phone][inert] > .strip-items { opacity: 0.5; }
 /* the boxes of a phone (P24.08): what is pressed is 44 px high, and the foot, not the scroll area, draws the line between them */
 .workspace[data-layout="one"] .sidebar-head { flex-wrap: wrap; padding-inline: 1.25rem 0.5rem; }
 .workspace[data-layout="one"] .sidebar-head .btn-icon { inline-size: 2.75rem; block-size: 2.75rem; }

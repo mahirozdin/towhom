@@ -2,6 +2,7 @@
 // "Move to" (P22.02): a button that opens the folders these messages can go to, by role and then by name, narrowed by typing;
 // Enter takes the first. For messages of several mailboxes a folder that one of them does not have is off and says so
 // (P24.04). It is a menu and no `select`, so that the command (`V`, the palette) can open it.
+// P26.09: on a phone the button opens the same list as a sheet (MoveSheet.tsx), which the workspace draws.
 // P26.06: Primary and the user's own folders stand first, the provider's under "Moves in your account". Without a folder of the user it is as before.
 import { type RefObject, useRef, useState } from 'react';
 import { IconButton } from '../../design/controls/IconButton';
@@ -47,9 +48,11 @@ export interface MoveMenuProps extends OwnMoves {
   control?: MoveMenuControl | undefined;
   /** The shortcut, as text. */
   keys?: string | undefined;
+  /** The holder shows the list, as a sheet: here is only its button. */
+  sheet?: boolean;
 }
 
-export function MoveMenu({ control, keys, ...list }: MoveMenuProps) {
+export function MoveMenu({ control, keys, sheet = false, ...list }: MoveMenuProps) {
   const t = useT();
   const button = useRef<HTMLButtonElement>(null);
   const [own, setOwn] = useState(false);
@@ -58,22 +61,21 @@ export function MoveMenu({ control, keys, ...list }: MoveMenuProps) {
   if (list.folders.length + (list.ownTargets?.length ?? 0) === 0) return null;
   return (
     <span className="menu-layer">
-      <IconButton ref={button} icon={folderInput} data-action="move" label={t('mail.actions.move')} aria-haspopup="listbox" aria-expanded={open}
+      <IconButton ref={button} icon={folderInput} data-action="move" label={t('mail.actions.move')} aria-haspopup={sheet ? 'dialog' : 'listbox'} aria-expanded={open}
         {...(keys === undefined ? {} : { keys })} onClick={() => setOpen(!open)} />
-      <FolderList {...list} open={open} opener={button} onClose={() => setOpen(false)} />
+      {sheet ? null : <FolderList {...list} open={open} opener={button} onClose={() => setOpen(false)} />}
     </span>
   );
 }
 
 const INBOX = 'to-inbox';
 
-/** The folders alone, for a bar whose "Move to" is in its More menu (P22.03). */
-export function FolderList({ open, opener, folders, ownTargets: own = [], onMoveTo, accounts, onClose, onMove, notIn }: Omit<MoveMenuProps, 'control' | 'keys'> & {
-  open: boolean; opener: RefObject<HTMLElement | null>; onClose(): void;
-}) {
+export type MoveList = Omit<MoveMenuProps, 'control' | 'keys' | 'sheet'>;
+
+/** The folders as options, and what choosing one does. */
+export function useMoveOptions({ folders, ownTargets: own = [], onMoveTo, accounts, onMove, notIn }: MoveList): { options: SearchOption[]; choose(key: string): void } {
   const t = useT();
   const locale = useLocale();
-  if (!open) return null;
   const names = new Set(own.flatMap((x) => (x.name === null ? [] : [nameKey(x.name)])));
   const grouped = own.length > 0;
   const inMailbox = (f: MoveTarget) => new Intl.ListFormat(locale, { type: 'conjunction' })
@@ -94,16 +96,27 @@ export function FolderList({ open, opener, folders, ownTargets: own = [], onMove
       ...(f.missing.length > 0 ? { disabled: true, hint: notIn(f.missing) } : names.has(nameKey(f.name)) ? { hint: inMailbox(f) } : {}),
     })),
   ];
+  const choose = (key: string) => {
+    if (key.startsWith('own:')) {
+      onMoveTo?.(key.slice('own:'.length));
+      return;
+    }
+    const target = key === INBOX ? inbox : folders.find((f) => f.key === key);
+    if (target) onMove(target);
+  };
+  return { options, choose };
+}
+
+/** The folders alone, for a bar whose "Move to" is in its More menu (P22.03). */
+export function FolderList({ open, ...list }: MoveList & { open: boolean; opener: RefObject<HTMLElement | null>; onClose(): void }) {
+  return open ? <OpenFolderList {...list} /> : null;
+}
+
+function OpenFolderList({ opener, onClose, ...list }: MoveList & { opener: RefObject<HTMLElement | null>; onClose(): void }) {
+  const t = useT();
+  const { options, choose } = useMoveOptions(list);
   return (
     <SearchMenu open opener={opener} label={t('mail.actions.move')} placeholder={t('mail.actions.findFolder')} empty={t('mail.actions.noFolder')}
-      options={options} onClose={onClose}
-      onSelect={(key) => {
-        if (key.startsWith('own:')) {
-          onMoveTo?.(key.slice('own:'.length));
-          return;
-        }
-        const target = key === INBOX ? inbox : folders.find((f) => f.key === key);
-        if (target) onMove(target);
-      }} />
+      options={options} onClose={onClose} onSelect={choose} />
   );
 }

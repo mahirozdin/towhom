@@ -689,6 +689,7 @@
   "folders.move.manyToPrimary": "{count} messages moved to Primary",
   "folders.move.alsoLeft": "Also removed from {folder}",
   "folders.move.ofSenders": "{count} messages from {senders} senders",
+  "folders.move.title": "Move to folder",
   "folders.move.account": "Moves in your account",
   "folders.move.inbox": "Move to inbox",
   "folders.move.off.spam": "Move it out of Spam first.",

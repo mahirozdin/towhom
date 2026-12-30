@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // SPDX-License-Identifier: AGPL-3.0-only
 // P22.03a — the bar over ticked rows in the shipped app (docs/development/live-mvp/p22-design.md). Expected at 1440, 1024 and 390 px:
-//   * it stands in place of the list head and says how many rows are ticked;
+//   * it stands in place of the list head, on a phone under the list with the count over it (P26.09), and says how many rows are ticked;
 //   * each bulk action is there exactly once, in the bar or in its More menu: archive, delete, star, read, spam, move, snooze;
 //   * Move from the menu moves every ticked message; an action the selection does not allow is absent;
 //   * over several mailboxes (P24.04) Move and Report spam are there; what one mailbox does not have is off and names it;
@@ -44,22 +44,23 @@ async function start(px: number, two = false) {
 }
 
 describe('the bulk bar (P22.03a)', () => {
-  it.each([[1440, ['archive', 'trash', 'read', 'move']], [1024, ['archive', 'trash', 'read']], [390, ['archive', 'trash', 'read']]] as const)(
+  it.each([[1440, ['archive', 'trash', 'read', 'move']], [1024, ['archive', 'trash', 'read']], [390, ['move', 'archive', 'trash', 'read']]] as const)(
     'at %d px every action is there once', async (px, inBar) => {
       const app = await start(px);
       expect(app.el.querySelector('.mail-list .pane-header')).toBeNull();
-      expect(app.el.querySelector(`${BAR} [data-count="selected"]`)?.textContent).toBe('Selected: 2');
+      const count = app.el.querySelector(px === 390 ? '.selection-head [data-count="selected"]' : `${BAR} [data-count="selected"]`);
+      expect(count?.textContent).toBe('Selected: 2');
       // under 360 px of list the eye gets the number, the screen reader the text
-      expect(app.el.querySelector(`${BAR} [data-count="selected"]`)?.classList.contains('visually-hidden')).toBe(px === 1024);
+      expect(count?.classList.contains('visually-hidden')).toBe(px === 1024);
       expect(app.names(`${BAR} [data-action]`)).toEqual(inBar);
       await app.press(`${BAR} [data-action="more"]`);
       expect(app.names(`${BAR} [data-action]`).sort()).toEqual([...ACTIONS].sort());
-      expect(app.names(`${BAR} [role="menuitem"]`)).toEqual(px === 1440 ? ['star', 'spam', 'snooze'] : ['move', 'star', 'spam', 'snooze']);
+      expect(app.names(`${BAR} [role="menuitem"]`)).toEqual(px !== 1024 ? ['star', 'spam', 'snooze'] : ['move', 'star', 'spam', 'snooze']);
     }, TIMEOUT);
 
   it.each([1440, 1024, 390])('Move at %d px moves all ticked messages', async (px) => {
     const app = await start(px);
-    if (px < 1280) await app.press(`${BAR} [data-action="more"]`);
+    if (px === 1024) await app.press(`${BAR} [data-action="more"]`);
     await app.press(`${BAR} [data-action="move"]`);
     expect(document.activeElement?.getAttribute('role')).toBe('combobox');
     await app.press('[data-folder-target="f-user"]');
@@ -198,9 +199,9 @@ describe('a selection over three mailboxes (P24.04)', () => {
 
   it.each([1440, 1024, 390])('at %d px every icon has a name and shows it to the pointer and to the keyboard; Move is there once', async (px) => {
     const app = await three(px, 'a1', 'g1', 'j1');
-    const buttons = [...app.el.querySelectorAll<HTMLButtonElement>(`${BAR} .btn-icon`)];
+    const buttons = [...app.el.querySelectorAll<HTMLButtonElement>(`${BAR} .btn-icon, .selection-head .btn-icon`)];
     expect(buttons.length).toBeGreaterThanOrEqual(5);
-    const tooltip = () => app.el.querySelector(`${BAR} .tooltip`)?.firstChild?.textContent;
+    const tooltip = () => app.el.querySelector(`${BAR} .tooltip, .selection-head .tooltip`)?.firstChild?.textContent;
     for (const b of buttons) {
       const name = b.getAttribute('aria-label');
       expect(name).toBeTruthy();
@@ -217,6 +218,6 @@ describe('a selection over three mailboxes (P24.04)', () => {
     const moves = () => app.el.querySelectorAll(`${BAR} [data-action="move"]`).length;
     const inBar = moves();
     await app.press(`${BAR} [data-action="more"]`);
-    expect([inBar, moves()]).toEqual(px === 1440 ? [1, 1] : [0, 1]);
+    expect([inBar, moves()]).toEqual(px === 1024 ? [0, 1] : [1, 1]);
   }, TIMEOUT);
 });

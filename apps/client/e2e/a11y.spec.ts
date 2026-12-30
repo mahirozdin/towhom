@@ -188,6 +188,36 @@ for (const [query, width] of [['', 1024], ['&theme=dark', 1024], ['&locale=tr', 
   });
 }
 
+// P26.09: the selection, the sheet of the folders and the question of a phone, by keyboard: axe in each state, and the focus stays where it belongs.
+for (const query of ['', '&locale=tr&theme=dark', '&dir=rtl', '&locale=tr&textScale=2'] as const) {
+  test(`axe and keyboard: moving on a phone${query} (P26.09)`, async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    const errors = await harness(page, 'workspace', `?folders=ask&actions=1&commands=1${query}`);
+    await page.locator('.inbox-row[data-message-id="f47"]').focus();
+    await page.keyboard.press('x');
+    await expect(page.locator('.selection-bar')).toBeVisible();
+    expect(await serious(page), 'selection').toEqual([]);
+    await page.keyboard.press('v');
+    await expect(page.locator('.move-sheet input')).toBeFocused();
+    expect(await serious(page), 'folders').toEqual([]);
+    await page.keyboard.press('Shift+Tab');
+    await expect(page.locator('[data-action="move-sheet-close"]')).toBeFocused();
+    await page.keyboard.press('Tab');
+    await page.keyboard.type('fatura');
+    await page.keyboard.press('Enter');
+    await expect(page.locator('.move-question')).toBeVisible();
+    await expect(page.locator('#workspace-list-title')).toBeFocused();
+    expect(await serious(page), 'question').toEqual([]);
+    await page.locator('.move-option input[value="senders"]').check();
+    await expect(page.locator('.move-earlier li')).toHaveCount(3);
+    expect(await serious(page), 'for good').toEqual([]);
+    await page.locator('[data-action="move-apply"]').click();
+    await expect(page.locator('[data-action="move-finish"]')).toBeVisible();
+    expect(await serious(page), 'result').toEqual([]);
+    expect(errors).toEqual([]);
+  });
+}
+
 // P26.04: the pin of a row, the question for the ninth pin and the menu of a strip item, by keyboard: axe, sizes, and inside the window.
 for (const [query, width, height] of [['', 1440, 900], ['&locale=tr&theme=dark', 1440, 900], ['&theme=dark', 700, 420], ['', 390, 844], ['&locale=tr&theme=dark', 390, 844]] as const) {
   test(`axe: the pin and the question for the ninth${query} at ${width}px (P26.04)`, async ({ page }) => {
@@ -904,7 +934,7 @@ for (const [name, query, width] of [
     };
     await open('text');
     expect(await serious(page)).toEqual([]);
-    for (const [button, layer] of [['more', '[role="menu"]'], ['move', '.menu-search'], ['snooze', '[data-reminder-picker="snooze"]']] as const) {
+    for (const [button, layer] of [['more', '[role="menu"]'], ['move', '.menu-search, .move-sheet'], ['snooze', '[data-reminder-picker="snooze"]']] as const) {
       await press(`.reader-bar [data-action="${button}"]`);
       await expect(page.locator(layer)).toBeInViewport({ ratio: 1 });
       expect(await serious(page), button).toEqual([]);

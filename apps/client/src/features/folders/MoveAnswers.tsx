@@ -16,7 +16,18 @@ import { dateOf } from './FilterSentence';
 import { type Answer, type AlsoIn, alsoIn, chosenOf, messagesOf, numbered, questionsOf, sumOf } from './moveChoices';
 import type { MoveAsk } from './useFolderMoves';
 
+/** What was chosen so far. */
+export interface Chosen {
+  readonly kind: 'once' | Answer['kind'];
+  /** The senders without a tick. */
+  readonly off: ReadonlySet<string>;
+  readonly earlier: boolean;
+  readonly pin: boolean;
+  readonly notes: ReadonlySet<string>;
+}
+
 const NOBODY: ReadonlySet<string> = new Set();
+const START: Chosen = { kind: 'once', off: NOBODY, earlier: true, pin: false, notes: NOBODY };
 const toggled = (all: ReadonlySet<string>, x: string) => new Set(all.has(x) ? [...all].filter((y) => y !== x) : [...all, x]);
 
 /** Counts the mail of these senders, one read at a time; again when the mail changed. What an older question gave is no answer to a new one. */
@@ -48,12 +59,13 @@ function useSenderMail(store: MailStoreCaller, { scene }: MoveAsk, questions: re
   return { of: (q: SenderQuestion): SenderMail | null => known.mail.get(JSON.stringify(q)) ?? null, partial: known.partial };
 }
 
-export function MoveAnswers({ ask, store, version, onLasting, onDone, onDecide }: {
+export function MoveAnswers({ ask, store, version, start = START, onChosen, onDone, onDecide }: {
   ask: MoveAsk;
   store: MailStoreCaller;
   version: string;
-  /** A lasting choice was selected. */
-  onLasting(): void;
+  /** What was chosen before, in another place. */
+  start?: Chosen | undefined;
+  onChosen(chosen: Chosen): void;
   /** Only the moved ones. */
   onDone(): void;
   onDecide(answer: Answer): void;
@@ -61,12 +73,13 @@ export function MoveAnswers({ ask, store, version, onLasting, onDone, onDecide }
   const t = useT();
   const locale = useLocale();
   const id = useId();
-  const [picked, setKind] = useState<'once' | Answer['kind']>('once');
-  /** The senders without a tick. */
-  const [off, setOff] = useState(NOBODY);
-  const [earlier, setEarlier] = useState(true);
-  const [pin, setPin] = useState(false);
-  const [notes, setNotes] = useState(NOBODY);
+  const [now, setNow] = useState(start);
+  const { kind: picked, off, earlier, pin, notes } = now;
+  const change = (to: Partial<Chosen>) => {
+    const next = { ...now, ...to };
+    setNow(next);
+    onChosen(next);
+  };
   const { scene, choices } = ask;
   const kind = picked === 'domain' && choices.domain === null ? 'once' : picked;
   const ticked = new Set(choices.senders.map((s) => s.address).filter((a) => !off.has(a)));
@@ -103,15 +116,12 @@ export function MoveAnswers({ ask, store, version, onLasting, onDone, onDecide }
   };
   const option = (value: 'once' | Answer['kind'], label: string, under: string | null) => (
     <label className="move-option">
-      <input type="radio" className="radio" name={`${id}-next`} value={value} checked={kind === value} onChange={() => {
-        setKind(value);
-        if (value !== 'once') onLasting();
-      }} />
+      <input type="radio" className="radio" name={`${id}-next`} value={value} checked={kind === value} onChange={() => change({ kind: value })} />
       <span><b>{label}</b>{under === null ? null : <small dir="auto">{under}</small>}</span>
     </label>
   );
-  const box = (label: ReactNode, on: boolean, change: () => void, data: string) => (
-    <label className="check-row"><input type="checkbox" className="checkbox" data-action={data} checked={on} onChange={change} /><span>{label}</span></label>
+  const box = (label: ReactNode, on: boolean, turn: () => void, data: string) => (
+    <label className="check-row"><input type="checkbox" className="checkbox" data-action={data} checked={on} onChange={turn} /><span>{label}</span></label>
   );
   const sendersLabel = toPrimary ? (several ? numbered(t, 'folders.move.notAnymoreMany', ticked.size, false, { source }) : t('folders.move.notAnymore', { source }))
     : !several ? t('folders.move.sender') : off.size === 0 || ticked.size === 0 ? t('folders.move.senders', { count: choices.senders.length }) : t('folders.move.chosen', { count: ticked.size });
@@ -139,7 +149,7 @@ export function MoveAnswers({ ask, store, version, onLasting, onDone, onDecide }
                 const n = mail.of(bySender[i] as SenderQuestion);
                 return (
                   <label key={s.address} className="move-sender" {...(ticked.has(s.address) ? {} : { 'data-off': '' })}>
-                    <input type="checkbox" className="checkbox" data-sender={s.address} checked={ticked.has(s.address)} onChange={() => setOff(toggled(off, s.address))} />
+                    <input type="checkbox" className="checkbox" data-sender={s.address} checked={ticked.has(s.address)} onChange={() => change({ off: toggled(off, s.address) })} />
                     <span><b dir="auto">{s.name || s.address}</b>{s.name ? <small dir="auto">{s.address}</small> : null}</span>
                     {n === null ? null : <small className="move-sender-count">{counted(t, 'folders.suggest.count', n.messages, partial)}</small>}
                   </label>
@@ -148,7 +158,7 @@ export function MoveAnswers({ ask, store, version, onLasting, onDone, onDecide }
             </div>
           )}
           <div className="move-earlier">
-            {box(past === 0 ? t('folders.move.earlierOnly') : numbered(t, 'folders.move.earlier', past, partial), earlier, () => setEarlier(!earlier), 'move-earlier')}
+            {box(past === 0 ? t('folders.move.earlierOnly') : numbered(t, 'folders.move.earlier', past, partial), earlier, () => change({ earlier: !earlier }), 'move-earlier')}
             {!earlier || sum === null || sum.latest.length === 0 ? null : (
               <ul>{sum.latest.map((m) => <li key={m.messageId}><span dir="auto" title={m.subject}>{m.subject || t('mail.message.noSubject')}</span><time dateTime={m.receivedAt}>{dateOf(m.receivedAt, locale)}</time></li>)}</ul>
             )}
@@ -157,7 +167,7 @@ export function MoveAnswers({ ask, store, version, onLasting, onDone, onDecide }
           {alsoIn(scene, chosen).map((x) => (
             <div key={x.key} className="move-also">
               <p dir="auto">{noteText(x)}</p>
-              {box(x.offer === 'out' ? t('folders.move.takeOut') : t('folders.move.keepOnly', { folder: x.name }), notes.has(x.key), () => setNotes(toggled(notes, x.key)), 'move-also')}
+              {box(x.offer === 'out' ? t('folders.move.takeOut') : t('folders.move.keepOnly', { folder: x.name }), notes.has(x.key), () => change({ notes: toggled(notes, x.key) }), 'move-also')}
             </div>
           ))}
           {goal === undefined || goal.pinPosition !== null ? null : (
@@ -165,7 +175,7 @@ export function MoveAnswers({ ask, store, version, onLasting, onDone, onDecide }
               <Icon of={pinIcon} />
               <div>
                 <p>{t('folders.move.notPinned', { target })}</p>
-                {free ? box(t('folders.pin', { folder: target }), pin, () => setPin(!pin), 'move-pin') : null}
+                {free ? box(t('folders.pin', { folder: target }), pin, () => change({ pin: !pin }), 'move-pin') : null}
               </div>
             </div>
           )}

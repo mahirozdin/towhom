@@ -5,6 +5,7 @@
 //     the one that opened last, and the app is never left while one is open;
 //   * the composer is never discarded; Forward opens a message again;
 //   * Back ends a selection and closes the reconnect form, and closing an answer leaves its message where it was read (P22.44);
+//   * on a phone the sheet of the folders, the question after a move and the selection close one by one, the last one opened first (P26.09);
 //   * the address stays "/", and an entry holds nothing but a number.
 import { expect, type Page } from '@playwright/test';
 import { BOXES, DesignBackend, NINE_FOLDERS, TIME_ZONE, openDesign, row } from './design-support';
@@ -248,6 +249,41 @@ for (const width of [390, 1440]) {
     await expect(pin).toHaveAttribute('aria-pressed', 'false');
   });
 }
+
+test('a phone: the sheet of the folders, the question after a move and the selection, each alone (P26.09)', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openDesign(page, new DesignBackend(BOXES()).withFolders(NINE_FOLDERS()));
+  await page.evaluate(() => { Object.assign(globalThis, { stayed: true }); });
+  const [sheet, question, clear] = ['.move-sheet', '.move-question', '[data-action="clear-selection"]'].map((s) => page.locator(s)) as [ReturnType<Page['locator']>, ReturnType<Page['locator']>, ReturnType<Page['locator']>];
+  const tick = (n: number) => page.locator('.mail-list li input[type="checkbox"]').nth(n).click({ force: true });
+  await tick(0);
+  await opened(page, 1);
+  await page.locator('.selection-bar [data-action="move"]').click();
+  await expect(sheet).toBeVisible();
+  await opened(page, 2);
+  await back(page, 1);
+  await expect(sheet).toHaveCount(0);
+  await expect(clear).toBeVisible();
+  await page.locator('.selection-bar [data-action="move"]').click();
+  await page.locator('[data-folder-move="uf-9"]').click();
+  await expect(question).toBeVisible();
+  await question.locator('input[value="senders"]').check(); // now it waits for its answer
+  await opened(page, 1);
+  await tick(1);
+  await opened(page, 2);
+  await back(page, 1);
+  await expect(clear).toHaveCount(0);
+  await expect(question).toBeVisible();
+  await page.locator('.inbox-row').first().click({ position: { x: 150, y: 20 } });
+  await expect(page.locator(SUBJECT)).toBeVisible();
+  await opened(page, 2);
+  await back(page, 1);
+  await expect(page.locator(SUBJECT)).toHaveCount(0);
+  await expect(question.locator('input[value="senders"]')).toBeChecked();
+  await back(page, 0);
+  await expect(question).toHaveCount(0);
+  await expect(page.locator('.workspace')).toHaveAttribute('data-stage', 'list');
+});
 
 test('the images of a message add no entry, and a reload leaves none behind', async ({ page }) => {
   await start(page, 1440);

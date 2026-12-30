@@ -2,9 +2,10 @@
 // The pointer handlers of a list (P26.08): they stay on the list and not on its rows, because a dragged row can leave the virtual list. What an
 // event means is said by gestures.ts; a swipe runs its command, a drag goes on in dragStore.ts. The list takes the pointer while
 // something is dragged, so that the frame of the reader cannot swallow it.
-import { type MouseEvent, type PointerEvent, useEffect, useMemo, useRef, useState } from 'react';
+// P26.09: a finger that rests on a row selects it, when the list can (`press`). Neither the click nor the context menu that browsers make of it comes through.
+import { type MouseEvent, type PointerEvent, type TouchEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { type DragPlan, type DragSession, startDrag } from '../folders/dragStore';
-import { PointerGesture, type PointerSample, type Swipe } from './gestures';
+import { LONG_PRESS_MS, PointerGesture, type PointerSample, type Swipe } from './gestures';
 
 export interface GestureHandlers {
   onPointerDown(e: PointerEvent<HTMLElement>): void;
@@ -13,6 +14,8 @@ export interface GestureHandlers {
   onPointerCancel(): void;
   onLostPointerCapture(): void;
   onClickCapture(e: MouseEvent<HTMLElement>): void;
+  onContextMenu(e: MouseEvent<HTMLElement>): void;
+  onTouchEnd(e: TouchEvent<HTMLElement>): void;
 }
 
 export interface GestureUses {
@@ -21,6 +24,8 @@ export interface GestureUses {
   /** What dragging the row takes along; null = it cannot be dragged. */
   plan(row: HTMLElement): DragPlan | null;
   swipe?(row: HTMLElement, swipe: Swipe): void;
+  /** A finger rested on the row; false = nothing comes of it, and it stays a press. */
+  press?(row: HTMLElement): boolean;
 }
 
 const sampleOf = (e: PointerEvent): PointerSample =>
@@ -34,9 +39,14 @@ export function useGestures(uses: GestureUses): GestureHandlers {
   const [gesture] = useState(() => new PointerGesture());
   const pressed = useRef<HTMLElement | null>(null);
   const drag = useRef<DragSession | null>(null);
-  useEffect(() => () => drag.current?.cancel(), []);
+  const clock = useRef<ReturnType<typeof setTimeout>>(undefined);
+  useEffect(() => () => {
+    drag.current?.cancel();
+    clearTimeout(clock.current);
+  }, []);
   return useMemo<GestureHandlers>(() => {
     const over = () => {
+      clearTimeout(clock.current);
       drag.current = null;
       gesture.abort();
     };
@@ -49,7 +59,11 @@ export function useGestures(uses: GestureUses): GestureHandlers {
         const at = latest.current.row(e.target as Element);
         pressed.current = at?.row ?? null;
         gesture.down(sampleOf(e), at?.drag ?? false);
+        clearTimeout(clock.current);
         if (!at) gesture.refuse();
+        else if (e.pointerType !== 'mouse' && latest.current.press) clock.current = setTimeout(() => {
+          if (gesture.rest() !== null && !latest.current.press?.(at.row)) gesture.refuse();
+        }, LONG_PRESS_MS);
       },
       onPointerMove(e) {
         const what = gesture.move(sampleOf(e));
@@ -70,6 +84,7 @@ export function useGestures(uses: GestureUses): GestureHandlers {
         }
       },
       onPointerUp(e) {
+        clearTimeout(clock.current);
         const row = pressed.current;
         const what = gesture.up(sampleOf(e), row?.getBoundingClientRect().width ?? 0, row !== null && getComputedStyle(row).direction === 'rtl');
         const session = drag.current;
@@ -85,6 +100,12 @@ export function useGestures(uses: GestureUses): GestureHandlers {
         if (!gesture.swallows(e.detail)) return;
         e.preventDefault();
         e.stopPropagation();
+      },
+      onContextMenu(e) {
+        if (latest.current.press && gesture.byFinger) e.preventDefault();
+      },
+      onTouchEnd(e) {
+        if (gesture.pressed) e.preventDefault(); // no press on what lies under the finger now
       },
     };
   }, [gesture]);

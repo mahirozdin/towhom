@@ -45,7 +45,7 @@ test.describe('with a coarse pointer', () => {
       expect(await outside(page)).toEqual({ out: [], sideways: [0, 0, 0] });
       for (const button of ['more', 'move', 'snooze']) {
         await page.locator(`.reader-bar [data-action="${button}"]`).click();
-        await expect(page.locator('.reader-bar .menu')).toBeInViewport({ ratio: 1 });
+        await expect(page.locator('.reader-bar .menu, .move-sheet')).toBeInViewport({ ratio: 1 });
         expect((await outside(page)).out, button).toEqual([]);
         await page.keyboard.press('Escape');
       }

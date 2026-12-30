@@ -689,6 +689,7 @@
   "folders.move.manyToPrimary": "{count} ileti Birincil'e alındı",
   "folders.move.alsoLeft": "{folder} klasöründen de çıktı",
   "folders.move.ofSenders": "{senders} göndericiden {count} ileti",
+  "folders.move.title": "Klasöre taşı",
   "folders.move.account": "Hesabınızda taşınır",
   "folders.move.inbox": "Gelen kutusuna taşı",
   "folders.move.off.spam": "Önce Spam'den çıkarın.",
