@@ -260,6 +260,46 @@ describe('15: earlier mail off', () => {
     e.does({ type: 'remove', row: e.card().rows[0]?.key ?? '', index: 1 });
     expect(later(e).senders).toEqual([address(S)]);
   });
+  // docs/product/folders.md "Earlier mail": off, what was changed stays as it was for earlier mail
+  describe('one that had ended stays as it was when it is changed', () => {
+    const before = '2026-12-01T00:00:00Z';
+    const rows = [{ field: 'subject' as const, any: ['fatura'] }];
+    const at = (d: FolderDefinition, subject: string, receivedAt = '2026-11-20T00:00:00Z', from = S) => evaluate(d, mailFacts({ accountId: ACC, receivedAt, from, subject })).in;
+    const replaced = (from: FolderDefinition, row: (e: ReturnType<typeof editor>) => { key: string } | undefined) => {
+      const e = editor(from);
+      e.type(row(e), 'makbuz');
+      e.does({ type: 'remove', row: row(e)?.key ?? '', index: 0 });
+      return e;
+    };
+    it('a card', () => {
+      const base = filter({ cards: [{ id: id(9), before, rows }] });
+      const e = replaced(base, (x) => x.card().rows[0]);
+      expect(later(e)).toEqual(base);
+      expect([at(e.is(), 'fatura'), at(e.is(), 'makbuz'), at(e.is(), 'makbuz', T)]).toEqual([true, false, false]);
+      e.does({ type: 'earlier', on: true }); // then it is for earlier mail too
+      expect(e.is().cards).toEqual([{ id: id(9), before, rows: [{ field: 'subject', any: ['makbuz'] }] }]);
+    });
+    it('a row under Except', () => {
+      const base = filter({ senders: [address(S)], except: { senders: [], rows: [{ id: id(11), before, field: 'subject', any: ['fatura'] }] } });
+      expect(later(replaced(base, (e) => e.draft.except[0]))).toEqual(base);
+    });
+    it('a card that becomes senders, and senders that become a card', () => {
+      const card = filter({ cards: [{ id: id(9), before, rows: [{ field: 'from', any: [address(S)] }, ...rows] }] });
+      const e = editor(card);
+      e.does({ type: 'drop', row: e.card().rows[1]?.key ?? '' });
+      expect(later(e)).toEqual(card);
+      const list = filter({ senders: [{ ...address(S), before }] });
+      const f = editor(list);
+      f.row('subject');
+      f.type(f.card().rows[1], 'fatura');
+      expect(later(f)).toEqual(list);
+    });
+    it('but a card that is removed goes for good', () => {
+      const e = editor(filter({ senders: [address(S)], cards: [{ id: id(9), before, rows }] }));
+      e.does({ type: 'dropCard', card: id(9) });
+      expect(later(e)).toEqual(filter({ senders: [address(S)] }));
+    });
+  });
 });
 
 describe('14: "Don\'t let in"', () => {

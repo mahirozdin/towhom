@@ -3,7 +3,8 @@
 // definition they mean. The sender list of the contract is a card with only "From" rows; it becomes a card when a second field
 // joins it, and a card that loses its other rows goes back to the list. So no `sender_only_card` leaves this file.
 // "Also apply to earlier mail" off: before T the filter says what it said, from T on what stands here (P25.01 "Dates"): a new
-// entry starts at T, one that is gone or changed ends there. An entry that had ended before goes for good when it is removed.
+// entry starts at T, one that is gone or changed ends there. An entry that had ended before goes for good when it is removed; when it
+// is changed it stays, because it says nothing about new mail.
 // No clock: the times come from the caller.
 import { newDraftId } from '../../composer/draftId';
 import { allRecipients } from '../../composer/recipients';
@@ -149,8 +150,8 @@ function cardsOf(card: DraftCard, rows: readonly DraftRow[], newId: () => string
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
-/** The entries of a list with only their future changed at `t`. */
-function sendersFrom(t: string, was: readonly SenderEntry[], now: readonly SenderEntry[]): SenderEntry[] {
+/** The entries of a list with only their future changed at `t`. `moved`: senders that stand in another kind of condition now, so they were not removed. */
+function sendersFrom(t: string, was: readonly SenderEntry[], now: readonly SenderEntry[], moved: readonly Sender[]): SenderEntry[] {
   const [past, future]: [Window, Window] = [{ before: t }, { after: t }];
   const cut = (e: SenderEntry, w: Window) => {
     const time = both(e, w);
@@ -160,14 +161,14 @@ function sendersFrom(t: string, was: readonly SenderEntry[], now: readonly Sende
     ...was.flatMap((e) => {
       if (now.some((o) => same(o, e))) return [e];
       const ended = e.before !== undefined && e.before <= t;
-      return ended && !now.some((o) => sameSender(o, e) && overlaps(o, e)) ? [] : cut(e, past);
+      return ended && !now.some((o) => sameSender(o, e) && overlaps(o, e)) && !moved.some((o) => sameSender(o, e)) ? [] : cut(e, past);
     }),
     ...now.flatMap((e) => (was.some((o) => same(o, e)) ? [] : cut(e, future))),
   ];
 }
 
-/** The same for cards and rows under "Except": one that changed is split, and the part from `t` on is a new one. */
-function entriesFrom<T extends Window & { readonly id: string }>(t: string, was: readonly T[], now: readonly T[], newId: () => string): T[] {
+/** The same for cards and rows under "Except": one that changed is split, and the part from `t` on is a new one. `kept`: the IDs that were not removed. */
+function entriesFrom<T extends Window & { readonly id: string }>(t: string, was: readonly T[], now: readonly T[], kept: ReadonlySet<string>, newId: () => string): T[] {
   const at = (e: T, w: Window): T[] => {
     const time = both(e, w);
     const { after: _after, before: _before, ...rest } = e;
@@ -179,8 +180,9 @@ function entriesFrom<T extends Window & { readonly id: string }>(t: string, was:
   return [
     ...was.flatMap((e) => {
       const own = now.find((o) => o.id === e.id);
-      if (own && (same(own, e) || hasEnded(e))) return [own];
-      return hasEnded(e) ? [] : at(e, { before: t });
+      if (own && same(own, e)) return [own];
+      if (hasEnded(e)) return kept.has(e.id) ? [e] : [];
+      return at(e, { before: t });
     }),
     ...now.flatMap((e) => {
       const old = was.find((o) => o.id === e.id);
@@ -210,11 +212,17 @@ export function definitionOf(d: FilterDraft, now: string, newId: () => string = 
   const all: FolderDefinition = { version: 1, senders, cards, except: { senders: out, rows } };
   if (d.earlier) return all;
   const t = wholeSecond(now);
+  const keptCards = new Set(d.cards.map((c) => c.id));
+  const keptRows = new Set(d.except.map((r) => r.id));
+  // the sender list that got a second field, or asks for "To or Cc" now
+  const movedOf = (list: readonly DraftRow[]) => list.filter((r) => hasSenders(r.field)).flatMap((r) => r.senders);
+  const moved = movedOf(d.cards.filter((c) => !isList(c) && !d.base.cards.some((o) => o.id === c.id)).flatMap((c) => c.rows));
+  const movedOut = movedOf(d.except.filter((r) => r.field !== 'from' && !d.base.except.rows.some((o) => o.id === r.id)));
   return {
     version: 1,
-    senders: sendersFrom(t, d.base.senders, senders),
-    cards: entriesFrom(t, d.base.cards, cards, newId),
-    except: { senders: sendersFrom(t, d.base.except.senders, out), rows: entriesFrom(t, d.base.except.rows, rows, newId) },
+    senders: sendersFrom(t, d.base.senders, senders, moved),
+    cards: entriesFrom(t, d.base.cards, cards, keptCards, newId),
+    except: { senders: sendersFrom(t, d.base.except.senders, out, movedOut), rows: entriesFrom(t, d.base.except.rows, rows, keptRows, newId) },
   };
 }
 
