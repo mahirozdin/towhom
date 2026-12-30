@@ -4,9 +4,12 @@
 // first. The server's answer replaces the server part, never the queue. Pure state first, then the SQL that LocalStore runs in
 // its transactions. Nothing here is a provider action (I-07).
 import type { UserFolder, UserFolderUpdate } from '../generated/api';
-import { EMPTY_DEFINITION, FOLDER_LIMITS, type ParsedDefinition, definitionText, nameKey, parseDefinition } from './folderFilter';
+import { EMPTY_DEFINITION, FOLDER_LIMITS, definitionText, nameKey, readFilter } from './folderFilter';
+import { type FolderLog, NO_LOG, messagesUndone, undoneIn, withoutUndone } from './folderLog';
 import { type Change, type Folder, PRIMARY, apply, mergeDefinition } from './folderOperations';
 import { run, type SqlDb } from './sql';
+
+export { readFilter };
 
 /** The changes of one gesture; a folder is made, deleted and gets its filter by operations of their own. */
 export type FolderPatch = Exclude<Change, { create: unknown } | { delete: unknown } | { edit: unknown }>;
@@ -22,6 +25,11 @@ export type FolderOp =
   | { readonly kind: 'undelete'; readonly folder: string; readonly of: string; readonly was: UserFolder; readonly messages: readonly string[]; readonly operationId?: string }
   /** Takes an operation of the history back (P25.09); `filter`: it had changed one. What that leaves only the server knows, so nothing shows before its answer. */
   | { readonly kind: 'undo'; readonly folder: string; readonly operationId: string; readonly filter: boolean }
+  /**
+   * Takes an operation of this device back (P26.05), as `enqueueFolderOp` gave it: `of` is its entry of the queue. One that never left
+   * is dropped instead and nothing is sent. `target`: as in `SealedOp`; `operationId` comes from the answer to the operation.
+   */
+  | { readonly kind: 'revert'; readonly of: string; readonly target?: string; readonly operationId?: string }
   /** A saved filter: the new one and the one the user started from, as `listUserFolders` gave it. */
   | { readonly kind: 'filter'; readonly folder: string; readonly base: string; readonly definition: string }
   /** One plain setting: the name, the look (icon, color), the place, the notification switch or the pin. */
@@ -40,13 +48,22 @@ export interface SealedOp {
   readonly id: string;
   readonly op: FolderOp;
   readonly sent?: SentFilter;
+  /** The name of the folder an operation puts messages in: when the server refuses it, the folder may be gone. */
+  readonly target?: string;
 }
+
+/**
+ * `held`: a move that waits for the answer to the question after it, the last of the queue; it counts on this device and is not sent.
+ * `sending`: a request left, and nothing says that the server does not know it.
+ */
+export type FolderOpState = 'held' | 'queued' | 'sending';
 
 /** One entry of the queue. */
 export interface QueuedFolderOp extends SealedOp {
   readonly seq: number;
   /** The Idempotency-Key. It changes when another request takes the place of the one before. */
   readonly opKey: string;
+  readonly state: FolderOpState;
   /** A saved filter whose entry another device changed too: it waits for the user's answer and counts nowhere meanwhile. */
   readonly conflict: boolean;
   /** Tries the server answered and failed. */
@@ -58,14 +75,14 @@ export interface QueuedFolderOp extends SealedOp {
 
 /** Codes of the server, and those only this side gives. */
 export type FolderRefusal = string;
-/** `id`: the entry of the queue, the replaced one's when a waiting setting got a new value. `undo`: what takes a deletion back. */
+/** `id`: the entry of the queue, the replaced one's when a waiting setting got a new value. `undo`: what takes a deletion or an operation back. */
 export type EnqueuedFolderOp = { readonly refused: FolderRefusal }
   | { readonly refused?: undefined; readonly id: string; readonly notPinned: readonly string[]; readonly undo?: FolderOp };
 
 /** What became of a request. */
 export type FolderOpOutcome =
-  | { readonly type: 'done'; readonly operationId?: string; readonly folders?: readonly UserFolder[]; readonly placements?: readonly { readonly message_id: string; readonly placement?: string }[] }
-  | { readonly type: 'retry'; readonly notBefore: string; readonly pauseUntil?: string; readonly uncounted: boolean }
+  | { readonly type: 'done'; readonly operationId?: string; readonly appliedAt?: string; readonly notPinned?: readonly string[]; readonly folders?: readonly UserFolder[]; readonly placements?: readonly { readonly message_id: string; readonly placement?: string }[] }
+  | { readonly type: 'retry'; readonly notBefore: string; readonly pauseUntil?: string; readonly uncounted: boolean; /** No request of it ever reached the server. */ readonly unsent?: boolean }
   /** `409` on a filter: the next try is made anew from what the server has now, under a new key. */
   | { readonly type: 'stale'; readonly notBefore?: string }
   | { readonly type: 'refused'; readonly code: FolderRefusal };
@@ -168,6 +185,7 @@ function settingKind(set: Readonly<UserFolderUpdate>): SettingKind | null {
 /** The folders an operation names. */
 export function foldersNamed(op: FolderOp): string[] {
   if (op.kind === 'setting') return op.set.replaces === undefined ? [op.folder] : [op.folder, op.set.replaces];
+  if (op.kind === 'revert') return [];
   if (op.kind !== 'operation') return [op.folder];
   return op.changes.flatMap((c) => {
     if ('place' in c) return c.place.to === PRIMARY ? [] : [c.place.to];
@@ -179,6 +197,21 @@ export function foldersNamed(op: FolderOp): string[] {
 const messagesNamed = (op: FolderOp): readonly string[] =>
   op.kind === 'undelete' ? op.messages
     : op.kind === 'operation' ? op.changes.flatMap((c) => ('place' in c ? c.place.messages : 'close' in c ? c.close.release : [])) : [];
+
+/** An operation as it is kept: every message once in each change, however often the selection had it. */
+export const distinct = (changes: readonly FolderPatch[]): FolderPatch[] => changes.map((c) =>
+  ('place' in c ? { place: { ...c.place, messages: [...new Set(c.place.messages)] } } : 'close' in c ? { close: { ...c.close, release: [...new Set(c.close.release)] } } : c));
+/** The folder an operation puts messages in; null for Primary and when it moves nothing. */
+export function targetOf(op: FolderOp): string | null {
+  const move = op.kind === 'operation' ? op.changes.find((c) => 'place' in c) : undefined;
+  return move && 'place' in move && move.place.to !== PRIMARY ? move.place.to : null;
+}
+/** How many messages of a refused operation are back where they were: all it moved but those that a waiting one moves again. */
+export function movedBack(db: SqlDb, gone: FolderOp, queue: readonly QueuedFolderOp[]): number {
+  const later = new Set(queue.flatMap((q) => messagesNamed(q.op)));
+  const moved = gone.kind === 'operation' ? gone.changes.flatMap((c) => ('place' in c ? c.place.messages : [])) : [];
+  return new Set(moved.filter((m) => !later.has(m) && rowOf(db, m) !== null)).size;
+}
 
 /** The name as the server keeps it, or null when it is none. */
 export function folderName(text: string): string | null {
@@ -196,15 +229,6 @@ function freeName(s: Folders, name: string): string {
     free = `${[...name].slice(0, FOLDER_LIMITS.max_name_chars - end.length).join('').trimEnd()}${end}`;
   }
   return free;
-}
-
-/** The filter, or null for a text that no version can have written: one broken folder never stops the others. */
-export function readFilter(text: string): ParsedDefinition | null {
-  try {
-    return parseDefinition(text);
-  } catch {
-    return null;
-  }
 }
 
 /**
@@ -227,7 +251,7 @@ export function applyFolderOp(s: Folders, op: FolderOp): AppliedFolders {
   if (op.kind === 'create') return create(s, op);
   if (op.kind === 'undelete') return undelete(s, op);
   if (op.kind === 'operation') return operate(s, op.changes);
-  if (op.kind === 'undo') return ok(s);
+  if (op.kind === 'undo' || op.kind === 'revert') return ok(s); // `seen` leaves out what a revert takes back
   const folder = find(s, op.folder);
   if (folder === undefined) return { refused: 'folder_not_found' };
   switch (op.kind) {
@@ -337,13 +361,17 @@ function operate(s: Folders, changes: readonly FolderPatch[]): AppliedFolders {
   return ok({ list, pins: pins.map((p) => p.folder), placements }, r.notPinned);
 }
 
-/** What the user sees: the queue on top of the server's state. What cannot be applied counts nowhere; the server will refuse it. */
-export function seen(server: Folders, queue: readonly QueuedFolderOp[]): Folders {
+/**
+ * What the user sees: the queue on top of the server's state, without what is undone. What cannot be applied counts nowhere; the
+ * server will refuse it.
+ */
+export function seen(server: Folders, queue: readonly QueuedFolderOp[], log: FolderLog = NO_LOG): Folders {
+  const undone = undoneIn(queue);
   return queue.reduce((s, q) => {
-    if (q.conflict) return s;
+    if (q.conflict || undone.has(q.id)) return s;
     const r = applyFolderOp(s, q.op);
     return r.refused === undefined ? r.state : s;
-  }, server);
+  }, withoutUndone(server, log, undone));
 }
 
 /** One setting in the place of two, or null when they are of different kinds. */
@@ -357,7 +385,7 @@ function joined(old: Readonly<UserFolderUpdate>, set: Readonly<UserFolderUpdate>
  * The queue with one more operation. A setting takes the place of a waiting one of the same folder and kind, unless leaving the
  * older one out would change what the user sees: names, places and pins of other folders can depend on it.
  */
-export function queued(server: Folders, queue: readonly QueuedFolderOp[], entry: QueuedFolderOp): QueuedFolderOp[] {
+export function queued(server: Folders, queue: readonly QueuedFolderOp[], entry: QueuedFolderOp, log: FolderLog = NO_LOG): QueuedFolderOp[] {
   const all = [...queue, entry];
   const { op } = entry;
   if (op.kind !== 'setting') return all;
@@ -367,7 +395,7 @@ export function queued(server: Folders, queue: readonly QueuedFolderOp[], entry:
   // a new key: the old request may be on its way
   const one: QueuedFolderOp = { ...entry, id: old.id, op: { ...op, set }, notBefore: old.pauseUntil, pauseUntil: old.pauseUntil };
   const result = (q: readonly QueuedFolderOp[]) => {
-    const s = seen(server, q);
+    const s = seen(server, q, log);
     return JSON.stringify([s.list, s.pins]);
   };
   const want = result(all);
@@ -375,11 +403,11 @@ export function queued(server: Folders, queue: readonly QueuedFolderOp[], entry:
   return instead.find((q) => result(q) === want) ?? all;
 }
 
-/** The queue without `gone`, and without the later operations that name the folder it was to make or take the refused deletion back. */
+/** The queue without `gone`, and without the later operations that name the folder it was to make or take it back. */
 export function withoutRefused(queue: readonly QueuedFolderOp[], gone: QueuedFolderOp): { queue: QueuedFolderOp[]; dropped: FolderOp[] } {
   const { op } = gone;
   const falls = (q: QueuedFolderOp) => (op.kind === 'create' && q.seq > gone.seq && foldersNamed(q.op).includes(op.folder))
-    || (q.op.kind === 'undelete' && q.op.of === gone.id);
+    || ((q.op.kind === 'undelete' || q.op.kind === 'revert') && q.op.of === gone.id);
   return { queue: queue.filter((q) => q !== gone && !falls(q)), dropped: queue.filter(falls).map((q) => q.op) };
 }
 
@@ -423,6 +451,16 @@ export function undoneMessages(db: SqlDb, before: ReadonlyMap<number, string>, p
   return n;
 }
 
+/** Where the server has the messages of an operation by hand, by their ID. */
+export function serverPlacesOf(db: SqlDb, op: FolderOp): ReadonlyMap<string, string> {
+  const places = new Map<string, string>();
+  for (const m of messagesNamed(op)) {
+    const place = db.selectValue(`SELECT coalesce(p.server_folder_id, '${PRIMARY}') FROM folder_placements p JOIN messages m ON m.id = p.message WHERE p.server_placed = 1 AND m.message_id = ?`, [m]);
+    if (typeof place === 'string') places.set(m, place);
+  }
+  return places;
+}
+
 /** The server has the folder no more: nothing lies in it. */
 export function clearServerFolderTx(db: SqlDb, folderId: string): void {
   run(db, 'UPDATE folder_placements SET server_placed = 0, server_folder_id = NULL WHERE server_placed = 1 AND server_folder_id = ?', [folderId]);
@@ -432,7 +470,7 @@ export function clearServerFolderTx(db: SqlDb, folderId: string): void {
  * Makes the places the user sees anew: the server's, with the queue applied. A message of the queue that is not on this device
  * waits in its operation. Runs in the transaction of whatever changed the queue, the server's part or the messages.
  */
-export function projectPlacementsTx(db: SqlDb, server: Folders, queue: readonly QueuedFolderOp[]): void {
+export function projectPlacementsTx(db: SqlDb, server: Folders, queue: readonly QueuedFolderOp[], log: FolderLog = NO_LOG): void {
   run(db, `UPDATE folder_placements SET placed = server_placed, folder_id = server_folder_id
     WHERE placed <> server_placed OR folder_id IS NOT server_folder_id`);
   const ops = queue.filter((q) => !q.conflict).map((q) => q.op);
@@ -442,7 +480,7 @@ export function projectPlacementsTx(db: SqlDb, server: Folders, queue: readonly 
     rows.set(messageId, id);
     if (typeof place === 'string') placements.set(messageId, place);
   };
-  for (const messageId of new Set(ops.flatMap(messagesNamed))) {
+  for (const messageId of new Set([...ops.flatMap(messagesNamed), ...messagesUndone(log, undoneIn(queue))])) {
     const row = db.selectArrays(`SELECT m.id, CASE p.server_placed WHEN 1 THEN coalesce(p.server_folder_id, '${PRIMARY}') END
       FROM messages m LEFT JOIN folder_placements p ON p.message = m.id WHERE m.message_id = ?`, [messageId])[0];
     if (row) read(messageId, Number(row[0]), row[1]);
@@ -453,7 +491,7 @@ export function projectPlacementsTx(db: SqlDb, server: Folders, queue: readonly 
       JOIN messages m ON m.id = p.message WHERE p.server_placed = 1 AND p.server_folder_id = ?`, [op.folder])) read(String(messageId), Number(id), place);
   }
   if (rows.size > 0) {
-    const after = seen({ ...server, placements }, queue).placements;
+    const after = seen({ ...server, placements }, queue, log).placements;
     for (const [messageId, id] of rows) {
       const place = after.get(messageId);
       if (place === placements.get(messageId)) continue;

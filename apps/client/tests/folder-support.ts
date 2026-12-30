@@ -60,6 +60,13 @@ export class FakeFolderServer implements UserFolderApi {
   /** Reads of the history, by folder and cursor. */
   readonly historyReads: string[] = [];
 
+  /** Messages that are deleted or not readable: left out of an operation (`skipped`). */
+  readonly gone = new Set<string>();
+  /** The time of the server: a later one in a change becomes this. */
+  now = '2026-12-29T09:20:00Z';
+  /** The operation that set a pin; a pin of the button has none. */
+  private readonly pinnedBy = new Map<string, string>();
+
   /** What another device does: applied at once. */
   other(op: FolderOp): string {
     this.commit(op, `other-${++this.others}`);
@@ -69,7 +76,7 @@ export class FakeFolderServer implements UserFolderApi {
   private meaning(): FolderState {
     return {
       folders: new Map(this.state.list.map((f) => [f.folder_id, { definition: parsed(f.definition), pausedAt: f.paused_at ?? null }])),
-      placements: this.state.placements, pins: this.state.pins.map((folder) => ({ folder, by: null })),
+      placements: this.state.placements, pins: this.state.pins.map((folder) => ({ folder, by: this.pinnedBy.get(folder) ?? null })),
     };
   }
 
@@ -101,8 +108,10 @@ export class FakeFolderServer implements UserFolderApi {
     if (own.undone !== null) return messagesOf(own.changes);
     const next = without(this.base, this.log.filter((o) => o.undone === null), id, this.meaning());
     own.undone = '2026-12-30T10:00:00Z';
+    for (const f of this.state.pins) this.pinnedBy.delete(f);
+    for (const p of next.pins) if (p.by !== null) this.pinnedBy.set(p.folder, p.by);
     this.state = {
-      ...this.state, placements: next.placements,
+      ...this.state, placements: next.placements, pins: next.pins.map((p) => p.folder),
       list: this.state.list.map((f) => {
         const now = next.folders.get(f.folder_id);
         const definition = now === undefined ? f.definition : definitionText(now.definition);
@@ -147,11 +156,14 @@ export class FakeFolderServer implements UserFolderApi {
         : r.refused === 'id_in_use' ? apiError(409, 'conflict', 'id_in_use') : apiError(422, 'invalid_policy', r.refused);
     }
     const list = numbered(r.state).map((f) => (before.get(f.folder_id) === JSON.stringify(f) ? f : { ...f, revision: f.revision + 1 }));
+    const pinned = r.state.pins.filter((f) => !this.state.pins.includes(f));
     this.state = { ...foldersOf(list), placements: r.state.placements };
+    if (op.kind === 'setting' && op.set.pinned !== undefined) this.pinnedBy.delete(op.folder);
     const changes = this.changesOf(op, was);
     if (changes.length > 0) {
       this.base ??= start;
       this.log.push({ id: id ?? (op.kind === 'create' || op.kind === 'filter' ? `made-${++this.others}` : `op-${++this.n}`), changes, at: new Date(Date.parse('2026-12-29T09:20:00Z') + (this.n + this.others) * 60_000).toISOString(), undone: null });
+      if (op.kind === 'operation') for (const f of pinned) this.pinnedBy.set(f, this.log.at(-1)?.id ?? '');
     }
     return r.notPinned;
   }
@@ -249,12 +261,23 @@ export class FakeFolderServer implements UserFolderApi {
   }
 
   applyFolderOperation: UserFolderApi['applyFolderOperation'] = ({ idempotencyKey, body }) => this.handle('operation', idempotencyKey, body, () => {
-    const changes = body.changes as unknown as FolderPatch[];
+    const asked = body.changes as unknown as FolderPatch[];
+    const named = asked.flatMap((c) => ('place' in c ? c.place.messages : 'close' in c ? c.close.release : []));
+    const skipped = [...new Set(named.filter((m) => this.gone.has(m)))];
+    const here = (messages: readonly string[]) => [...new Set(messages)].filter((m) => !this.gone.has(m));
+    const early = (at: string) => (at > this.now ? this.now : at);
+    const changes = asked.map((c): FolderPatch => {
+      if ('place' in c) return { place: { ...c.place, messages: here(c.place.messages) } };
+      if ('add' in c) return c.add.after === undefined ? c : { add: { ...c.add, after: early(c.add.after) } };
+      if ('close' in c) return { close: { ...c.close, release: here(c.close.release), ...(c.close.at === undefined ? {} : { at: early(c.close.at) }) } };
+      return c;
+    }).filter((c) => !('place' in c) || c.place.messages.length > 0);
+    if (changes.length === 0) throw apiError(404, 'not_found', 'messages_not_found');
     const notPinned = [...this.commit({ kind: 'operation', changes })];
     const id = this.log.at(-1)?.id ?? '';
     const messages = changes.flatMap((c) => ('place' in c ? c.place.messages : 'close' in c ? c.close.release : []));
     return (): FolderOperation => ({
-      operation_id: id, applied_at: '2026-12-29T09:20:00Z', skipped: [], not_pinned: notPinned, folders: numbered(this.state),
+      operation_id: id, applied_at: this.now, skipped, not_pinned: notPinned, folders: numbered(this.state),
       placements: messages.map((message_id) => {
         const placement = this.state.placements.get(message_id);
         return { message_id, ...(placement === undefined ? {} : { placement }) };
@@ -294,8 +317,8 @@ export async function device(server: FakeFolderServer) {
       return Object.fromEntries(db.selectArrays(`SELECT m.message_id, coalesce(p.folder_id, 'primary') FROM folder_placements p
         JOIN messages m ON m.id = p.message WHERE p.placed = 1 ORDER BY 1`)) as Record<string, string>;
     },
-    async does(op: FolderOp) {
-      const r = await d.store.enqueueFolderOp(op);
+    async does(op: FolderOp, held = false) {
+      const r = await d.store.enqueueFolderOp(op, [], held);
       if (r.refused !== undefined) throw new Error(r.refused);
       return r;
     },

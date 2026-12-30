@@ -20,6 +20,10 @@ export type FolderNotice =
   | { readonly phase: 'unpinned'; readonly folderId: string; readonly name: string; readonly count: number; readonly partial: boolean }
   /** Another device deleted the folder that was to be pinned. */
   | { readonly phase: 'gone'; readonly name: string }
+  /** The server refused a move (P26.05). `target`: null for Primary; `back`: so many messages are back where they were. */
+  | { readonly phase: 'returned'; readonly target: string | null; readonly back: number; readonly code: FolderRefusal }
+  /** A move counts, but its folder found no free place above Primary. */
+  | { readonly phase: 'pinLate'; readonly name: string }
   /** `name`: null when nobody here knows it any more. */
   | { readonly phase: 'failed'; readonly wish: FolderWish; readonly name: string | null; readonly code: FolderRefusal };
 
@@ -50,6 +54,13 @@ export function nameProblem(t: Translate, code: FolderRefusal, typed: string): s
 export const failureText = (t: Translate, { wish, name, code }: Extract<FolderNotice, { phase: 'failed' }>): string =>
   `${name === null ? t('folders.failed.unnamed') : t(`folders.failed.${wish}`, { folder: name })} ${wish === 'undo' && code === 'not_found' ? t('folders.changes.old') : refusalText(t, code)}`;
 
+/** Why a move did not happen, and where its messages are now. */
+export function returnedText(t: Translate, { target, back, code }: Extract<FolderNotice, { phase: 'returned' }>): string {
+  const why = code === 'folder_not_found' && target !== null ? t('folders.goneElsewhere', { folder: target })
+    : code === 'too_many_senders' ? t('folders.wrong.full', { limit: FOLDER_LIMITS.max_senders }) : refusalText(t, code);
+  return back === 0 ? why : `${why} ${back === 1 ? t('folders.move.backOne') : t('folders.move.back', { count: back })}`;
+}
+
 /** What the undo did. After a change of a filter more messages follow than those that were moved, so only those that stay are counted. */
 export function undoneText(t: Translate, { filter, back, stayed }: Extract<FolderNotice, { phase: 'undone' }>): string {
   if (filter) return stayed > 0 ? t('folders.undone.filterStayed', { count: stayed }) : t('folders.undone.filter');
@@ -65,18 +76,30 @@ export const pinAsksAgain = ({ set }: Extract<FolderOp, { kind: 'setting' }>, co
 const aboutPin = (op: FolderOp) => op.kind === 'setting' && (op.set.pinned !== undefined || op.set.pin_position !== undefined);
 
 const wishOf = (op: FolderOp): FolderWish =>
-  op.kind === 'create' || op.kind === 'delete' || op.kind === 'undelete' ? op.kind : op.kind === 'setting' && op.set.name !== undefined ? 'rename' : 'change';
+  op.kind === 'create' || op.kind === 'delete' || op.kind === 'undelete' ? op.kind : op.kind === 'revert' ? 'undo' : op.kind === 'setting' && op.set.name !== undefined ? 'rename' : 'change';
 
 /** Tells what the server refused; what this device had shown is taken back already. */
 export function useFolderRefusals(source: UserFolderSource | undefined, tell: (notice: FolderNotice) => void): void {
   useEffect(() => source?.onResult((r) => {
+    if (r.type === 'done' && r.op.kind === 'operation' && r.notPinned.length > 0) {
+      void source.list().then((all) => {
+        const name = all.find((f) => f.folderId === r.notPinned[0] && f.pinPosition === null)?.name;
+        if (name !== undefined) tell({ phase: 'pinLate', name });
+      }, () => undefined);
+      return;
+    }
     if (r.type !== 'refused' || r.op.kind === 'undo') return; // an undo is told by the list of changes (useOwnFolders)
     const { op, code } = r;
     if (op.kind === 'setting' && pinAsksAgain(op, code)) return;
     const say = (name: string | null) => tell(name !== null && aboutPin(op) && code === 'not_found' ? { phase: 'gone', name } : { phase: 'failed', wish: wishOf(op), name, code });
     if (op.kind === 'create') say(op.name);
     else if (op.kind === 'undelete') say(op.was.name);
-    else if (op.kind === 'operation') say(null);
+    else if (op.kind === 'revert') say(op.target ?? null);
+    else if (op.kind === 'operation') {
+      if (!op.changes.some((c) => 'place' in c)) say(null);
+      // the messages are gone, or the user had taken the move back: nothing is missing
+      else if (code !== 'messages_not_found' && !r.dropped.some((d) => d.kind === 'revert')) tell({ phase: 'returned', target: r.target ?? null, back: r.back ?? 0, code });
+    }
     else void source.list().then((all) => say(all.find((f) => f.folderId === op.folder)?.name ?? null), () => say(null));
   }), [source, tell]);
 }

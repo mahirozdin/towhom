@@ -566,4 +566,58 @@ describe('the list and the numbers of a folder', () => {
     await a.shown('.reader-message[data-message-id="m1"]');
     expect(a.selection()).toBe('user-folder:F');
   }, TIMEOUT);
+
+  describe('P26.05: a move the server refused later', () => {
+    /** Moves offline what `messages` names, then another device does `other` first. */
+    async function refused(messages: string[], other: (server: FakeFolderServer) => void, language?: string) {
+      const a = await start({ has: [create('F', 'Firma'), create('B')], mails: [mail('m1', 1), mail('m2', 2)], ...(language === undefined ? {} : { language }) });
+      await a.lists('m2', 'm1');
+      a.net.online = false;
+      await a.call('enqueueFolderOp', operation(place('F', ...messages), add('F', S)));
+      other(a.server);
+      a.net.online = true;
+      await a.online();
+      await a.until(() => a.q('[data-notice="folder"]') !== null);
+      return a;
+    }
+
+    it('10d: names the folder that is gone and says that the message is back; it stays until it was seen', async () => {
+      const a = await refused(['m1'], (server) => server.other({ kind: 'delete', folder: 'F' }));
+      await a.notice('Firma was deleted on another device. The message is back where it was.');
+      expect(a.q('[data-notice="folder"] [role="alert"]')).not.toBeNull();
+      expect(a.q('[data-notice="folder"] .mail-notice-time')).toBeNull();
+      await a.lists('m2', 'm1');
+    }, TIMEOUT);
+
+    it('the same for two messages, in Turkish', async () => {
+      const a = await refused(['m1', 'm2'], (server) => server.other({ kind: 'delete', folder: 'F' }), 'tr-TR');
+      await a.notice('Firma klasörü başka bir cihazda silinmiş. 2 ileti yerine döndü.');
+    }, TIMEOUT);
+
+    it('a full filter', async () => {
+      const a = await refused(['m1'], (server) => server.other({
+        kind: 'filter', folder: 'F', base: filterOf(), definition: filterOf(...Array.from({ length: 500 }, (_, i) => `s${i}@viele.example`)),
+      }));
+      await a.notice('This filter is full (500 senders). One domain can stand for all its addresses. The message is back where it was.');
+    }, TIMEOUT);
+
+    it('messages that are gone need no notice; a pin that came too late has one', async () => {
+      const a = await start({ has: [create('F', 'Firma'), create('Q'), ...Array.from({ length: 7 }, (_, i): FolderOp => ({ kind: 'create', folder: `P${i}`, name: `P${i}`, pinned: true }))], mails: [mail('m1', 1), mail('m2', 2)] });
+      await a.shown('[data-user-folder="F"]');
+      a.server.gone.add('m1');
+      await a.call('enqueueFolderOp', operation(place('F', 'm1')));
+      await a.online();
+      await a.until(() => a.server.requests.length === 1);
+      await a.settle();
+      expect(a.q('[data-notice="folder"]')).toBeNull();
+      a.server.before = () => {
+        a.server.before = null;
+        a.server.other({ kind: 'setting', folder: 'Q', set: { pinned: true } });
+      };
+      await a.call('enqueueFolderOp', operation(place('F', 'm2'), add('F', S), { pin: { folder: 'F' } }));
+      await a.online();
+      await a.notice("Firma wasn't pinned: 8 folders are pinned already. New mail also shows in Primary.");
+      expect(a.q('[data-notice="folder"] [role="status"]')).not.toBeNull();
+    }, TIMEOUT);
+  });
 });

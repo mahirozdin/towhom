@@ -675,3 +675,12 @@ function takesSenderAt(d: FolderDefinition, who: Sender, t: string): boolean {
   return d.cards.some((c) => holds(c, t) && (!knows(c, CARD_KEYS)
     || c.rows.every((r) => r.field !== 'from' || !knowsRow(r) || r.any.some((s) => covers(s, who) || covers(who, s)))));
 }
+
+/** The filter, or null for a text that no version can have written: one broken folder never stops the others. */
+export function readFilter(text: string): ParsedDefinition | null {
+  try {
+    return parseDefinition(text);
+  } catch {
+    return null;
+  }
+}

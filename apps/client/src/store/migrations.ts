@@ -508,6 +508,15 @@ BEGIN
 END;
 INSERT INTO folder_scans (folder_id, next, done) SELECT folder_id, NULL, 0 FROM user_folders WHERE shown = 1;`,
   },
+  {
+    version: 27,
+    name: 'the state of an operation on folders (P26.05)',
+    // userFolders.ts `FolderOpState`: held, queued or sending. An older app did not write down whether a request had left, so what
+    // waits counts as one that may have.
+    sql: `
+ALTER TABLE pending_folder_ops ADD COLUMN state TEXT NOT NULL DEFAULT 'queued';
+UPDATE pending_folder_ops SET state = 'sending';`,
+  },
 ];
 
 /** Every table of the client schema, in an order that deletes children before parents. */

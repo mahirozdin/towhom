@@ -1,6 +1,6 @@
 # Sync and message operations
 
-> Last updated: 2026-12-30 — P25.09, P25.08, P25.07, P25.06, P25.05, P25.04, P24.05, P24.02, P23.18, P23.17, P22.45, P22.39, P23.06, P22.36, P22.34, P22.33, P22.32, P20.31, P20 root cause
+> Last updated: 2026-12-30 — P26.05, P25.09, P25.08, P25.07, P25.06, P25.05, P25.04, P24.05, P24.02, P23.18, P23.17, P22.45, P22.39, P23.06, P22.36, P22.34, P22.33, P22.32, P20.31, P20 root cause
 > Source: blueprint §8.1–§8.6 · Owner of: the two sync planes, initial and delta sync, jobs/idempotency, offline commands and conflicts, sending/scheduled send/snooze, local cache/search/threading/attachments
 
 Related decisions: [ADR-0006 canonical IDs, threading, draft and sync protocol](../adr/0006-canonical-ids-threading-sync-protocol.md) ·
@@ -262,15 +262,23 @@ What the user does with folders waits in `pending_folder_ops`, the one queue for
 - **A deletion taken back (P25.07):** `enqueueFolderOp` answers a deletion with the operation that undoes it: the folder as it was and the messages that lay in it by hand, so it is back at once, offline too. It is
   sent as `POST /v1/folder-operations/{operation_id}/undo`; the ID comes from the answer to the deletion, which therefore always goes first. A refused deletion takes its undo with it. Without an ID (another device
   deleted the folder first, or the app was started again since) it is refused with `not_found`.
+- **A held move (P26.05):** the column `state` is `held`, `queued` or `sending`. A move whose question stands on the screen is `held`: it counts on this device and the dispatcher skips it, so the move and the answer leave as one
+  request (`answerFolderOp`; an answer that cannot count is refused whole, and the message is back). It is always the last entry. When the question ends, another operation is queued or the app starts again, it becomes `queued` as "only this message".
+  `sending` is written before the first request leaves and stays until an answer, over retries and restarts too; only a try that surely never arrived (no connection, no session, `429`) makes it `queued` again.
+- **A move taken back (P26.05):** `enqueueFolderOp` answers an operation with its `revert`. Held or queued, the entry leaves the queue and nothing is sent. Sending or done, the `revert` waits behind it and becomes `POST
+  /v1/folder-operations/{operation_id}/undo`. Either way the state without the operation shows at once: the device keeps the last 20 operations it sent [PROPOSED] and what stood before them
+  ([`store/folderLog.ts`](../../apps/client/src/store/folderLog.ts), the sealed setting `user_folders.sent`), and replays them without the undone ones, so what came later stays. What the replay does not explain is the work of another device and
+  stays as the server has it; the server's answer always takes the place of all this. An older operation is undone from the list of changes.
+- **An ended session (P26.05):** `401` is a wait, not a refusal; what waits is sent once after the next sign-in.
 - **An operation of the history taken back (P25.09):** the entry `undo` names it by its ID. Only the server can replay the history, so nothing shows before its answer, which has the folders and the places of every message that may have moved. Pressed
   twice it is one entry. The places from before the request left are compared with the answer: a message with the same place was moved later and stays, the others are back; a sync that arrives first changes no number.
-- **Refusal:** the operation goes whole, and with a creation the later operations that name its folder; one result with one reason (`onFolderResult`). The list is read again. A `404` to a deletion is success.
+- **Refusal:** the operation goes whole, with its undo that waits, and with a creation the later operations that name its folder; one result with one reason (`onFolderResult`). For a move it has the name the target had and how many messages are back, for the notice; `messages_not_found` and a move that was undone have none. The list is read again. A `404` to a deletion is success.
 - **`409` on a saved filter:** the list is read, `mergeDefinition` puts the change on top of it, and it goes under a new key; at most three tries in one run. The same merge runs before the first
   try, so an entry that another device added is never written over. Where both changed one entry (case 10b), `conflict` is set: the edit stays sealed, the server's filter counts, the operations
   behind it go on. It ends with the user's answer or with the folder.
 - **The answer (P25.08):** the editor opens with the kept edit merged onto what the folder has now, and asks at each condition both changed. Its save is a new entry with the folder's present filter as `base`; in the same transaction the entries it
   answers leave the queue (`enqueueFolderOp(op, answers)`). While the editor stands open it hears the outcome (`UserFolderSource.save`): done, later (no connection), a question, or changed three times in a row; `retry` wakes the queue.
-- **Tests:** `apps/client/tests/folder-store.test.ts` (with the operations of the contract's scenarios), `apps/client/tests/folder-sync.test.ts`, `apps/client/tests/app-filter-editor.test.tsx` (case 10b on the screen).
+- **Tests:** `apps/client/tests/folder-store.test.ts` (with the operations of the contract's scenarios), `apps/client/tests/folder-sync.test.ts`, `apps/client/tests/folder-queue.test.ts` (held moves and undo, with the contract's undos and random operations), `apps/client/tests/app-filter-editor.test.tsx` (case 10b on the screen), `apps/client/tests/app-folder-sidebar.test.tsx` (the notices of a refused move).
 
 ### Reconciliation
 

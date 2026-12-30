@@ -61,10 +61,13 @@ import {
   PLACED, foldersOfMail, foldersOfMessage, foldersOfPage, hasFilter, mailArrives, messagesInFolder, nextScanStep, previewOf, previewStep, scanProgress, unreadByFolder, userFolderPage, writeMatchesTx, writeScanStepTx,
 } from './folderMembers';
 import {
-  type EnqueuedFolderOp, type FolderOp, type FolderOpOutcome, type Folders, type QueuedFolderOp, type SealedOp, type UndoneMessages, type UserFolderView,
-  answered, applyFolderOp, clearServerFolderTx, foldersOf, mergedFilter, numbered, projectPlacementsTx, queued, readFilter, seen, serverPlaces, undoneMessages, withoutRefused,
+  type EnqueuedFolderOp, type FolderOp, type FolderOpOutcome, type FolderOpState, type Folders, type QueuedFolderOp, type SealedOp, type UndoneMessages, type UserFolderView,
+  type FolderPatch,
+  answered, applyFolderOp, clearServerFolderTx, distinct, foldersOf, mergedFilter, movedBack, numbered, projectPlacementsTx, queued, readFilter, seen, serverPlaces, serverPlacesOf, targetOf, undoneMessages,
+  withoutRefused,
   writeServerPlacementsTx,
 } from './userFolders';
+import { type FolderLog, NO_LOG, confirmed, forgotten, leaving, pinnedByHand, undoneIn } from './folderLog';
 import {
   FALLBACK_SCOPE, SYNC_PROBLEMS, isOfflineScope, scopeCutoff, scopeFromDays, scopeToDays, type MailboxScope, type OfflineScope,
   type ScopeChange, type SyncHealthRecord, type SyncProblem, type SyncResult,
@@ -275,7 +278,11 @@ export class LocalStore {
     // unrecorded profile from another server's; a profile from before the stamp gets it on its next open.
     if (readSetting(db, SERVER_STAMP_SETTING) === null) writeSetting(db, SERVER_STAMP_SETTING, te.encode(await serverStamp(profile.instanceId)));
     // A previous session that died mid-send left IN_FLIGHT actions: resend them with the same idempotency key.
-    transaction(db, () => recoverInFlightTx(db, new Date().toISOString()));
+    transaction(db, () => {
+      recoverInFlightTx(db, new Date().toISOString());
+      // P26.05: the question after a move ended with the page, unanswered: it is "only this message".
+      run(db, "UPDATE pending_folder_ops SET state = 'queued' WHERE state = 'held'");
+    });
     // Too many stale-keyed rows (a cache from before the time keys, or drifted instants) send every search down the
     // full-sort path: give them time keys now; the search index follows through _fts_reindex below (P11 review r1).
     const stale = Number(db.selectValue('SELECT count(*) FROM (SELECT 1 FROM messages WHERE key_stale = 1 LIMIT ?)', [MAX_STALE_KEYS + 1]));
@@ -1210,7 +1217,7 @@ export class LocalStore {
         const now = new Date().toISOString();
         const res = applySnapshotPageTx(this.db, accountId, page, first, sealed, now);
         reconcileTx(this.db, accountId, now);
-        if (own) projectPlacementsTx(this.db, own.server, own.queue);
+        if (own) projectPlacementsTx(this.db, own.server, own.queue, own.log);
         if (res.done) pruneCorrespondents(this.db);
         return res;
       });
@@ -1225,7 +1232,7 @@ export class LocalStore {
         const now = new Date().toISOString();
         const res = applyChangePageTx(this.db, accountId, page, now);
         reconcileTx(this.db, accountId, now);
-        if (own) projectPlacementsTx(this.db, own.server, own.queue);
+        if (own) projectPlacementsTx(this.db, own.server, own.queue, own.log);
         pruneCorrespondents(this.db);
         return res;
       });
@@ -1267,13 +1274,15 @@ export class LocalStore {
    * Keeps what the user did with folders and shows it at once; nothing waits for the network. Refused, and nothing changed, when
    * it cannot count on what is known here: a name in use, a folder that is gone, a saved filter whose entry changed meanwhile. The
    * answer to a deletion has the operation that takes it back. `answers`: the saved filters that waited for the user's answer
-   * (`UserFolderView.conflicts`); this one is the answer and takes their place.
+   * (`UserFolderView.conflicts`); this one is the answer and takes their place. `held`: a move whose question stands on the screen; it
+   * is not sent before `answerFolderOp`, the next operation or the next start of the app. An operation that never left this device is
+   * dropped by its undo.
    */
-  enqueueFolderOp(asked: FolderOp, answers: readonly string[] = []): Promise<EnqueuedFolderOp> {
+  enqueueFolderOp(asked: FolderOp, answers: readonly string[] = [], held = false): Promise<EnqueuedFolderOp> {
     return this.serial(async () => {
       const was = await this.readFolders();
-      const waiting = was.queue.filter((q) => !(q.conflict && answers.includes(q.id)));
-      let op = asked;
+      const waiting = was.queue.filter((q) => !(q.conflict && answers.includes(q.id))).map((q) => (q.state === 'held' ? { ...q, state: 'queued' as const } : q));
+      let op: FolderOp = asked.kind === 'operation' ? { kind: 'operation', changes: distinct(asked.changes) } : asked;
       if (op.kind === 'undelete') {
         const { of } = op;
         const operationId = this.deletions.get(of);
@@ -1286,21 +1295,59 @@ export class LocalStore {
         const same = was.queue.find((q) => q.op.kind === 'undo' && q.op.operationId === operationId);
         if (same) return { id: same.id, notPinned: [] };
       }
+      if (op.kind === 'revert') {
+        const { of } = op;
+        const same = was.queue.find((q) => q.op.kind === 'revert' && q.op.of === of);
+        if (same) return { id: same.id, notPinned: [] };
+        const own = waiting.find((q) => q.id === of && q.op.kind === 'operation');
+        if (own?.state === 'queued') {
+          await this.writeFolders(was, was.server, waiting.filter((q) => q !== own), undefined, forgotten(was.log, (o) => o.id === of));
+          return { id: of, notPinned: [] };
+        }
+        const operationId = was.log.ops.find((o) => o.id === of)?.operationId;
+        if (!own && operationId === undefined) return { refused: 'not_found' }; // taken back already, refused, or long ago
+        op = operationId === undefined ? op : { ...op, operationId };
+      }
       if (op.kind === 'filter' && !(readFilter(op.base)?.editable && readFilter(op.definition)?.editable)) return { refused: 'not_editable' };
-      const now = seen(was.server, waiting);
+      const now = seen(was.server, waiting, was.log);
       const r = applyFolderOp(now, op);
       if (r.refused !== undefined) return { refused: r.refused };
       const entry: QueuedFolderOp = {
         seq: (was.queue.at(-1)?.seq ?? 0) + 1, id: crypto.randomUUID(), opKey: crypto.randomUUID(), op, conflict: false, attempts: 0, notBefore: null, pauseUntil: null,
+        state: held && op.kind === 'operation' ? 'held' : 'queued', ...named(op, now),
       };
-      const queue = queued(was.server, waiting, entry);
+      const queue = queued(was.server, waiting, entry, was.log);
       const folder = op.kind === 'delete' ? numbered(now).find((f) => f.folder_id === op.folder) : undefined;
-      const undo = folder && { undo: {
+      const undo = op.kind === 'operation' ? wayBack(entry) : folder && { undo: {
         kind: 'undelete' as const, folder: folder.folder_id, of: entry.id, was: folder,
         messages: this.db.selectArrays('SELECT m.message_id FROM folder_placements p JOIN messages m ON m.id = p.message WHERE p.placed = 1 AND p.folder_id = ?', [folder.folder_id]).map(([id]) => String(id)),
       } };
       await this.writeFolders(was, was.server, queue);
       return { id: queue.find((q) => q.opKey === entry.opKey)?.id ?? entry.id, notPinned: r.notPinned, ...undo };
+    });
+  }
+
+  /**
+   * The question after a held move ended (P26.05): it is sent as it is, or as `changes`, the move together with what the user chose. Those
+   * replace it whole or are refused whole, and then the message is back where it was. `not_held`: it was released before.
+   */
+  answerFolderOp(id: string, changes?: readonly FolderPatch[]): Promise<EnqueuedFolderOp> {
+    return this.serial(async () => {
+      const was = await this.readFolders();
+      const own = was.queue.find((q) => q.id === id && q.state === 'held');
+      if (!own) return { refused: 'not_held' };
+      const others = was.queue.filter((q) => q !== own);
+      const op: FolderOp = changes === undefined ? own.op : { kind: 'operation', changes: distinct(changes) };
+      const now = seen(was.server, others, was.log);
+      const r = applyFolderOp(now, op);
+      if (r.refused !== undefined && changes !== undefined) {
+        await this.writeFolders(was, was.server, others);
+        return { refused: r.refused };
+      }
+      // what cannot count here any more is refused by the server, which says why
+      const next: QueuedFolderOp = { ...own, op, state: 'queued', ...named(op, now) };
+      await this.writeFolders(was, was.server, [...others, next]);
+      return { id, notPinned: r.refused === undefined ? r.notPinned : [], ...wayBack(next) };
     });
   }
 
@@ -1312,27 +1359,34 @@ export class LocalStore {
   /**
    * The next operation to send, or none: one goes after the other, and one that waits holds the later ones back. `woken`: the
    * connection is back, which ends every wait the server did not ask for. A saved filter gets its request here, from what the
-   * server has now; one that needs an answer of the user is set aside (`changed`).
+   * server has now; one that needs an answer of the user is set aside (`changed`). The answer has the entry as it was: `queued` = this is
+   * its first request that can arrive.
    */
   claimFolderOp(now: string, woken = false): Promise<{ op: QueuedFolderOp | null; changed: boolean }> {
     return this.serial(async () => {
       const was = await this.readFolders();
       let { queue } = was;
-      const changed = () => queue !== was.queue && this.writeFolders(was, was.server, queue);
+      const changed = (log = was.log) => (queue !== was.queue || log !== was.log) && this.writeFolders(was, was.server, queue, undefined, log);
+      const take = async (q: QueuedFolderOp) => {
+        // written before the request leaves: from now on the server may know it
+        queue = queue.map((o) => (o.seq === q.seq && o.state !== 'sending' ? { ...q, state: 'sending' } : o));
+        const log = q.state === 'sending' ? was.log : leaving(was.log, q, { ...was.server, placements: serverPlacesOf(this.db, q.op) });
+        return { op: q, changed: await changed(log) };
+      };
       for (const q of was.queue) {
-        if (q.conflict) continue;
+        if (q.conflict || q.state === 'held') continue;
         const wait = woken ? q.pauseUntil : q.notBefore;
         if (wait !== null && wait > now) break;
         // before the request leaves: its result can come with the sync before its answer does
-        if (q.op.kind === 'undo' && !this.undoing.has(q.id)) this.undoing.set(q.id, serverPlaces(this.db));
-        if (q.op.kind !== 'filter' || q.sent) return { op: q, changed: await changed() };
+        if ((q.op.kind === 'undo' || q.op.kind === 'revert') && !this.undoing.has(q.id)) this.undoing.set(q.id, serverPlaces(this.db));
+        if (q.op.kind !== 'filter' || q.sent) return take(q);
         const { op } = q;
         const folder = was.server.list.find((f) => f.folder_id === op.folder);
         // Not on the server any more: it says so itself.
         const definition = folder ? mergedFilter(op, folder.definition) : op.definition;
         const next: QueuedFolderOp = definition === null ? { ...q, conflict: true } : { ...q, sent: { definition, revision: folder?.revision ?? 1 } };
         queue = queue.map((o) => (o === q ? next : o));
-        if (!next.conflict) return { op: next, changed: await changed() };
+        if (!next.conflict) return take(next);
       }
       return { op: null, changed: await changed() };
     });
@@ -1340,10 +1394,10 @@ export class LocalStore {
 
   /**
    * What became of the request with this key. A refused operation goes, and with a folder that could not be made the later ones
-   * that name it (`dropped`). An answer to a request that a newer setting took the place of still says what the server has. For an
+   * that name it (`dropped`), or with its undo that waits; `back`: so many messages are back where they were. An answer to a request that a newer setting took the place of still says what the server has. For an
    * undo it says what became of the messages.
    */
-  settleFolderOp(opKey: string, outcome: FolderOpOutcome): Promise<{ changed: boolean; dropped: FolderOp[]; undone?: UndoneMessages }> {
+  settleFolderOp(opKey: string, outcome: FolderOpOutcome): Promise<{ changed: boolean; dropped: FolderOp[]; back?: number; undone?: UndoneMessages }> {
     return this.serial(async () => {
       const was = await this.readFolders();
       const { server } = was;
@@ -1353,30 +1407,31 @@ export class LocalStore {
         const r = own && applyFolderOp(server, own.op);
         const now = answered(r === undefined || r.refused !== undefined ? server : { ...r.state, placements: server.placements }, outcome.folders ?? []);
         const { operationId } = outcome;
-        const undone = own?.op.kind === 'undo' ? { undone: undoneMessages(this.db, this.undoing.get(own.id) ?? serverPlaces(this.db), outcome.placements ?? []) } : {};
+        const undone = own?.op.kind === 'undo' || own?.op.kind === 'revert' ? { undone: undoneMessages(this.db, this.undoing.get(own.id) ?? serverPlaces(this.db), outcome.placements ?? []) } : {};
         if (own) this.undoing.delete(own.id);
         if (own?.op.kind === 'delete' && operationId !== undefined) this.deletions.set(own.id, operationId);
         const rest = was.queue.filter((q) => q !== own)
-          .map((q) => (operationId !== undefined && q.op.kind === 'undelete' && q.op.of === own?.id ? { ...q, op: { ...q.op, operationId } } : q));
+          .map((q) => (operationId !== undefined && (q.op.kind === 'undelete' || q.op.kind === 'revert') && q.op.of === own?.id ? { ...q, op: { ...q.op, operationId } } : q));
         const changed = await this.writeFolders(was, now, rest, () => {
           if (own?.op.kind === 'delete') clearServerFolderTx(this.db, own.op.folder);
           writeServerPlacementsTx(this.db, outcome.placements ?? []);
-        });
+        }, own ? logAfter(was.log, own, outcome, undoneIn(was.queue)) : was.log);
         return { changed, dropped: [], ...undone };
       }
       if (!own) return { changed: false, dropped: [] };
       if (outcome.type === 'refused') {
         this.undoing.delete(own.id);
         const { queue, dropped } = withoutRefused(was.queue, own);
-        return { changed: await this.writeFolders(was, server, queue), dropped };
+        const back = movedBack(this.db, own.op, queue);
+        return { changed: await this.writeFolders(was, server, queue, undefined, forgotten(was.log, (o) => o.id === own.id)), dropped, ...(back > 0 ? { back } : {}) };
       }
       if (outcome.type === 'stale') {
         const { sent: _sent, ...rest } = own;
         void _sent;
-        return { changed: await put({ ...rest, opKey: crypto.randomUUID(), notBefore: outcome.notBefore ?? null, pauseUntil: null }), dropped: [] };
+        return { changed: await put({ ...rest, state: 'queued', opKey: crypto.randomUUID(), notBefore: outcome.notBefore ?? null, pauseUntil: null }), dropped: [] };
       }
-      const { notBefore, pauseUntil = null, uncounted } = outcome;
-      return { changed: await put({ ...own, attempts: own.attempts + (uncounted ? 0 : 1), notBefore, pauseUntil }), dropped: [] };
+      const { notBefore, pauseUntil = null, uncounted, unsent = false } = outcome;
+      return { changed: await put({ ...own, state: unsent ? 'queued' : own.state, attempts: own.attempts + (uncounted ? 0 : 1), notBefore, pauseUntil }), dropped: [] };
     });
   }
 
@@ -1534,24 +1589,26 @@ export class LocalStore {
   }
 
   private async readFolderOps(): Promise<QueuedFolderOp[]> {
-    const rows = this.db.selectArrays('SELECT seq, op_key, op, conflict, attempts, not_before, pause_until FROM pending_folder_ops ORDER BY seq');
-    return Promise.all(rows.map(async ([seq, key, op, conflict, attempts, notBefore, pauseUntil]) => ({
+    const rows = this.db.selectArrays('SELECT seq, op_key, op, conflict, attempts, not_before, pause_until, state FROM pending_folder_ops ORDER BY seq');
+    return Promise.all(rows.map(async ([seq, key, op, conflict, attempts, notBefore, pauseUntil, state]) => ({
       ...await unsealJson<SealedOp>(this.keys, `pending_folder_ops:${String(key)}`, asBytes(op) ?? new Uint8Array()),
       seq: Number(seq), opKey: String(key), conflict: Number(conflict) === 1, attempts: Number(attempts),
       notBefore: notBefore === null ? null : String(notBefore), pauseUntil: pauseUntil === null ? null : String(pauseUntil),
+      state: String(state) as FolderOpState,
     })));
   }
 
-  /** What the server said last, without the places of messages, and the queue. */
-  private async readFolders(): Promise<{ server: Folders; queue: QueuedFolderOp[] }> {
+  /** What the server said last, without the places of messages, the queue, and what this device sent. */
+  private async readFolders(): Promise<{ server: Folders; queue: QueuedFolderOp[]; log: FolderLog }> {
     const rows = this.db.selectArrays('SELECT folder_id, server_body FROM user_folders WHERE server_body IS NOT NULL');
     const folders = await Promise.all(rows.map(([id, body]) =>
       unsealJson<UserFolder>(this.keys, `user_folders.server:${String(id)}`, asBytes(body) ?? new Uint8Array())));
-    return { server: foldersOf(folders), queue: await this.readFolderOps() };
+    const log = readSetting(this.db, FOLDER_LOG_SETTING);
+    return { server: foldersOf(folders), queue: await this.readFolderOps(), log: log === null ? NO_LOG : await unsealJson<FolderLog>(this.keys, `settings:${FOLDER_LOG_SETTING}`, log) };
   }
 
   /** The same while something waits, for a sync page to apply the queue again on the places it wrote. */
-  private async waitingFolders(): Promise<{ server: Folders; queue: QueuedFolderOp[] } | null> {
+  private async waitingFolders(): Promise<{ server: Folders; queue: QueuedFolderOp[]; log: FolderLog } | null> {
     return this.db.selectValue('SELECT 1 FROM pending_folder_ops WHERE conflict = 0 LIMIT 1') === undefined ? null : this.readFolders();
   }
 
@@ -1559,12 +1616,12 @@ export class LocalStore {
    * Writes the server's part, the queue and what the user sees of them in one transaction; `inTx` writes the places the server
    * has. Whether the folders the user sees changed. A filter that waits for an answer goes with its folder.
    */
-  private async writeFolders(was: { server: Folders; queue: readonly QueuedFolderOp[] }, server: Folders, waiting: readonly QueuedFolderOp[], inTx: () => void = () => undefined): Promise<boolean> {
+  private async writeFolders(was: { server: Folders; queue: readonly QueuedFolderOp[]; log: FolderLog }, server: Folders, waiting: readonly QueuedFolderOp[], inTx: () => void = () => undefined, log = was.log): Promise<boolean> {
     const byId = (s: Folders) => new Map(numbered(s).map((f) => [f.folder_id, f]));
     const here = new Set(server.list.map((f) => f.folder_id));
     const queue = waiting.filter(({ conflict, op }) => !conflict || op.kind !== 'filter' || here.has(op.folder));
     const [serverWas, serverNow] = [byId(was.server), byId(server)];
-    const [seenWas, seenNow] = [byId(seen(was.server, was.queue)), byId(seen(server, queue))];
+    const [seenWas, seenNow] = [byId(seen(was.server, was.queue, was.log)), byId(seen(server, queue, log))];
     let changed = false;
     const rows: [string, SqlValue[] | null][] = [];
     const filtered = new Map<string, boolean>();
@@ -1582,8 +1639,9 @@ export class LocalStore {
       ]]);
     }
     const gone = was.queue.filter((q) => !queue.includes(q));
-    const added = await Promise.all(queue.filter((q) => !was.queue.includes(q)).map(async ({ seq, opKey, conflict, attempts, notBefore, pauseUntil, ...op }): Promise<SqlValue[]> =>
-      [seq, opKey, await sealJson(this.keys, `pending_folder_ops:${opKey}`, op satisfies SealedOp), Number(conflict), attempts, notBefore, pauseUntil]));
+    const added = await Promise.all(queue.filter((q) => !was.queue.includes(q)).map(async ({ seq, opKey, conflict, attempts, notBefore, pauseUntil, state, ...op }): Promise<SqlValue[]> =>
+      [seq, opKey, await sealJson(this.keys, `pending_folder_ops:${opKey}`, op satisfies SealedOp), Number(conflict), attempts, notBefore, pauseUntil, state]));
+    const sent = log === was.log ? null : await sealJson(this.keys, `settings:${FOLDER_LOG_SETTING}`, log);
     transaction(this.db, () => {
       for (const [id, row] of rows) {
         run(this.db, 'DELETE FROM user_folders WHERE folder_id = ?', [id]);
@@ -1594,11 +1652,12 @@ export class LocalStore {
       }
       for (const q of gone) run(this.db, 'DELETE FROM pending_folder_ops WHERE seq = ?', [q.seq]);
       for (const row of added) {
-        run(this.db, 'INSERT INTO pending_folder_ops (seq, op_key, op, conflict, attempts, not_before, pause_until) VALUES (?, ?, ?, ?, ?, ?, ?)', row);
+        run(this.db, 'INSERT INTO pending_folder_ops (seq, op_key, op, conflict, attempts, not_before, pause_until, state) VALUES (?, ?, ?, ?, ?, ?, ?, ?)', row);
       }
+      if (sent) writeSetting(this.db, FOLDER_LOG_SETTING, sent);
       for (const [id, has] of filtered) filterChangedTx(this.db, id, has);
       inTx();
-      projectPlacementsTx(this.db, server, queue);
+      projectPlacementsTx(this.db, server, queue, log);
     });
     if (filtered.size > 0) this.filters = null;
     return changed;
@@ -2462,6 +2521,35 @@ export class LocalStore {
       pending: overlay !== null,
       importance: importanceOf(decision, reasons),
     };
+  }
+}
+
+/** What this device sent about folders (`FolderLog`), sealed: it names messages and senders. */
+const FOLDER_LOG_SETTING = 'user_folders.sent';
+/** The name of the folder an operation puts messages in, for the time when it may be gone. */
+function named(op: FolderOp, now: Folders): { target?: string } {
+  if (op.kind === 'revert') return op.target === undefined ? {} : { target: op.target };
+  const id = targetOf(op);
+  const target = id === null ? undefined : now.list.find((f) => f.folder_id === id)?.name;
+  return target === undefined ? {} : { target };
+}
+/** What takes an operation back. */
+const wayBack = ({ id, target }: QueuedFolderOp): { undo: FolderOp } => ({ undo: { kind: 'revert', of: id, ...(target === undefined ? {} : { target }) } });
+/** What this device sent, after the server did `own`. */
+function logAfter(log: FolderLog, { id, op }: QueuedFolderOp, answer: Extract<FolderOpOutcome, { type: 'done' }>, undone: ReadonlySet<string>): FolderLog {
+  const { operationId, appliedAt, notPinned = [] } = answer;
+  switch (op.kind) {
+    case 'operation':
+    case 'delete':
+      return operationId === undefined ? forgotten(log, (o) => o.id === id) : confirmed(log, id, { operationId, appliedAt, notPinned }, undone);
+    case 'undelete':
+    case 'undo':
+    case 'revert':
+      return op.operationId === undefined ? log : forgotten(log, (o) => o.operationId === op.operationId);
+    case 'setting':
+      return op.set.pinned === undefined ? log : pinnedByHand(log, [op.folder, ...(op.set.replaces === undefined ? [] : [op.set.replaces])]);
+    default:
+      return log;
   }
 }
 

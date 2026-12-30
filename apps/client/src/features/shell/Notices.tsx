@@ -8,7 +8,8 @@ import { restFocus } from '../../design/controls/layer';
 import { x } from '../../design/icons/entry';
 import { type Translate, useLocale, useT } from '../../i18n/I18nProvider';
 import { DraftNoticeBar } from '../mail/DraftsView';
-import { type FolderNotice, failureText as folderFailureText, undoneText, unpinnedText } from '../folders/refusals';
+import { type FolderNotice, failureText as folderFailureText, returnedText, undoneText, unpinnedText } from '../folders/refusals';
+import { FOLDER_LIMITS } from '../../store/folderFilter';
 import { ActionNoticeBar, noticeRequest } from '../mail/MailActions';
 import { useLeaveAfter } from './useLeaveAfter';
 import type { MailNotices, ReminderFailure, ReminderNotice } from './useMailNotices';
@@ -93,6 +94,10 @@ const folderText = (t: Translate, notice: FolderNotice): string => {
       return undoneText(t, notice);
     case 'unpinned':
       return unpinnedText(t, notice);
+    case 'returned':
+      return returnedText(t, notice);
+    case 'pinLate':
+      return t('folders.move.pinLate', { folder: notice.name, limit: FOLDER_LIMITS.max_pinned });
     case 'gone':
       return t('folders.goneElsewhere', { folder: notice.name });
     case 'deleted':
@@ -104,7 +109,7 @@ const folderText = (t: Translate, notice: FolderNotice): string => {
 function FolderNoticeBar({ notice, closeAfterMs = 10_000, onUndo, onDismiss }: { notice: FolderNotice; closeAfterMs?: number | undefined; onUndo(): void; onDismiss(): void }) {
   const t = useT();
   const card = useRef<HTMLDivElement>(null);
-  const failed = notice.phase === 'failed';
+  const failed = notice.phase === 'failed' || notice.phase === 'returned';
   const leaves = closeAfterMs > 0 && !failed ? closeAfterMs : null;
   const { held } = useLeaveAfter(card, leaves, notice, onDismiss);
   return (

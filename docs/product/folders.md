@@ -1,9 +1,9 @@
 # Folders, filters and Primary
 
-> Last updated: 2026-12-30 — P26.04, P26.03, P26.02, P26.01, P25.09, P25.08, P25.07, P25.01, P24.00
+> Last updated: 2026-12-30 — P26.05, P26.04, P26.03, P26.02, P26.01, P25.09, P25.08, P25.07, P25.01, P24.00
 > Source: owner decisions 2026-12-29 (KR46–KR51), [ADR-0037](../adr/0037-user-folders-and-filters.md), [ADR-0038](../adr/0038-gmail-tabs-as-provider-facts.md) · Owner of: folders of the user, filters, Primary, pins and the question after a move: their meaning, scenarios and texts
 
-**Status: folders and filters are built (P25), and Primary as list, number and start view with the notifications by place (P26.01, P26.02) the strip with its keys (P26.03) and pinning (P26.04); moving by hand is not (P26).** Phases P24–P27 build it. The sidebar has folders since P25.07 ([UX](ux.md), UX-02): make, rename, icon and color, order, delete, open. The filter is written in an editor that shows what comes in and goes out before it is saved (P25.08). The folder has its page with the filter, its states and its changes (P25.09). There is no move by hand yet (P26) and no "Why here?" (P27). Where data lives, where membership is computed,
+**Status: folders and filters are built (P25), and Primary as list, number and start view with the notifications by place (P26.01, P26.02) the strip with its keys (P26.03) and pinning (P26.04); moving by hand is not (P26), only its queue with the undo and the notices of a refusal (P26.05).** Phases P24–P27 build it. The sidebar has folders since P25.07 ([UX](ux.md), UX-02): make, rename, icon and color, order, delete, open. The filter is written in an editor that shows what comes in and goes out before it is saved (P25.08). The folder has its page with the filter, its states and its changes (P25.09). There is no move by hand yet (P26) and no "Why here?" (P27). Where data lives, where membership is computed,
 how undo works and all limits are in [ADR-0037](../adr/0037-user-folders-and-filters.md). Values marked [PROPOSED] can change without a new decision.
 
 ## The rule in three sentences
@@ -345,7 +345,7 @@ Every text in English and Turkish (I-14). The word is **filter / filtre**; the u
 | Earlier, 8a | Also apply to earlier mail: {count} messages | Geçmişteki iletilere de uygula: {count} ileti |
 | Earlier, placed elsewhere | {count} messages were put in another folder by hand and stay there. | {count} ileti elle başka klasöre konmuş, orada kalır. |
 | Not pinned, 2b | {target} isn't pinned: new mail also shows in Primary. · Pin {target} | {target} sabit değil: yeni gelenler Birincil'de de görünür. · {target} klasörünü sabitle |
-| Pin came too late | {target} wasn't pinned: 8 folders are pinned already. New mail also shows in Primary. | {target} sabitlenemedi: 8 yerin hepsi dolu. Yeni gelenler Birincil'de de görünür. |
+| Pin came too late | {target} wasn't pinned: {limit} folders are pinned already. New mail also shows in Primary. | {target} sabitlenemedi: {limit} yerin hepsi dolu. Yeni gelenler Birincil'de de görünür. |
 | Also elsewhere, 7 | {sender} also goes to {folder} and will show in both. · Keep it only in {folder} | {sender} {folder} klasörüne de geliyor, iki yerde görünecek. · Yalnız {folder} klasöründe kalsın |
 | Also elsewhere, no source | This sender also goes to {folder}. · Take it out of there | Bu gönderici {folder} klasörüne de geliyor. · Oradan çıkar |
 | Button | Add to filter and move {count} messages · Add to filter · Done | Filtreye ekle ve {count} iletiyi taşı · Filtreye ekle · Tamam |
@@ -360,6 +360,7 @@ Every text in English and Turkish (I-14). The word is **filter / filtre**; the u
 | Undone | Undone. {count} messages are back where they were. | Geri alındı. {count} ileti eski yerine döndü. |
 | Undone, 9 | Filter change undone. {count} messages you moved later stay where they are. | Filtre değişikliği geri alındı. Sonradan taşıdığınız {count} ileti yerinde kaldı. |
 | Refused, 10d | {target} was deleted on another device. The message is back where it was. | {target} klasörü başka bir cihazda silinmiş. İleti yerine döndü. |
+| Refused, several messages; another reason | … {count} messages are back where they were. · The text "Filter full", or "The server did not accept it.", in place of the first sentence | … {count} ileti yerine döndü. · İlk cümlenin yerine "Filtre doldu" ya da "Sunucu bunu kabul etmedi." metni |
 | Spam, 12b | Move it out of Spam first. · Move it out of Trash first. | Önce Spam'den çıkarın. · Önce Çöp Kutusu'ndan çıkarın. |
 | Archived → Primary | This message is archived. · Move to inbox | Bu ileti arşivde. · Gelen kutusuna taşı |
 | Move menu | Move to folder · Find a folder · Recently used · Other folders · New folder · Moves in your account | Klasöre taşı · Klasör ara · Son kullanılanlar · Diğer klasörler · Yeni klasör · Hesabınızda taşınır |
