@@ -1,7 +1,7 @@
 # ToWhom Master TODO — P0 → P27
 
 - **Plan sürümü:** 1.0 · **Baseline:** 2026-12-03 · **Kaynak blueprint:** v2.0 ([docs/blueprint/email-client-blueprint-v2.0.md](docs/blueprint/email-client-blueprint-v2.0.md))
-- **Genel durum:** P0–P9 under way, P11 started; manual items block P0, P2, P3; P20–P23 (live MVP round), P24 and P25 have open tasks; P26 (Primary) is under way, P27 comes next (status summary below).
+- **Genel durum:** P0–P9 under way, P11 started; manual items block P0, P2, P3; P20–P23 (live MVP round), P24 and P25 have open tasks; P26 (Primary) has two review findings open, P27 comes next (status summary below).
 
 > Structural keywords stay Turkish because the task tooling parses them; all else is English. Phases are an order, not a schedule.
 
@@ -39,7 +39,7 @@
 | P23 | IN_PROGRESS | Live MVP: live acceptance | P23.08 |
 | P24 | IN_PROGRESS | Folders: shared boxes, sidebar | P24.09 |
 | P25 | IN_PROGRESS | Folders: folders and filters | P25.10 |
-| P26 | IN_PROGRESS | Folders: Primary, strip, moving | — |
+| P26 | IN_PROGRESS | Folders: Primary, strip, moving | P26.10, P26.11 |
 | P27 | NOT_STARTED | Folders: extras, Gmail tabs | P27.01 (⏸M25) |
 
 ## Sıradaki iş
@@ -781,6 +781,8 @@ Full specification per task: [p26-primary-strip-drag.md](docs/development/folder
 - [x] ⛓P26.06 **P26.07 — Make it permanent, in the same panel.** Sender or domain, earlier mail with its number, no second window. [Spec](docs/development/folders/p26-primary-strip-drag.md#p2607--make-it-permanent-in-the-same-panel).
 - [x] ⛓P26.07 **P26.08 — Dragging rows with the mouse.** Several messages, `Esc` cancels, 50 ms to feedback; folders are sorted the same way. Parts a, b. [Spec](docs/development/folders/p26-primary-strip-drag.md#p2608--dragging-rows-with-the-mouse).
 - [x] ⛓P26.08 **P26.09 — Phone: long press, move sheet, the same question.** Everything works without dragging. [Spec](docs/development/folders/p26-primary-strip-drag.md#p2609--phone-long-press-move-sheet-the-same-question).
+- [ ] **P26.10 — Bilinen sorun: a message of two chosen senders counts twice against the move limit.** `apps/client/src/store/senderMail.ts:107`: A and B with 997 hand-moved messages and one from both make 999 removals, refused as `too_many_messages`. Kaynak: P26 faz review.
+- [ ] **P26.11 — A late folder list must not hide mail from Primary after support is off.** `apps/client/src/store/localStore.ts:1266`: with an empty table the off state is not saved, so a late pinned folder takes mail nobody can open. Kaynak: P26 faz review.
 
 ### Kabul kriterleri
 - Primary and its count agree in every scenario; removing a pin brings filtered mail back.
