@@ -1,6 +1,6 @@
 # P25 — Folders and filters: task specifications
 
-> Last updated: 2026-12-30 — P25.07, P25.06, P25.05, P25.04, P25.03, P25.02, P25.01, P24.00
+> Last updated: 2026-12-30 — P25.08, P25.07, P25.06, P25.05, P25.04, P25.03, P25.02, P25.01, P24.00
 > Source: owner-approved plan of 2026-12-29 (stage 2); [ADR-0037](../../adr/0037-user-folders-and-filters.md); [folders](../../product/folders.md); code reading at `5ab2953c` · Owner of: the task specifications P25.01–P25.09, the order and shape of their code, and the measures of the folder list, the filter editor and the folder page
 
 P25 lets a user create a folder, write its filter and open it. The meaning, the [scenarios](../../product/folders.md#scenarios) and the [texts](../../product/folders.md#texts)
@@ -563,7 +563,7 @@ mailbox of 20,000 messages. **They can be run when this task is done, and the ow
 | Folder color, light / dark | 1 `#2F66AC`/`#7FAEE6` · 2 `#B4552D`/`#E08A62` · 3 `#7A4FB5`/`#B18CE6` · 4 `#8A6A12`/`#D3AE52` · 5 `#A33D6B`/`#E58BB3` · 6 `#2B7A78`/`#6FC2BF` (`ACCOUNT_COLORS`) |
 | Phone | Every row and button 44 px or more |
 
-- **As built:** the menu has no "Edit filter / Add filter" yet, because there is no editor (shared rule 2); P25.08 adds it with its suggestions, the dialog of "+" shows none. `suggest.ts` takes
+- **As built:** "Edit filter / Add filter" and the suggestions came with the editor (P25.08). `suggest.ts` takes
   `LocalStore.listSenders()` and whether all headers are here. The icon `at` is `atSign`, its name in Lucide, which the check of the licences goes by. [DESIGN] **Undo of a deletion** needed an operation of the
   queue: `undelete`, which `enqueueFolderOp` answers to a deletion ([sync](../../architecture/sync.md#the-queue-of-the-client-p2505)); P26.05 builds the undo of a move on it. The dialog counts with `countUserFolder` (read and
   snoozed mail too). `UserFolderView` has `filtered`; `SignedInMail` calls the source `userFolders`.
@@ -650,6 +650,11 @@ mailbox of 20,000 messages. **They can be run when this task is done, and the ow
 **Where the mock-ups are wrong:** they suggest two companies for one name (rule of P25.07); the phone has no bin for rows and cards; "Don't let in" shows only on hover; the scope is missing in one place on the phone; the sign before "except" is a minus. This file and the
 [texts](../../product/folders.md#folder-and-editor) win.
 
+- **As built:** both parts landed in one commit, because the editor replaces the dialog of "+", which every folder uses. [DESIGN] **A filter without conditions shows one empty "From" row**; it can be saved. [DESIGN] **Cards stand before the sender
+  list**, as in the example of [the filter](../../product/folders.md#the-filter). [DESIGN] **"Earlier mail" off** leaves the filter as it was before T in every way: what is removed ends at T, as *Close* does; an entry that had ended goes for good. The preview
+  counts an unsaved contradiction (one value on both sides) as "Except", so that it does not empty the folder. "Folder without a filter" is chosen until the user picks a suggestion. Texts of the rows "Unsaved", "Kept edit", "Deleted while editing",
+  "Remove buttons" and "{count} more messages", first listed under P25.09, are used here and stand in [folders](../../product/folders.md#folder-and-editor). The line that a change waits stands over the list until P25.09 has the filter line. "Pause filter" and "Delete folder" are in the foot; on a phone they stand under the filter.
+
 **Out of scope.** Moving, pins (P26), "Why here?", "Search to folder", Newsletter and Gmail tab.
 
 **Acceptance**
@@ -721,16 +726,12 @@ mailbox of 20,000 messages. **They can be run when this task is done, and the ow
 
 | Where | English | Turkish |
 |---|---|---|
-| Titles | Edit folder · Changes in {folder} | Klasörü düzenle · {folder} klasöründeki değişiklikler |
-| Buttons | Widen · Edit · {count} more messages | Büyüt · Düzenle · {count} ileti daha |
-| Unsaved | Close without saving? · Keep editing · Close | Kaydetmeden kapatılsın mı? · Düzenlemeye dön · Kapat |
-| Kept edit | Your change to this filter waits: the same condition was changed on another device. · Open filter | Bu filtredeki değişikliğiniz bekliyor: aynı koşul başka bir cihazda değişti. · Filtreyi aç |
-| Deleted while editing | This folder was deleted on another device. · Create as new folder | Bu klasör başka bir cihazda silindi. · Yeni klasör olarak oluştur |
+| Title | Changes in {folder} | {folder} klasöründeki değişiklikler |
+| Buttons | Widen · Edit | Büyüt · Düzenle |
 | Changes, entries | {value} added · {value} removed · {value} added to Except | {value} eklendi · {value} çıkarıldı · {value} Hariç bölümüne eklendi |
 | Changes, other | Folder created · Condition changed · Filter paused · Filter resumed · {count} messages moved here | Klasör oluşturuldu · Koşul değişti · Filtre durduruldu · Filtre yeniden başlatıldı · Buraya {count} ileti taşındı |
 | Changes, state | Undone · No changes in the last {days} days. · Older changes can't be undone. | Geri alındı · Son {days} günde değişiklik yok. · Daha eski değişiklikler geri alınamaz. |
 | Changes, offline | The list of changes needs a connection. | Değişiklik listesi için bağlantı gerekir. |
-| Remove buttons | Remove {value} · Remove the condition {field} · Remove this group | {value} değerini sil · {field} koşulunu sil · Bu grubu sil |
 | Menu, delete | Your messages are not deleted | İletileriniz silinmez |
 
 **Out of scope.** The bell and "Why here?" (P27), dragging and the text about it, the strip (P26).

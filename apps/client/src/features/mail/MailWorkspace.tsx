@@ -532,7 +532,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
   /** Opens a folder of the user, or the start view in place of one that was just deleted; the list heading takes the focus. */
   const openOwn = useRef<(folderId: string | null) => void>(() => undefined);
   const own = useOwnFolders({
-    source: userFolders, store, tell: notices.folderTold, currentId: selection.kind === 'user-folder' ? selection.folderId : null,
+    source: userFolders, store, tell: notices.folderTold, accounts: named, currentId: selection.kind === 'user-folder' ? selection.folderId : null,
     onOpen: (folderId) => openOwn.current(folderId), onChanged: () => setMetaKey((n) => n + 1),
   });
   const libraryEntries = library?.entries;
@@ -1913,6 +1913,9 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
           {why && explains && !searching && current.kind === 'view' ? <WhyImportant message={why} view={current.view} onClose={() => setWhy(null)} /> : null}
           {entry === null && state.error && state.items.length > 0 ? (
             <div className="list-notice"><Notice tone="danger" action={<button type="button" className="btn btn-link" data-action="list-retry" onClick={readAgain}>{t('mail.reader.retry')}</button>}>{t('mail.listError.body')}</Notice></div>
+          ) : null}
+          {ownFolder && ownFolder.conflicts.length > 0 && entry === null && !searching && !searchOpen ? ( // P25.08: a saved filter waits for the user's answer
+            <div className="list-notice"><Notice tone="warning" action={<button type="button" className="btn btn-link" data-action="open-filter" onClick={() => own.commands.filter(ownFolder)}>{t('folders.waits.open')}</button>}>{t('folders.waits')}</Notice></div>
           ) : null}
           {nobody ? (
             <StateView icon={mail} title={t('mail.empty.accounts')} data={{ 'data-unified': 'no-accounts' }}>{t('mail.empty.accounts.body')}</StateView>

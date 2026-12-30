@@ -38,11 +38,51 @@ export type FolderOpResult =
   /** `dropped`: later operations that went with it, because it was to make their folder. */
   | { readonly type: 'refused'; readonly id: string; readonly op: FolderOp; readonly code: FolderRefusal; readonly dropped: readonly FolderOp[] };
 
+/** What became of a saved filter while the editor still stands there. Whatever it is, the queue keeps the edit until the server took or refused it. */
+export type SavedFilter =
+  /** The server has it, or it goes there later: there is no connection, or something stands before it. */
+  | { readonly type: 'done' }
+  | { readonly type: 'later' }
+  /** Not kept (`enqueueFolderOp`), or the server took it back. */
+  | { readonly type: 'refused'; readonly code: FolderRefusal }
+  /** Another device changed the same entry: the user has to say which one counts. `id`: the entry of the queue that waits. */
+  | { readonly type: 'conflict'; readonly id: string }
+  /** The folder changed under it `MAX_MERGES` times in a row. */
+  | { readonly type: 'busy'; readonly id: string };
+
+/** How long the editor waits for the server: for a request on its way, and for one that nobody has begun to send. */
+const ANSWER_MS = 5000;
+const START_MS = 1000;
+const LOOK_MS = 50;
+
+/** Watches the entry of the queue until it is known what became of it. `said`: what the dispatcher told of it. */
+async function outcomeOf(store: MailStoreCaller, id: string, said: () => FolderOpResult | undefined): Promise<SavedFilter> {
+  for (let waited = 0; ; waited += LOOK_MS) {
+    const queue = await store.call('listFolderOps');
+    const own = queue.find((q) => q.id === id);
+    const result = said();
+    if (result?.type === 'refused') return { type: 'refused', code: result.code };
+    if (!own) return { type: 'done' };
+    if (own.conflict) return { type: 'conflict', id };
+    if (own.notBefore !== null) return own.sent ? { type: 'later' } : { type: 'busy', id }; // the store takes the request away when the revision was old
+    const before = queue.some((q) => q.seq < own.seq && !q.conflict && q.notBefore !== null);
+    if (before || waited >= (own.sent ? ANSWER_MS : START_MS)) return { type: 'later' };
+    await new Promise((res) => { setTimeout(res, LOOK_MS); });
+  }
+}
+
 /** The folders for the screen: always from this device, sent when there is a connection. */
 export interface UserFolderSource {
   list(): Promise<UserFolderView[]>;
   /** Shown at once and sent later; `refused` when it cannot count already here. */
   change(op: FolderOp): Promise<EnqueuedFolderOp>;
+  /**
+   * The same for a saved filter, and what becomes of it in the next moments (P25.08). `answers`: the saved filters that waited for
+   * the user's answer; this one takes their place.
+   */
+  save(op: Extract<FolderOp, { kind: 'filter' }>, answers: readonly string[]): Promise<SavedFilter>;
+  /** Tries a saved filter again at once that is still in the queue. */
+  retry(id: string): Promise<SavedFilter>;
   /** Null until the server's list was read once on this device. */
   offer(): Promise<FolderOffer | null>;
   /** The user opened one of the folders. */
@@ -51,8 +91,19 @@ export interface UserFolderSource {
   onResult(fn: (result: FolderOpResult) => void): () => void;
 }
 
-/** `onQueued`: something waits to be sent. `onUsed`: the user made a folder or opened one (P25.06). `results`: what the dispatcher tells. */
-export function createUserFolderSource(store: MailStoreCaller, onQueued: () => void, onUsed: () => void = () => undefined, results?: Pick<FolderResults, 'subscribe'>): UserFolderSource {
+/** `onQueued`: something waits to be sent. `onRetry`: the user does not want to wait for its next try. `onUsed`: the user made a folder or opened one (P25.06). `results`: what the dispatcher tells. */
+export function createUserFolderSource(store: MailStoreCaller, onQueued: () => void, onUsed: () => void = () => undefined, results?: Pick<FolderResults, 'subscribe'>, onRetry: () => void = onQueued): UserFolderSource {
+  /** Hears the dispatcher from before `begin`, so that no answer is too early. */
+  const watched = async (begin: () => Promise<string | SavedFilter>): Promise<SavedFilter> => {
+    const heard = new Map<string, FolderOpResult>();
+    const stop = results?.subscribe((r) => heard.set(r.id, r));
+    try {
+      const id = await begin();
+      return typeof id === 'string' ? await outcomeOf(store, id, () => heard.get(id)) : id;
+    } finally {
+      stop?.();
+    }
+  };
   return {
     list: () => store.call('listUserFolders'),
     async change(op) {
@@ -63,6 +114,23 @@ export function createUserFolderSource(store: MailStoreCaller, onQueued: () => v
       }
       return r;
     },
+    save: (op, answers) => watched(async () => {
+      const r = await store.call('enqueueFolderOp', op, answers);
+      if (r.refused !== undefined) return { type: 'refused', code: r.refused };
+      onQueued();
+      return r.id;
+    }),
+    retry: (id) => watched(async () => {
+      const waiting = (await store.call('listFolderOps')).find((q) => q.id === id);
+      onRetry();
+      // until the dispatcher took it up, its entry still says that it waits
+      for (let waited = 0; waiting !== undefined && waited < START_MS; waited += LOOK_MS) {
+        await new Promise((res) => { setTimeout(res, LOOK_MS); });
+        const now = (await store.call('listFolderOps')).find((q) => q.id === id);
+        if (!now || now.conflict || now.sent || now.opKey !== waiting.opKey) break;
+      }
+      return id;
+    }),
     opened: onUsed,
     onResult: (fn) => results?.subscribe(fn) ?? (() => undefined),
     offer: async () => (await store.call('getSetting', OFFER_SETTING)) as FolderOffer | null,

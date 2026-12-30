@@ -278,7 +278,7 @@ describe('the queue of the user\'s folders', () => {
     expect(await source.change(create('G', 'faturalar'))).toEqual({ refused: 'name_in_use' });
     expect(asked).toBe(1);
     expect((await source.list()).map((f) => f.name)).toEqual(['A', 'B', 'Faturalar']);
-    expect(await source.offer()).toMatchObject({ fields: ['from'], changes: ['place'], history_days: 90, limits: { pinned: 8 } });
+    expect(await source.offer()).toMatchObject({ fields: ['from', 'to_cc', 'subject', 'has_attachment', 'size', 'account'], changes: ['place', 'add', 'close', 'pause', 'resume', 'pin'], history_days: 90, limits: { pinned: 8 } });
   });
 });
 

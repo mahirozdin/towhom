@@ -140,6 +140,7 @@ export const SCENARIOS: Scenario[] = [
       expect(await colour('[data-user-folder="uf-1"] .folder-ink')).toBe('rgb(138, 106, 18)'); // also while it is open
 
       await page.locator('[data-action="folder-new"]').click();
+      await expect(page.locator('#folder-name')).toBeFocused(); // the editor is a chunk of its own
       await page.keyboard.type('Vergi');
       await page.keyboard.press('Enter');
       await expect(names).toHaveText(['Faturalar', 'Projeler/2026', 'Sonra', 'Vergi']);

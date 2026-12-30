@@ -1,9 +1,9 @@
 # Folders, filters and Primary
 
-> Last updated: 2026-12-30 — P25.07, P25.01, P24.00
+> Last updated: 2026-12-30 — P25.08, P25.07, P25.01, P24.00
 > Source: owner decisions 2026-12-29 (KR46–KR51), [ADR-0037](../adr/0037-user-folders-and-filters.md), [ADR-0038](../adr/0038-gmail-tabs-as-provider-facts.md) · Owner of: folders of the user, filters, Primary, pins and the question after a move: their meaning, scenarios and texts
 
-**Status: partly built.** Phases P24–P27 build it. The sidebar has folders since P25.07 ([UX](ux.md), UX-02): make, rename, icon and color, order, delete, open. There is no filter editor yet (P25.08) and no move by hand (P26). Where data lives, where membership is computed,
+**Status: partly built.** Phases P24–P27 build it. The sidebar has folders since P25.07 ([UX](ux.md), UX-02): make, rename, icon and color, order, delete, open. The filter is written in an editor that shows what comes in and goes out before it is saved (P25.08). There is no page of the folder yet (P25.09) and no move by hand (P26). Where data lives, where membership is computed,
 how undo works and all limits are in [ADR-0037](../adr/0037-user-folders-and-filters.md). Values marked [PROPOSED] can change without a new decision.
 
 ## The rule in three sentences
@@ -47,7 +47,8 @@ Example: from `bulutbayi.example` *or* `limanenerji.example` *and* subject conta
 - **An address beats its domain** in the same folder: with `ayse@firma.example` in the list and `firma.example` under "Except", mail from `ayse@` comes in, and the other way round it stays
   out. The same value in both places for the same time is refused when saving. "Except" with another field, such as a subject, also applies to a listed address.
 - **An empty card or row** cannot be saved. The filter as a whole may be empty.
-- **Earlier mail** is on by default. Off, what was added in this session counts only from now on; the sentence then says "since {date}".
+- **Earlier mail** is on by default. Off, what was added in this session counts only from now on; the sentence then says "since {date}". What was removed or changed stays as it was for earlier mail ("until {date}");
+  removing an entry that had ended already takes it away for good.
 - **Paused:** the filter counts only mail received before the pause. What is in the folder stays. After "Resume" the mail that came in between joins.
 - **Saving** shows what comes in and what goes out before it is done. Messages placed by hand are not touched, and the preview says how many.
 
@@ -247,7 +248,16 @@ Every text in English and Turkish (I-14). The word is **filter / filtre**; the u
 | Hint, public domain | {domain} is a public mail service. This takes mail from everyone there. | {domain} herkese açık bir posta hizmeti. Oradaki herkesten gelen iletiler alınır. |
 | Hint, message text | The text of messages is not kept on the server, so a filter can't use it. | İleti metni sunucuda saklanmaz, bu yüzden filtrede kullanılamaz. |
 | Earlier mail | Also apply to earlier mail. Off: only new mail. | Geçmişteki iletilere de uygula. Kapalıysa yalnız yeni gelenlere uygulanır. |
-| Since | since {date} | {date} tarihinden beri |
+| Since, until | since {date} · until {date} | {date} tarihinden beri · {date} tarihine kadar |
+| Titles | New folder · Edit folder | Yeni klasör · Klasörü düzenle |
+| Remove buttons | Remove {value} · Remove the condition {field} · Remove this group | {value} değerini sil · {field} koşulunu sil · Bu grubu sil |
+| Refused in a row | Enter an address or a domain, such as {example}. · Enter a value or remove this condition. · One condition can have up to {limit} values. | Bir adres ya da alan adı yazın, örneğin {example}. · Bir değer yazın ya da bu koşulu silin. · Bir koşulda en çok {limit} değer olabilir. |
+| Reason in the preview | Comes in: {why} · Goes out: {why} · except {why} · no condition matches | Girecek: {why} · Çıkacak: {why} · {why} hariç · hiçbir koşula uymuyor |
+| Preview, more rows | {count} more messages | {count} ileti daha |
+| Unsaved | Close without saving? · Keep editing · Close | Kaydetmeden kapatılsın mı? · Düzenlemeye dön · Kapat |
+| Kept edit | Your change to this filter waits: the same condition was changed on another device. · Open filter | Bu filtredeki değişikliğiniz bekliyor: aynı koşul başka bir cihazda değişti. · Filtreyi aç |
+| Changing all the time | This folder keeps changing on another device. Your filter is not saved yet, and nothing is lost. · Try again | Bu klasör başka bir cihazda sürekli değişiyor. Filtreniz henüz kaydedilmedi, hiçbir şey kaybolmadı. · Yeniden dene |
+| Deleted while editing | This folder was deleted on another device. · Create as new folder | Bu klasör başka bir cihazda silindi. · Yeni klasör olarak oluştur |
 | Pin | Pin above Primary · {used} of 8 used | Birincil'in üstüne sabitle · 8 yerin {used} tanesi dolu |
 | Preview | {count} messages in the folder after saving, {now} now | Kaydedince klasörde {count} ileti, şimdi {now} |
 | Preview scope | All accounts, all mail | Bütün hesaplar, bütün geçmiş |

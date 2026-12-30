@@ -71,6 +71,8 @@ const SAME_IN_TURKISH = new Set([
   // P12.12: protocol names.
   'onboarding.other.protocol.jmap', 'onboarding.other.security.implicit_tls', 'onboarding.other.security.starttls',
   // P12.19: a size with its unit symbol.
+  // P25.08: a unit symbol, and a word of the user between its quotation marks.
+  'folders.value.megabytes', 'folders.sentence.word',
   // P22.07: a language by its own name; "Normal" is the Turkish word too.
   'settings.language.en', 'settings.language.tr', 'settings.textSize.normal',
 ]);

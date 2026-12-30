@@ -61,6 +61,11 @@ async function start(o: SignInOptions & { has?: FolderOp[]; mails?: Mail[]; prep
       await b.press(`li:has([data-user-folder="${id}"]) [data-action="folder-more"]`);
       await b.press(`[data-menu-item="${item}"]`);
     },
+    /** "+": the editor of a new folder, which is a chunk of its own. */
+    async add() {
+      await b.press('[data-action="folder-new"]');
+      await app.shown('#folder-name');
+    },
     async remove(id: string) {
       await app.menu(id, 'delete');
       await app.shown('[data-action="folder-delete"]');
@@ -97,9 +102,10 @@ describe('the sidebar', () => {
 
   it('1: "+", a name, Create: one request, the row is there and open, the focus is on the list heading', async () => {
     const a = await start({ mails: [mail('m1', 1)] });
-    await a.press('[data-action="folder-new"]');
+    await a.add();
     expect(document.activeElement?.id).toBe('folder-name');
     await a.type('#folder-name', 'Faturalar');
+    await a.press('[data-action="folder-look"]');
     await a.press('.folder-choice:has(input[value="calendar"]) input');
     await a.press('[data-choice="color"] input[value="4"]');
     const form = () => a.q<HTMLInputElement>('#folder-name')?.form;
@@ -119,7 +125,7 @@ describe('the sidebar', () => {
 
   it('2: a name that cannot be one is refused in the form, and what was typed stays', async () => {
     const a = await start({ has: [create('F', 'Faturalar')] });
-    await a.press('[data-action="folder-new"]');
+    await a.add();
     for (const [typed, why] of [
       ['', 'Enter a name for the folder.'], ['   ', 'Enter a name for the folder.'], [' faturalar', 'You already have a folder with this name.'],
       ['ğ'.repeat(81), 'A folder name can have up to 80 characters.'], ['a\u0007b', "This name can't be used."],
@@ -146,7 +152,7 @@ describe('the sidebar', () => {
     const a = await start({ has: [create('A'), create('B')] });
     await a.named('A', 'B');
     a.net.online = false;
-    await a.press('[data-action="folder-new"]');
+    await a.add();
     await a.type('#folder-name', 'Yeni');
     await a.submit('#folder-name');
     await a.named('A', 'B', 'Yeni');
@@ -182,7 +188,7 @@ describe('the sidebar', () => {
       await a.online();
     };
     await refused(async () => {
-      await a.press('[data-action="folder-new"]');
+      await a.add();
       await a.type('#folder-name', 'Yeni');
       await a.submit('#folder-name');
       await a.named('A', 'B', 'Yeni');
@@ -323,7 +329,7 @@ describe('the sidebar', () => {
     await a.until(() => a.q('[data-section="folders"] h2')?.textContent === 'Klasörler');
     expect(a.q('[data-section="folders"] h2')?.textContent).toBe('Klasörler');
     await a.press('li:has([data-user-folder="F"]) [data-action="folder-more"]');
-    expect([...a.el.querySelectorAll('.menu-item')].map((x) => x.textContent)).toEqual(['Yeniden adlandır', 'Simge ve renk', 'Geriye al', 'Klasörü sil']);
+    expect([...a.el.querySelectorAll('.menu-item')].map((x) => x.textContent)).toEqual(['Filtre ekle', 'Yeniden adlandır', 'Simge ve renk', 'Geriye al', 'Klasörü sil']);
     await a.press('[data-menu-item="delete"]');
     await a.shown('[role="alertdialog"]');
     expect(a.q('[role="alertdialog"] h2')?.textContent).toBe('Firma klasörü silinsin mi?');

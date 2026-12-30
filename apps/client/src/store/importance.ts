@@ -299,6 +299,8 @@ const PLACED_FOR_FOLDERS = (table: 'overlay_locations' | 'message_locations') =>
     OR (EXISTS (SELECT 1 FROM ${table} l WHERE l.message = m.id) AND NOT ${HAS_ROLE(table, OUTGOING)})))`;
 /** Mail that the user's own folders can hold (`belongsToUserFolders`), pending moves included. */
 export const IN_USER_FOLDER = `(CASE WHEN o.has_locations = 1 THEN ${PLACED_FOR_FOLDERS('overlay_locations')} ELSE ${PLACED_FOR_FOLDERS('message_locations')} END)`;
+/** In Spam or Trash, pending moves included: a filter can match it, and no folder of the user holds it. */
+export const IN_SPAM_OR_TRASH = `(CASE WHEN o.has_locations = 1 THEN ${HAS_ROLE('overlay_locations', NEVER_IN_FOLDERS)} ELSE ${HAS_ROLE('message_locations', NEVER_IN_FOLDERS)} END)`;
 
 /**
  * In Archive (S2), pending moves included. One rule per mailbox: one of `allMail` = in All Mail and in no folder of

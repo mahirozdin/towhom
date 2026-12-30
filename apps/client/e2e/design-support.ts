@@ -171,7 +171,7 @@ export class DesignBackend {
       return reply(200, { sends: Array.from({ length: LONG_COUNT }, (_, i): ScheduledSend => ({ operation_id: `op-${i}`, account_id: 'acc-1', draft_id: `draft-${i}`, send_at: '2027-01-04T06:00:00Z', send_state: 'scheduled', can_cancel: true })) });
     }
     if (this.folders && path === '/v1/user-folders' && req.method() === 'GET') {
-      return reply(200, { folders: this.folders.map((f, i) => ({ ...f, position: i + 1 })), limits: {}, history_days: 90, fields: ['from'], changes: [] });
+      return reply(200, { folders: this.folders.map((f, i) => ({ ...f, position: i + 1 })), limits: {}, history_days: 90, fields: ['from', 'to_cc', 'subject', 'has_attachment', 'size', 'account'], changes: ['place', 'add', 'close', 'pause', 'resume', 'pin'] });
     }
     if (path === '/v1/search') return reply(200, { hits: [], complete: true });
     if (path === '/v1/actions' && req.method() === 'POST') {

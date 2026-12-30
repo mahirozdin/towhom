@@ -24,6 +24,7 @@ import type { ClassificationInput, ImportanceDecision } from '../../src/store/im
 import { unavailableBodySource } from '../../src/store/mailbox';
 import type { WorkspaceReminders } from '../../src/features/reminders/Reminders';
 import type { ReminderKind, ReminderView, ScheduledSendView, WorkingHoursView } from '../../src/sync/reminders';
+import { FolderScanner } from '../../src/sync/folderScan';
 import { createUserFolderSource } from '../../src/sync/userFolders';
 import { newDraftId } from '../../src/composer/draftId';
 
@@ -153,9 +154,12 @@ async function seedFolders(): Promise<void> {
     definition: JSON.stringify({ version: 1, senders: senders.map((value) => ({ kind: 'address', value })), cards: [], except: { senders: [], rows: [] } }),
   });
   await store.call('applyUserFolders', [own(1, 'Faturalar', 4, ['can@example.org', 'mehmet@example.com.tr']), own(2, 'Projeler/2026', 1), own(3, 'Sonra', 0)]);
+  await store.call('setSetting', 'user_folders.offer', { fields: ['from', 'to_cc', 'subject', 'has_attachment', 'size', 'account'], changes: ['place', 'add', 'close', 'pause', 'resume', 'pin'], limits: {}, history_days: 90 });
   while ((await store.call('scanFolderChunk', 500)).more);
 }
-const FOLDERS = createUserFolderSource(store, () => undefined);
+// no server answers here; the filters run over the mail as in the app
+const scanner = new FolderScanner({ store, onChange: () => synced() });
+const FOLDERS = createUserFolderSource(store, () => void scanner.run());
 const withDrafts = new URLSearchParams(globalThis.location.search).get('drafts') === '1';
 const seeded = seed().then(() => (withDrafts ? seedDrafts() : withSends ? seedSends() : withLong ? addLong(LONG) : withFolders ? seedFolders() : undefined));
 Object.assign(globalThis, {

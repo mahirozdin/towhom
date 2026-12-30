@@ -134,7 +134,8 @@ function writeOver<T extends { readonly id: string }>(list: readonly T[], entry:
   return list.some((e) => e.id === entry.id) ? list.map((e) => (e.id === entry.id ? entry : e)) : [...list, entry];
 }
 
-function edit(d: FolderDefinition, removed: readonly Entry[], added: readonly Entry[]): FolderDefinition {
+/** Takes entries out of a filter and puts others in, as the server does with a saved one. */
+export function edit(d: FolderDefinition, removed: readonly Entry[], added: readonly Entry[]): FolderDefinition {
   let next = d;
   for (const e of removed) {
     if ('sender' in e) next = withParts(next, { senders: takeOut(next.senders, e.sender, (s) => sameSender(s, e.sender)) });

@@ -236,7 +236,7 @@ class RuntimeKick {
   readonly kick = (accountId?: string): void => void this.current?.kick(accountId);
 
   /** The user's own folders (P25.05). */
-  readonly kickFolders = (): void => this.current?.kickFolders();
+  readonly kickFolders = (now?: boolean): void => this.current?.kickFolders(now);
 
   /** The numbers of the sidebar change often now (P25.06). */
   readonly filling = (): boolean => this.current?.filling === true;
@@ -707,8 +707,8 @@ export function App({
     runner.kick(accountId);
     openDrafts.changed(); // work was queued: on a public computer it exists only here until it left
   }, [runner, openDrafts]);
-  const kickFolders = useCallback(() => {
-    runner.kickFolders();
+  const kickFolders = useCallback((now?: boolean) => {
+    runner.kickFolders(now);
     openDrafts.changed();
   }, [runner, openDrafts]);
   useEffect(() => {

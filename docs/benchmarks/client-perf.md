@@ -1,6 +1,6 @@
 # Client performance benches
 
-> Last updated: 2026-12-30 — P25.06, P24.03, P24.01, P22.03, P17.26, P17.02 (reference-device run is TODO P17.14)
+> Last updated: 2026-12-30 — P25.08, P25.06, P24.03, P24.01, P22.03, P17.26, P17.02 (reference-device run is TODO P17.14)
 > Source: [performance budget](performance-budget.md) (blueprint §16.1), TODO P11.10/P11.11, E19 in the [acceptance matrix](../quality/acceptance-matrix.md) · Owner of: the client bench scenarios, their setup, the regression gate and its baseline, and the bench numbers measured on the development host
 
 **Question:** with 100,000 messages in the local store, how fast are the warm inbox list, opening a cached and an
@@ -94,6 +94,19 @@ folder, while the scanner of the app runs one filter over all mail. The four are
 - **A hidden tab** gets one turn of `setTimeout(0)` a second (Chromium 156 with a window, measured over 20 s with a bare timer loop): a scan of 100,000 messages takes about 200 s there instead of 4. Longer than five minutes hidden,
   the browser may allow one turn a minute: NOT RUN.
 - **NOT RUN:** a new device on a live mailbox (end of the phase, `live.sh` is started by a person), a phone and Safari (MV-09, MV-10).
+
+### The preview of a filter (P25.08)
+
+Measured once by hand on the development host on 2026-12-30 (load average about 3), not by the gate: Chromium 1248, the mail screen of `apps/client/e2e/harness/workspace.tsx` with 100,000 messages that all have an envelope, half of them a match, the store in
+memory. Six values were typed one after the other into the open filter editor, faster than the pause of 150 ms.
+
+| What | Result | Goal |
+|---|---|---|
+| First number after the last key, the pause included | 215 ms | — |
+| Whole preview over 100,000 messages | 3.6 s | one finished run |
+| Slowest key event / longest gap between two frames | 32 ms / 50 ms | typing never waits over 50 ms |
+
+NOT RUN: Firefox, WebKit, Electron, a phone and OPFS (MV-09, MV-10).
 
 ## Gate
 

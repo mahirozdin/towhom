@@ -5,8 +5,8 @@
 // (`folder_dirty`, by a trigger), and by the scan after a filter changed: from the newest message down, a chunk at a time, each
 // chunk replacing the matches of its own range. A list walks `(folder_id, message)` from its end and stops at the page.
 // The functions run inside the calls of LocalStore; nothing here is a provider action (I-07) and no model runs (I-02).
-import { type FolderDefinition, type MailFacts, evaluate, EMPTY_DEFINITION } from './folderFilter';
-import { ACTIVE_ACCOUNT, IN_USER_FOLDER } from './importance';
+import { type Decider, type FolderDefinition, type MailFacts, evaluate, EMPTY_DEFINITION } from './folderFilter';
+import { ACTIVE_ACCOUNT, IN_SPAM_OR_TRASH, IN_USER_FOLDER } from './importance';
 import { SCREENER_DENIED, SCREENER_WAITING, screenerWaitingBind } from './screener';
 import { KEY_MAX_SECOND, KEY_SLOTS } from './search';
 import { run, type SqlDb, type SqlValue } from './sql';
@@ -54,6 +54,39 @@ export interface FolderScanProgress {
   /** Everything was seen: a count is final, and an empty folder is empty. */
   readonly complete: boolean;
 }
+
+/** One message of the preview of a filter (P25.08). */
+export interface PreviewRow {
+  readonly messageId: string;
+  readonly accountId: string;
+  readonly receivedAt: string;
+  /** The From header, or '' when there is none. */
+  readonly sender: string;
+  readonly subject: string;
+  /** What saving does to it: it comes in, goes out, or stays. */
+  readonly change: 'in' | 'out' | 'stay';
+  /** The entry of the new filter that decided; null: none does, or the user put it here. */
+  readonly by: Decider | null;
+}
+
+/** What saving a filter would do to the messages of one step, the newest first. */
+export interface PreviewChunk {
+  /** Where the next step begins; null after the last one. */
+  readonly next: number | null;
+  /** At most `PREVIEW_ROWS` of each kind. */
+  readonly rows: readonly PreviewRow[];
+  /** In the folder now, by its filter or by hand; after saving it holds `now` + `in` - `out`. */
+  readonly now: number;
+  readonly in: number;
+  readonly out: number;
+  /** Matches in Spam or Trash, and those the user put somewhere else by hand: they do not come in. */
+  readonly blocked: number;
+  readonly byHand: number;
+  /** With the last step: mail is still being read, so more can match. */
+  readonly partial: boolean;
+}
+/** Rows of one kind a step gives back, and a preview holds. */
+export const PREVIEW_ROWS = 100;
 
 /** Filters one step runs together, at most: they share the reading of the messages. */
 const SCAN_TOGETHER = 20;
@@ -244,6 +277,31 @@ export function unreadByFolder(db: SqlDb, screenerSince: string | null, snoozed:
   return Object.fromEntries(rows.map(([id, n]) => [String(id), Number(n)]));
 }
 
+/** A mailbox is still learning which messages it has. */
+const takesSnapshot = (db: SqlDb) => db.selectValue(`SELECT 1 FROM accounts a LEFT JOIN sync_cursors s ON s.account_id = a.account_id
+  WHERE a.connection_state <> 'disabled' AND (s.phase IS NULL OR s.phase = 'snapshot') LIMIT 1`) !== undefined;
+
+/** `[…ROW, in a folder's list, in Spam or Trash, put somewhere by the user, where]` of the messages before `before`, the newest first. */
+export function previewStep(db: SqlDb, screenerSince: string | null, before: number | null, limit: number): unknown[][] {
+  const shown = shownWhere(screenerSince, undefined);
+  return db.selectArrays(`SELECT ${ROW}, ${shown.sql}, ${ACTIVE_ACCOUNT} AND ${IN_SPAM_OR_TRASH}, p.placed, p.folder_id
+    FROM messages m LEFT JOIN message_overlay o ON o.message = m.id LEFT JOIN folder_placements p ON p.message = m.id AND p.placed = 1
+    WHERE m.id < ? ORDER BY m.id DESC LIMIT ?`, [...shown.bind, before ?? Number.MAX_SAFE_INTEGER, limit]);
+}
+
+/** Whether messages still wait for what a filter asks of them; `attachments`: it asks for attachments too. */
+export function mailArrives(db: SqlDb, attachments: boolean): boolean {
+  return takesSnapshot(db) || db.selectValue(`SELECT 1 FROM messages m JOIN accounts a ON a.account_id = m.account_id
+    WHERE a.connection_state <> 'disabled' AND m.envelope_state IN (${attachments ? `${NO_HEADERS}, ${NO_PREVIEW}` : NO_HEADERS}) LIMIT 1`) !== undefined;
+}
+
+/** Sorts one message into the numbers of a preview. `is`: what the new filter says; `was`: whether the one there is takes it. */
+export function previewOf(at: { shown: boolean; blocked: boolean; placed: boolean; here: boolean }, is: { in: boolean; by: Decider | null }, was: boolean): PreviewRow['change'] | 'blocked' | 'byHand' | null {
+  if (!at.shown) return at.blocked && is.in && !at.placed ? 'blocked' : null;
+  if (at.placed) return at.here ? 'stay' : is.in ? 'byHand' : null;
+  return is.in ? (was ? 'stay' : 'in') : was ? 'out' : null;
+}
+
 /**
  * How far each filter is. Seen = the scan passed the message and it has its envelope, or the server has none for it. A filter
  * that asks for attachments (`attachments`) waits for the second envelope step. Not complete while a mailbox takes its snapshot.
@@ -252,9 +310,7 @@ export function scanProgress(db: SqlDb, attachments: ReadonlySet<string>): Folde
   const count = (known: string, from: number) => Number(db.selectValue(`SELECT count(*) FROM messages m
     JOIN accounts a ON a.account_id = m.account_id WHERE a.connection_state <> 'disabled' AND m.id >= ? AND ${known}`, [from]));
   const total = count('1', 0);
-  const pending = db.selectValue(`SELECT 1 FROM accounts a LEFT JOIN sync_cursors s ON s.account_id = a.account_id
-    WHERE a.connection_state <> 'disabled' AND (s.phase IS NULL OR s.phase = 'snapshot') LIMIT 1`) !== undefined
-    || db.selectValue('SELECT 1 FROM folder_dirty LIMIT 1') !== undefined;
+  const pending = takesSnapshot(db) || db.selectValue('SELECT 1 FROM folder_dirty LIMIT 1') !== undefined;
   const seen = new Map<string, number>();
   return db.selectArrays(`SELECT u.folder_id, s.next, s.done FROM user_folders u LEFT JOIN folder_scans s ON s.folder_id = u.folder_id
     WHERE u.shown = 1 ORDER BY u.position`).map(([id, next, finished]) => {

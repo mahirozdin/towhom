@@ -112,7 +112,7 @@ for (const [query, width] of [['', 1280], ['&locale=tr&theme=dark', 1280], ['&lo
     await expect(row.locator('[role="menuitem"]').first()).toBeFocused();
     expect(await serious(page), 'menu').toEqual([]);
     await page.keyboard.press('Escape');
-    for (const item of ['rename', 'look', 'delete']) {
+    for (const item of ['filter', 'rename', 'look', 'delete']) {
       await more.click();
       await row.locator(`[data-menu-item="${item}"]`).click();
       await expect(page.locator('.dialog')).toBeVisible();
@@ -121,6 +121,7 @@ for (const [query, width] of [['', 1280], ['&locale=tr&theme=dark', 1280], ['&lo
       await expect(more).toBeFocused();
     }
     await page.locator('[data-action="folder-new"]').click();
+    await expect(page.locator('#folder-name')).toBeFocused();
     await page.keyboard.press('Enter');
     await expect(page.locator('.field-error')).toBeVisible();
     expect(await serious(page), 'refused').toEqual([]);

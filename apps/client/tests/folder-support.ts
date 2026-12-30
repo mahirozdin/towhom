@@ -92,7 +92,7 @@ export class FakeFolderServer implements UserFolderApi {
     if (!this.online) throw new NotSentError();
     this.lists++;
     return {
-      folders: structuredClone(numbered(this.state)), history_days: 90, fields: ['from'], changes: ['place'],
+      folders: structuredClone(numbered(this.state)), history_days: 90, fields: ['from', 'to_cc', 'subject', 'has_attachment', 'size', 'account'], changes: ['place', 'add', 'close', 'pause', 'resume', 'pin'],
       limits: { folders: 200, pinned: 8, name_characters: 80, definition_bytes: 65536, senders: 500, cards: 16, rows: 8, values: 50 },
     } satisfies UserFolderList;
   };

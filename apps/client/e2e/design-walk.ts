@@ -55,9 +55,37 @@ export async function walk(page: Page, width: number, check: (what: string) => P
     await escape();
     await expect(page.locator('.dialog')).toHaveCount(0);
   }
+  // the editor of a filter (P25.08): what is there, the menu of the fields, the look, every kind of condition, a refused value, the question
+  await menu('filter');
+  await expect(page.locator('.preview-row').first()).toBeVisible();
+  await check('filter editor');
+  await click('.folder-editor [data-action="filter-field"]');
+  await check('filter, fields');
+  await escape();
+  await click('.folder-editor [data-action="folder-look"]');
+  await check('filter, look');
+  await click('.folder-editor [data-action="folder-look"]');
+  for (const field of ['subject', 'has_attachment', 'size', 'account']) {
+    await click('.folder-editor [data-action="add-condition"]');
+    await page.locator(`.folder-editor [data-menu-item="${field}"]`).click();
+  }
+  await click('.folder-editor [data-action="add-except"]');
+  await page.locator('.folder-editor [data-menu-item="from"]').click();
+  await page.locator('.filter-except .value-input').fill(`${'uzunbiradres'.repeat(5)}@${'alan'.repeat(12)}.example, gmail.com, com`);
+  await page.keyboard.press('Enter');
+  await expect(page.locator('.filter-except .field-error')).toBeVisible();
+  await check('filter, many conditions');
+  await escape();
+  await expect(page.locator('[role="alertdialog"]')).toBeVisible();
+  await check('filter, unsaved');
+  await click('[data-action="folder-discard"]');
+  await expect(page.locator('.dialog')).toHaveCount(0);
   await click('.workspace-sidebar [data-action="folder-new"]');
+  await page.locator('#folder-name').fill('Liman');
+  await expect(page.locator('.folder-suggestions')).toBeVisible();
   await check('new folder');
   await escape();
+  await click('[data-action="folder-discard"]');
   await own.locator('.tree-item').click();
   await expect(page.locator('.inbox-row').first()).toBeVisible();
   await check('list of a folder');

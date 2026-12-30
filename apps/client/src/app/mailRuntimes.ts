@@ -141,8 +141,8 @@ export interface MailRuntimes {
    * runtime (P21.02: a mail action was queued there), only that runtime and no pass. Never rejects.
    */
   kick(accountId?: string): Promise<void>;
-  /** Sends what the user did with their folders (P25.05): it was just queued. */
-  kickFolders(): void;
+  /** Sends what the user did with their folders (P25.05): it was just queued. `now`: the user wants no more waiting (P25.08). */
+  kickFolders(now?: boolean): void;
   /** Envelopes are being fetched, or a scan of the user's folders runs (P25.06): the numbers are not final and change often. */
   readonly filling: boolean;
   /** The messages on screen now (P20.08): each account's runtime fills their previews first. */
@@ -532,9 +532,9 @@ export function startMailRuntimes(o: MailRuntimesOptions): MailRuntimes {
     },
     closed,
     kick,
-    kickFolders() {
+    kickFolders(now = false) {
       void scanner?.run();
-      void foldersNow()?.run();
+      void (now ? foldersNow()?.wake() : foldersNow()?.run());
     },
     get filling() {
       return runtimes.some((rt) => rt.fills) || scanner?.running === true;

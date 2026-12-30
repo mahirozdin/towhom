@@ -1,0 +1,391 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// The editor of a folder and its filter (P25.08; docs/product/folders.md, states `editor-1` and `phone#filtre` of the specification):
+// a new folder with suggestions from its name, or one that is there. Left the name and the filter, right what saving would do; on a
+// phone one column over a foot that stays. Nothing is written before Save. Then the name and the look go as settings, the filter as
+// one saved filter with what the user started from; where another device changed the same condition, both stand here until the user
+// chooses. Its own chunk of the mail area.
+import { type FormEvent, type MouseEvent, useEffect, useId, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react';
+import { flushSync } from 'react-dom';
+import { newDraftId } from '../../composer/draftId';
+import { Dialog } from '../../design/controls/Dialog';
+import { Field, FieldError } from '../../design/controls/Field';
+import { IconButton } from '../../design/controls/IconButton';
+import { Notice } from '../../design/controls/Notice';
+import { foldersCss } from '../../design/css/folders';
+import { Icon } from '../../design/Icon';
+import { check, x as cross } from '../../design/icons/entry';
+import { atSign, chevronDown, circlePause, folder as folderIcon, funnel, trash2, type as letters } from '../../design/icons/mail';
+import { installStyles } from '../../design/install';
+import { useT } from '../../i18n/I18nProvider';
+import { type FolderDefinition, EMPTY_DEFINITION, FILTER_FIELDS, FOLDER_LIMITS, definitionText } from '../../store/folderFilter';
+import { type MergeConflict, edit, mergeDefinition } from '../../store/folderOperations';
+import type { MailStoreCaller } from '../../store/mailbox';
+import { type FolderOp, type FolderRefusal, type QueuedFolderOp, type UserFolderView, mergedFilter, readFilter } from '../../store/userFolders';
+import type { FolderOffer, SavedFilter, UserFolderSource } from '../../sync/userFolders';
+import { FilterCards, type FilterAccount } from './FilterCards';
+import { FilterSentence } from './FilterSentence';
+import { type DraftProblem, type FilterDraft, NO_FILTER, changeDraft, definitionOf, draftOf, isBlank, isChanged, previewable, problemOf, typedWord } from './filterDraft';
+import { folderShape } from './folderLook';
+import { type FolderFields, LookChoices } from './FolderNameForm';
+import { useFolderPreview } from './folderPreview';
+import { PreviewCount, PreviewPane, amount, counted } from './PreviewPane';
+import { nameProblem, refusalText } from './refusals';
+import { suggestDomain } from './suggest';
+
+// Before the editor renders: this module is loaded right before it (P22.01).
+installStyles('folders', foldersCss);
+
+export interface FilterEditorProps {
+  store: MailStoreCaller;
+  source: UserFolderSource;
+  /** The folder as it is now; null: a new one, or one that another device deleted meanwhile (`opened`). */
+  folder: UserFolderView | null;
+  /** The folder it was opened for; null: a new one. */
+  opened: UserFolderView | null;
+  /** The saved filters of this folder that wait for the user's answer. */
+  kept: readonly QueuedFolderOp[];
+  /** The mailboxes of the user, in their order. */
+  accounts: readonly FilterAccount[];
+  /** A new value whenever the mail or the folders changed. */
+  version: unknown;
+  /** Does it at once and shows it (`useOwnFolders`). */
+  change(op: FolderOp): Promise<{ refused?: FolderRefusal | undefined }>;
+  /** Something about the folder was saved: the list is read again. */
+  onSaved(): void;
+  onRemove(folder: UserFolderView): void;
+  /** Closes; a folder that was just made opens. */
+  onClose(made?: string): void;
+}
+
+const NEW_FOLDER: FolderFields = { name: '', icon: 'folder', color: 0 };
+const NOW = () => new Date().toISOString();
+const PHONE = '(max-width: 39.9375rem)';
+const media = () => (typeof globalThis.matchMedia === 'function' ? globalThis.matchMedia(PHONE) : null);
+const usePhone = () => useSyncExternalStore((fn) => {
+  const m = media();
+  m?.addEventListener('change', fn);
+  return () => m?.removeEventListener('change', fn);
+}, () => media()?.matches === true);
+
+interface Started {
+  readonly draft: FilterDraft;
+  readonly conflicts: readonly MergeConflict[];
+}
+const parsed = (text: string | undefined): FolderDefinition => (text === undefined ? EMPTY_DEFINITION : readFilter(text)?.definition ?? EMPTY_DEFINITION);
+
+/** What the folder has now with the user's own edits on top; where both changed one condition it has that of the folder, and a question. */
+function start(now: string | undefined, edits: readonly { readonly base: string; readonly definition: string }[]): Started {
+  const base = parsed(now);
+  let definition = base;
+  const conflicts = new Map<string, MergeConflict>();
+  for (const e of edits) {
+    const m = mergeDefinition(parsed(e.base), parsed(e.definition), definition);
+    definition = m.definition;
+    for (const c of m.conflicts) conflicts.set(c.key, c);
+  }
+  return { draft: draftOf(definition, base), conflicts: [...conflicts.values()] };
+}
+
+type Failure = { readonly kind: 'refused'; readonly code: FolderRefusal } | { readonly kind: 'busy'; readonly id: string } | { readonly kind: 'conflict' | 'full' | 'big' };
+
+export function FilterEditor({ store, source, folder, opened, kept, accounts, version, change, onSaved, onRemove, onClose }: FilterEditorProps) {
+  const t = useT();
+  const id = useId();
+  const phone = usePhone();
+  const isNew = opened === null;
+  /** Another device deleted it while the editor is open. */
+  const gone = opened !== null && folder === null;
+  const editable = opened === null || (folder ?? opened).editable;
+  const [first] = useState(() => {
+    const edits = kept.flatMap((q) => (q.op.kind === 'filter' ? [q.op] : []));
+    return start(opened?.definition, editable ? edits : []);
+  });
+  /** The filter the user's changes start from. */
+  const [baseText, setBaseText] = useState(opened?.definition ?? NO_FILTER);
+  const [answers, setAnswers] = useState<readonly string[]>(() => kept.map((q) => q.id));
+  const [draft, dispatch] = useReducer(changeDraft, first.draft);
+  const [conflicts, setConflicts] = useState(first.conflicts);
+  const [fields, setFields] = useState<FolderFields>(() => (opened ? { name: opened.name, icon: opened.icon, color: opened.color } : NEW_FOLDER));
+  const [look, setLook] = useState(false);
+  const [wrongName, setWrongName] = useState<string | null>(null);
+  const [problem, setProblem] = useState<DraftProblem | null>(null);
+  const [failure, setFailure] = useState<Failure | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [leaving, setLeaving] = useState(false);
+  const [offer, setOffer] = useState<FolderOffer | null>(null);
+  const [senders, setSenders] = useState<readonly { address: string; messages: number }[]>([]);
+  const panel = useRef<HTMLFormElement>(null);
+  const closer = useRef<HTMLButtonElement>(null);
+  const busy = useRef(false);
+  useEffect(() => {
+    let live = true;
+    void source.offer().then((o) => { if (live) setOffer(o); }, () => undefined);
+    return () => { live = false; };
+  }, [source]);
+  useEffect(() => {
+    if (!isNew) return undefined;
+    let live = true;
+    void store.call('listSenders').then((s) => { if (live) setSenders(s); }, () => undefined);
+    return () => { live = false; };
+  }, [store, isNew, version]);
+  // the first version of folders has these six; the server's own list came with its folders
+  const offered = offer?.fields ?? FILTER_FIELDS;
+  const canPause = offer?.changes.some((c) => c === 'pause') === true && offer.changes.some((c) => c === 'resume');
+
+  /** When "only new mail" was chosen; Save takes its own moment. */
+  const [since, setSince] = useState(NOW);
+  const definition = useMemo(() => (editable ? definitionOf(draft, since) : parsed(opened?.definition)), [draft, since, editable, opened]);
+  const text = editable ? definitionText(definition) : opened?.definition ?? NO_FILTER;
+  const nowText = folder?.definition;
+  // another device can change the folder meanwhile: the numbers are those of what Save would leave there
+  const asked = useMemo(() => {
+    if (!editable) return text;
+    const wanted = definitionText(previewable(definition));
+    return nowText === undefined ? wanted : mergedFilter({ base: baseText, definition: wanted }, nowText) ?? wanted;
+  }, [text, definition, nowText, baseText, editable]);
+  const preview = useFolderPreview(store, { definition: asked, folder: folder?.folderId ?? null }, version);
+  const shown = useMemo(() => parsed(asked), [asked]);
+
+  const name = fields.name.trim();
+  const options = useMemo(() => {
+    if (!isNew || name === '' || !offered.includes('from') || !offered.includes('subject')) return [];
+    const domain = suggestDomain(name, senders);
+    const words: FilterDraft = { ...draftOf(EMPTY_DEFINITION), cards: [{ key: 'word', id: newDraftId(), window: {}, rows: [{ key: 'word/0', field: 'subject', senders: [], texts: [name], attachment: true, bytes: null, id: 'word', window: {} }] }] };
+    const from = domain && { ...EMPTY_DEFINITION, senders: [{ kind: 'domain' as const, value: domain.domain }] };
+    return [
+      ...(domain && from ? [{ key: 'domain', icon: atSign, title: t('folders.suggest.from', { domain: domain.domain }), hint: t('folders.hint.subdomains'), count: domain.count, draft: draftOf(from, EMPTY_DEFINITION) }] : []),
+      ...(typedWord(name) === null ? [] : [{ key: 'subject', icon: letters, title: t('folders.suggest.subject', { word: name }), hint: null, count: null, draft: words }]),
+      { key: 'none', icon: folderIcon, title: t('folders.suggest.none'), hint: t('folders.suggest.noneHint'), count: null, draft: draftOf(EMPTY_DEFINITION) },
+    ];
+  }, [isNew, name, offered, senders, t]);
+  const word = options.find((o) => o.key === 'subject')?.draft;
+  const wordPreview = useFolderPreview(store, word ? { definition: definitionText(definitionOf(word, since)), folder: null } : null, version);
+  /** Filters are compared without the IDs of their cards, which are made anew. */
+  const bare = (d: FilterDraft) => definitionText(definitionOf({ ...d, earlier: true }, since)).replace(/"id":"[^"]*",?/g, '');
+  const chosen = options.length === 0 ? undefined : options.find((o) => bare(o.draft) === bare(draft) && (o.key !== 'none' || (isBlank(draft) && draft.except.length === 0)));
+
+  const words = (key: string) => accounts.find((a) => a.accountId === key)?.address;
+  const changed = editable && (isChanged(draft, since) || conflicts.length > 0);
+  const dirty = changed || (opened ? fields.name !== opened.name || fields.icon !== opened.icon || fields.color !== opened.color : fields.name !== '');
+  const change1 = (a: Parameters<typeof dispatch>[0]) => {
+    setProblem(null);
+    setFailure(null);
+    if (a.type === 'earlier') setSince(NOW());
+    dispatch(a);
+  };
+  const leave = () => {
+    if (!dirty) return onClose();
+    // the field goes when it loses the focus, and the question gives the focus back to what had it
+    if (document.activeElement?.matches('.value-input')) closer.current?.focus();
+    setLeaving(true);
+  };
+  const refuse = (say: () => void) => {
+    busy.current = false;
+    flushSync(() => {
+      setSaving(false);
+      say();
+    });
+    const at = panel.current?.querySelector<HTMLElement>('[aria-invalid="true"], .filter-question button');
+    (at ?? panel.current?.querySelector<HTMLElement>('.filter-failure button'))?.focus();
+    at?.scrollIntoView?.({ block: 'nearest' });
+  };
+  /** Both sides changed a condition: what the folder has now, with the questions. */
+  const ask = async (mine: { readonly base: string; readonly definition: string }, waiting: readonly string[]) => {
+    const now = (await source.list()).find((f) => f.folderId === opened?.folderId);
+    const next = start(now?.definition, [mine]);
+    refuse(() => {
+      dispatch({ type: 'replace', draft: next.draft });
+      setBaseText(now?.definition ?? NO_FILTER);
+      setConflicts(next.conflicts);
+      setAnswers(waiting);
+      setFailure(null);
+    });
+  };
+  const ended = async (r: SavedFilter, mine: string) => {
+    onSaved();
+    if (r.type === 'done' || r.type === 'later') onClose();
+    else if (r.type === 'conflict') {
+      const op = (await store.call('listFolderOps')).find((q) => q.id === r.id)?.op;
+      await ask(op?.kind === 'filter' ? op : { base: baseText, definition: mine }, [r.id]);
+    } else if (r.type === 'busy') refuse(() => { // it is kept: what follows is a change of it
+      setBaseText(mine);
+      setAnswers([]);
+      dispatch({ type: 'replace', draft: draftOf(parsed(mine)) });
+      setFailure({ kind: 'busy', id: r.id });
+    });
+    else if (r.code === 'conflict') await ask({ base: baseText, definition: mine }, answers);
+    else refuse(() => setFailure({ kind: 'refused', code: r.code }));
+  };
+  const create = async (filter: string) => {
+    const made = newDraftId(); // a UUIDv7, as every ID the client makes
+    const { refused } = await change({ kind: 'create', folder: made, name, icon: fields.icon, color: fields.color, ...(filter === NO_FILTER ? {} : { definition: filter }) });
+    if (refused === undefined) onClose(made);
+    else refuse(() => setWrongName(nameProblem(t, refused, fields.name)));
+  };
+  const save = async (now: FilterDraft) => {
+    const wanted = editable ? definitionOf(now, NOW()) : definition;
+    const mine = editable ? definitionText(wanted) : text;
+    if (conflicts.length > 0) return refuse(() => setFailure({ kind: 'conflict' }));
+    const wrong = editable ? problemOf(now, wanted, new Set(accounts.map((a) => a.accountId))) : null;
+    if (wrong) return refuse(() => {
+      setProblem(wrong);
+      if (wrong.kind === 'senders' || wrong.kind === 'size') setFailure({ kind: wrong.kind === 'senders' ? 'full' : 'big' });
+    });
+    if (opened === null || gone) return create(mine);
+    const set = async (of: Extract<FolderOp, { kind: 'setting' }>['set']) => (await change({ kind: 'setting', folder: opened.folderId, set: of })).refused;
+    const was = folder ?? opened;
+    if (name !== was.name && name !== opened.name) {
+      const refused = await set({ name });
+      if (refused !== undefined) return refuse(() => setWrongName(nameProblem(t, refused, fields.name)));
+    }
+    if (fields.icon !== opened.icon || fields.color !== opened.color) await set({ icon: fields.icon, color: fields.color });
+    if (!editable || (mine === baseText && answers.length === 0)) return onClose();
+    await ended(await source.save({ kind: 'filter', folder: opened.folderId, base: baseText, definition: mine }, answers), mine);
+  };
+  const latest = useRef(draft);
+  useEffect(() => {
+    latest.current = draft;
+  });
+  const guarded = (run: () => Promise<unknown>) => {
+    if (busy.current) return; // a second press of Enter saves nothing twice
+    busy.current = true;
+    setSaving(true);
+    setFailure(null);
+    run().catch(() => refuse(() => setFailure({ kind: 'refused', code: 'unavailable' })));
+  };
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    // what is still typed is a value too; one that cannot be one keeps the focus and its reason
+    const at = document.activeElement;
+    if (at instanceof HTMLInputElement && at.matches('.value-input') && at.value !== '') {
+      flushSync(() => at.blur());
+      const wrong = panel.current?.querySelector<HTMLElement>('.value-input[aria-invalid="true"]');
+      if (wrong) return wrong.focus();
+    }
+    guarded(() => save(latest.current));
+  };
+  /** A press on a button leaves the focus in the field until the click: what is typed must not move the button away. */
+  const holdFocus = (e: MouseEvent) => {
+    if (document.activeElement instanceof HTMLElement && document.activeElement.matches('.value-input') && e.target instanceof Element && e.target.closest('button') !== null) e.preventDefault();
+  };
+  const answer = (c: MergeConflict, mine: boolean) => {
+    setFailure(null);
+    setConflicts((all) => all.filter((o) => o !== c));
+    if (mine) dispatch({ type: 'replace', draft: draftOf(edit(definitionOf({ ...draft, earlier: true }, since), c.theirs, c.mine), draft.base) });
+  };
+  const pause = () => {
+    if (!folder) return;
+    const at = NOW();
+    void change({ kind: 'operation', changes: [folder.pausedAt === null ? { pause: { folder: folder.folderId, at } } : { resume: { folder: folder.folderId } }] })
+      .then(({ refused }) => { if (refused !== undefined) setFailure({ kind: 'refused', code: refused }); }, () => undefined);
+  };
+
+  const { numbers, partial } = preview;
+  const button = saving ? t('folders.form.save')
+    : gone ? t('folders.gone.create')
+    : isNew ? (numbers === null || numbers.in === 0 ? t('folders.form.create') : counted(t, 'folders.save.createWith', numbers.in, partial))
+      : changed && numbers !== null && numbers.in + numbers.out > 0 ? t('folders.save.changes', { in: amount(t, numbers.in, partial), out: amount(t, numbers.out, partial) }) : t('folders.form.save');
+  const said = failure === null ? null
+    : failure.kind === 'refused' ? refusalText(t, failure.code) : failure.kind === 'busy' ? t('folders.wrong.busy') : failure.kind === 'conflict' ? t('folders.wrong.conflict')
+      : failure.kind === 'full' ? t('folders.wrong.full', { limit: FOLDER_LIMITS.max_senders }) : t('folders.wrong.tooBig');
+  const more = folder && !gone ? (
+    <span className="folder-editor-more">
+      {canPause && folder.filtered ? <button type="button" className="btn btn-quiet" data-action="folder-pause" onClick={pause}><Icon of={circlePause} small />{t(folder.pausedAt === null ? 'folders.filter.pause' : 'folders.filter.resume')}</button> : null}
+      <button type="button" className="btn btn-quiet folder-editor-delete" data-action="folder-remove" onClick={() => onRemove(folder)}><Icon of={trash2} small />{t('folders.delete')}</button>
+    </span>
+  ) : null;
+  const count = <PreviewCount preview={preview} isNew={folder === null} className="preview-count" />;
+  return (
+    <>
+      <Dialog title={t(isNew ? 'folders.new' : 'folders.edit')} className="folder-editor" described={false} busy={saving} onClose={leave} actions={(
+        <>
+          {phone ? count : more ?? <p className="filter-hint folder-editor-lives">{t('folders.lives')}</p>}
+          {phone ? null : <button type="button" className="btn btn-secondary" data-action="folder-cancel" disabled={saving} onClick={leave}>{t('folders.form.cancel')}</button>}
+          <button type="submit" form={`${id}-form`} className="btn btn-primary" data-action="folder-save" aria-busy={saving}>{button}</button>
+        </>
+      )}>
+        <IconButton ref={closer} icon={cross} className="folder-editor-close" data-action="folder-close" label={t('folders.close')} tooltip={phone ? 'start' : 'end'} onClick={leave} />
+        <form ref={panel} id={`${id}-form`} className="folder-editor-scroll" onSubmit={submit} onMouseDown={holdFocus} noValidate>
+          <div className="folder-editor-filter">
+            {gone ? <Notice tone="warning">{t('folders.gone')}</Notice> : null}
+            <div className="folder-editor-name">
+              <button type="button" className="folder-editor-look" data-action="folder-look" aria-label={t('folders.look')} aria-expanded={look} onClick={() => setLook((o) => !o)}>
+                <span className="folder-ink" data-ink={fields.color}><Icon of={folderShape(fields.icon)} /></span><Icon of={chevronDown} small />
+              </button>
+              <Field label={t('folders.form.name')} id="folder-name" error={wrongName}>
+                {(input) => (
+                  <input {...input} className="input" type="text" dir="auto" autoComplete="off" {...(isNew ? { 'data-autofocus': '' } : {})} value={fields.name} onChange={(e) => {
+                    setFields({ ...fields, name: e.currentTarget.value });
+                    setWrongName(null);
+                  }} />
+                )}
+              </Field>
+            </div>
+            {look ? <div className="folder-fields"><LookChoices icon={fields.icon} color={fields.color} focus={false} onChange={(l) => setFields({ ...fields, ...l })} /></div> : null}
+            {chosen ? (
+              <div className="folder-suggestions" role="radiogroup" aria-label={t('folders.suggest.title')} onKeyDown={(e) => {
+                // not every browser goes round from the last choice to the first
+                const step = e.key === 'ArrowDown' ? 1 : e.key === 'ArrowUp' ? -1 : 0;
+                const all = [...e.currentTarget.querySelectorAll('input')];
+                const next = all.at((all.indexOf(e.target as HTMLInputElement) + step) % all.length);
+                if (step === 0 || !next) return;
+                e.preventDefault();
+                next.focus();
+                next.click();
+              }}>
+                {options.map((o) => {
+                  const numbersOf = o.key === 'subject' ? wordPreview.numbers : null;
+                  const n = o.count ?? numbersOf?.in ?? null;
+                  return (
+                    <label key={o.key} className="folder-suggestion">
+                      <input type="radio" className="visually-hidden" name={`${id}-suggestion`} data-suggestion={o.key} checked={o === chosen} onChange={() => change1({ type: 'replace', draft: o.draft })} />
+                      <Icon of={o.icon} />
+                      <span className="menu-text"><span dir="auto">{o.title}</span>{o.hint ? <small>{o.hint}</small> : null}</span>
+                      {n === null || o.key === 'none' ? null : <span className="folder-suggestion-count">{counted(t, 'folders.suggest.count', n, wordPreview.partial)}</span>}
+                      {o === chosen ? <Icon of={check} /> : null}
+                    </label>
+                  );
+                })}
+              </div>
+            ) : null}
+            <section className="folder-editor-section" aria-labelledby={`${id}-filter`}>
+              <h3 id={`${id}-filter`}><Icon of={funnel} small />{t('folders.filter.title')}</h3>
+              <FilterSentence definition={definition} accountName={words} />
+              {!editable ? <Notice>{t('folders.newer')}</Notice> : offered.length === 0 ? null : (
+                <>
+                  <FilterCards draft={draft} change={change1} fields={offered} accounts={accounts} problem={problem} conflicts={conflicts} onAnswer={answer} />
+                  <label className="check-row folder-editor-past">
+                    <input type="checkbox" className="checkbox" data-action="earlier-mail" checked={draft.earlier} disabled={isBlank(draft) && draft.except.length === 0 && !changed} onChange={(e) => change1({ type: 'earlier', on: e.currentTarget.checked })} />
+                    <span>{t('folders.past')}<small className="muted">{t('folders.past.hint')}</small></span>
+                  </label>
+                </>
+              )}
+            </section>
+            {phone ? more : null}
+          </div>
+          <section className="folder-editor-preview" aria-label={t('folders.preview')}>
+            {phone ? <h3>{t('folders.preview')}</h3> : count}
+            <PreviewPane preview={preview} definition={shown} isNew={folder === null} accounts={accounts} onRefuse={editable && offered.includes('from') ? (sender, listed) => change1({ type: 'refuse', sender, listed, id: newDraftId() }) : null} />
+          </section>
+          {said === null || failure === null ? null : (
+            <div className="filter-failure">
+              <FieldError id={`${id}-failure`}>{said}</FieldError>
+              {failure.kind === 'busy' ? <button type="button" className="btn btn-secondary" data-action="folder-again" onClick={() => guarded(async () => ended(await source.retry(failure.id), text))}>{t('folders.wrong.again')}</button> : null}
+            </div>
+          )}
+        </form>
+      </Dialog>
+      {leaving ? (
+        <Dialog title={t('folders.unsaved')} role="alertdialog" onClose={() => setLeaving(false)} actions={(
+          <>
+            <button type="button" className="btn btn-secondary" data-autofocus="" data-action="folder-keep" onClick={() => setLeaving(false)}>{t('folders.unsaved.keep')}</button>
+            <button type="button" className="btn btn-danger" data-action="folder-discard" onClick={() => {
+              flushSync(() => setLeaving(false)); // the focus goes back into the editor first, and from there to what opened it
+              onClose();
+            }}>{t('folders.close')}</button>
+          </>
+        )} />
+      ) : null}
+    </>
+  );
+}

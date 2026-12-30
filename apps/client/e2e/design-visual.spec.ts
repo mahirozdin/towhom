@@ -51,6 +51,36 @@ const SCREENS: Screen[] = [
     await expect(page.locator('.mail-list .inbox-row')).toHaveCount(4);
     await page.locator('.folder-row:has([data-user-folder="uf-2"]) [data-action="folder-more"]').click();
   } },
+  // the editor of a filter: a new folder with its first suggestion, and one that is there with every part of a filter (P25.08)
+  { name: 'folder-new', boxes: BOXES, folders: true, async show(page, phone) {
+    if (phone) await press(page, '.list-bar [data-action="boxes"]');
+    await press(page, '[data-action="folder-new"]');
+    await page.locator('#folder-name').fill('Liman');
+    await page.locator('.folder-suggestion', { has: page.locator('[data-suggestion="domain"]') }).click();
+    await expect(page.locator('[data-action="folder-save"]')).toHaveText(/^Oluştur ve \d+ iletiyi al$/);
+  } },
+  { name: 'folder-editor', boxes: BOXES, folders: true, async show(page, phone) {
+    if (phone) await press(page, '.list-bar [data-action="boxes"]');
+    const own = page.locator('.folder-row:has([data-user-folder="uf-1"])');
+    await expect(own.locator('.tree-count')).toHaveText('3');
+    await own.hover();
+    await own.locator('[data-action="folder-more"]').click();
+    await press(page, '[data-menu-item="filter"]');
+    const value = async (text: string) => {
+      await page.locator('.value-input:focus').fill(text);
+      await page.keyboard.press('Enter');
+    };
+    await press(page, '[data-action="add-card"]');
+    await press(page, '[data-menu-item="from"]');
+    await value('liman.example, nordlys.example');
+    await page.locator('[data-action="add-condition"]').last().click();
+    await press(page, '[data-menu-item="subject"]');
+    await value('fatura, makbuz');
+    await press(page, '[data-action="add-except"]');
+    await press(page, '[data-menu-item="subject"]');
+    await value('teklif');
+    await expect(page.locator('[data-action="folder-save"]')).toHaveText(/^Kaydet: \d+ girecek, \d+ çıkacak$/);
+  } },
   { name: 'reading', boxes: BOXES, async show(page) {
     await row(page, 'Sergi').click();
     await loaded(page);

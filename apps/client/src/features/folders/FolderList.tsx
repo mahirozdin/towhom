@@ -5,7 +5,7 @@ import { type FocusEvent, useEffect, useId, useRef, useState } from 'react';
 import { IconButton } from '../../design/controls/IconButton';
 import { Menu, type MenuEntry } from '../../design/controls/Menu';
 import { Icon } from '../../design/Icon';
-import { chevronDown, chevronUp, ellipsis, palette, pencil, plus, trash2 } from '../../design/icons/mail';
+import { chevronDown, chevronUp, ellipsis, funnel, palette, pencil, plus, trash2 } from '../../design/icons/mail';
 import { useT } from '../../i18n/I18nProvider';
 import type { UserFolderView } from '../../store/userFolders';
 import { TreeCount } from '../mail/TreeCount';
@@ -22,6 +22,8 @@ export interface TreeFolder {
 /** What the section can ask for; stable, so that an action on mail does not draw the tree again. */
 export interface FolderCommands {
   add(): void;
+  /** Opens the editor of its filter. */
+  filter(folder: UserFolderView): void;
   rename(folder: UserFolderView): void;
   look(folder: UserFolderView): void;
   /** To this place; 1 is the first. */
@@ -30,12 +32,13 @@ export interface FolderCommands {
 }
 
 /** Room a menu needs under its row, in px; with less it opens above. */
-const MENU_ROOM = 230;
+const MENU_ROOM = 266;
 
 /** What can be done with a folder, in its row and on its page. */
 function folderMenu(t: ReturnType<typeof useT>, folder: UserFolderView, last: number, c: FolderCommands): MenuEntry[] {
   const at = folder.position;
   return [
+    { key: 'filter', label: t(folder.filtered ? 'folders.filter.edit' : 'folders.filter.add'), icon: funnel, onSelect: () => c.filter(folder) },
     { key: 'rename', label: t('folders.rename'), icon: pencil, onSelect: () => c.rename(folder) },
     { key: 'look', label: t('folders.look'), icon: palette, onSelect: () => c.look(folder) },
     ...(at > 1 ? [{ key: 'earlier', label: t('folders.earlier'), icon: chevronUp, onSelect: () => c.move(folder, at - 1) }] : []),

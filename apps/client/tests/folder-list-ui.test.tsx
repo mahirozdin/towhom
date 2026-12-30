@@ -80,10 +80,10 @@ describe('the order of the folders', () => {
       await ui.key('Enter');
     };
     await menu('A');
-    expect(items(ui)).toEqual(['Rename', 'Icon and color', 'Move later', 'Delete folder']);
+    expect(items(ui)).toEqual(['Add filter', 'Rename', 'Icon and color', 'Move later', 'Delete folder']);
     await ui.key('Escape');
     await menu('C');
-    expect(items(ui)).toEqual(['Rename', 'Icon and color', 'Move earlier', 'Delete folder']);
+    expect(items(ui)).toEqual(['Add filter', 'Rename', 'Icon and color', 'Move earlier', 'Delete folder']);
     await act(async () => ui.q('[data-menu-item="earlier"]')?.click());
     await ui.settle();
     expect(ui.names()).toEqual(['A', 'C', 'B']);
@@ -112,7 +112,7 @@ describe('11: the keyboard alone', () => {
     more()?.focus();
     for (const names of [['B', 'A', 'Yeni'], ['B', 'Yeni', 'A']]) {
       await ui.key('Enter');
-      expect(ui.at().textContent).toBe('Rename');
+      expect(ui.at().textContent).toBe('Add filter');
       while (ui.at().dataset['menuItem'] !== 'later') await ui.key('ArrowDown');
       await ui.key('Enter');
       expect([ui.names(), ui.at() === more()]).toEqual([names, true]);

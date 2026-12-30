@@ -1,0 +1,119 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// P25.08 — the editor of a folder's filter on every surface (docs/development/folders/p25-folders-and-filters.md, rows 1, 14 and 19): the real
+// MailWorkspace over the real store Worker (e2e/harness/workspace.tsx, `folders=1`). Chromium, Firefox and WebKit: folders.spec.ts; the
+// Electron shell: folders-electron.spec.ts; all in verify:smoke (playwright.surfaces.config.ts). Expected:
+//   * a folder with the first suggestion takes at most four actions of the keyboard after "+";
+//   * at four widths, in both languages, light and dark, and with text at 150 %: nothing is wider than its box, the foot is in view, axe finds
+//     nothing serious, and the focus stays in the dialog and goes back to what opened it;
+//   * "Don't let in" is reached by keyboard and seen when its row has the focus.
+import AxeBuilder from '@axe-core/playwright';
+import { expect, type Page } from '@playwright/test';
+import { type Scenario, open } from './workspace-support';
+
+// the shell opens no second page, which the other mode of axe asks for
+const WCAG = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'];
+export const serious = async (page: Page) => (await new AxeBuilder({ page }).setLegacyMode().withTags(WCAG).analyze()).violations
+  .filter((v) => v.impact === 'serious' || v.impact === 'critical').map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join(', ')}`);
+
+/** The menu of the first folder, and its filter. */
+export async function openEditor(page: Page): Promise<void> {
+  if (!(await page.locator('.workspace-sidebar').isVisible())) await page.locator('[data-action="boxes"], [data-action="toggle-sidebar"]').filter({ visible: true }).first().click();
+  const more = page.locator('.folder-row').first().locator('[data-action="folder-more"]');
+  await more.focus();
+  await page.keyboard.press('Enter');
+  await page.locator('[data-menu-item="filter"]').click();
+  await expect(page.locator('.folder-editor')).toBeVisible();
+}
+
+/** What is wrong with the dialog as it stands. */
+const faults = (page: Page) => page.evaluate(() => {
+  const out: string[] = [];
+  const dialog = document.querySelector<HTMLElement>('.folder-editor');
+  if (!dialog) return ['no dialog'];
+  if (document.documentElement.scrollWidth > innerWidth) out.push(`the page is ${document.documentElement.scrollWidth} px wide`);
+  for (const s of ['.folder-editor', '.folder-editor-scroll', '.folder-editor-filter', '.folder-editor-preview', '.filter-card', '.preview-list', '.dialog-actions']) {
+    for (const el of document.querySelectorAll<HTMLElement>(`.folder-editor ${s}, ${s}.folder-editor`)) if (el.scrollWidth > el.clientWidth + 1) out.push(`${s} holds ${el.scrollWidth} px in ${el.clientWidth}`);
+  }
+  const foot = dialog.querySelector<HTMLElement>('.dialog-actions [data-action="folder-save"]')?.getBoundingClientRect();
+  if (!foot || foot.top < 0 || foot.bottom > innerHeight + 1 || foot.right > innerWidth + 1) out.push('the foot is not in view');
+  return out;
+});
+
+export const SCENARIOS: Scenario[] = [
+  {
+    name: 'a new folder by keyboard alone: name, first suggestion, Create, in four actions after "+"',
+    run: async (page, url) => {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      const errors = await open(page, url('?folders=1'));
+      await page.locator('[data-action="folder-new"]').focus();
+      await page.keyboard.press('Enter');
+      await expect(page.locator('#folder-name')).toBeFocused();
+      await page.keyboard.type('Example'); // 1
+      await expect(page.locator('[data-suggestion="domain"]')).toBeAttached();
+      await page.keyboard.press('Tab'); // 2
+      await expect(page.locator('[data-suggestion="none"]')).toBeFocused();
+      await page.keyboard.press('ArrowDown'); // 3: round to the first
+      await expect(page.locator('[data-suggestion="domain"]')).toBeChecked();
+      await expect(page.locator('[data-action="folder-save"]')).toHaveText(/^Create and take in (at least )?\d+ messages?$/);
+      await page.keyboard.press('Enter'); // 4
+      await expect(page.locator('.folder-editor')).toHaveCount(0);
+      await expect(page.locator('#workspace-list-title')).toHaveText('Example');
+      await expect(page.locator('#workspace-list-title')).toBeFocused();
+      await expect(page.locator('.inbox-row').first()).toBeVisible();
+      expect(errors).toEqual([]);
+    },
+  },
+  {
+    name: '"Don\'t let in" by Tab and Enter: hidden until its row has the focus; the row then goes out and keeps it',
+    run: async (page, url) => {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      const errors = await open(page, url('?folders=1'));
+      await openEditor(page);
+      const row = page.locator('.preview-row').first();
+      const refuse = row.locator('[data-action="refuse-sender"]');
+      await page.mouse.move(0, 0);
+      await expect(refuse).toHaveCSS('opacity', '0');
+      await refuse.focus();
+      await expect(refuse).toHaveCSS('opacity', '1');
+      await page.keyboard.press('Enter');
+      await expect(row).toHaveAttribute('data-change', 'out');
+      await expect(row).toBeFocused();
+      await expect(row.locator('.preview-mark')).toBeVisible();
+      await page.keyboard.press('Tab');
+      await expect(page.locator('.preview-row').nth(1).locator('[data-action="refuse-sender"]')).toBeFocused();
+      expect(errors).toEqual([]);
+    },
+  },
+  ...(['en', 'tr'] as const).map((locale, i): Scenario => ({
+    name: `1440, 1024, 800 and 390 px in ${locale}: no overflow, the foot in view, axe clean, the focus inside and back`,
+    run: async (page, url) => {
+      for (const [n, [width, height]] of ([[1440, 900], [1024, 768], [800, 700], [390, 844]] as const).entries()) {
+        await page.setViewportSize({ width, height });
+        const errors = await open(page, url(`?folders=1&locale=${locale}&textScale=${n % 2 === i ? '1.5' : '1'}${n > 1 ? '&theme=dark' : ''}`));
+        await openEditor(page);
+        await expect(page.locator('.preview-row').first()).toBeAttached();
+        const at = `${width} ${locale}`;
+        expect(await faults(page), at).toEqual([]);
+        for (const [add, field] of [['add-condition', 'subject'], ['add-except', 'subject'], ['add-card', 'from']] as const) {
+          await page.locator(`.folder-editor [data-action="${add}"]`).last().click();
+          const menu = await page.locator('.folder-editor .menu').boundingBox();
+          expect((menu?.x ?? -1) >= 0 && (menu?.x ?? 0) + (menu?.width ?? 0) <= width, `${at} ${add}`).toBe(true);
+          await page.locator(`.folder-editor [data-menu-item="${field}"]`).click();
+          await expect(page.locator('.folder-editor .value-input:focus')).toBeVisible();
+          await page.keyboard.type(field === 'subject' ? 'Donaudampfschifffahrtsgesellschaftskapitän' : `${'uzun-bir-ad'.repeat(5)}@firma.example`);
+          await page.keyboard.press('Enter');
+        }
+        expect(await faults(page), `${at}, many conditions`).toEqual([]);
+        expect(await serious(page), at).toEqual([]);
+        for (let k = 0; k < 40; k++) await page.keyboard.press('Tab');
+        expect(await page.evaluate(() => document.querySelector('.folder-editor')?.contains(document.activeElement)), at).toBe(true);
+        await page.keyboard.press('Escape');
+        await expect(page.locator('[data-action="folder-keep"]')).toBeFocused();
+        await page.locator('[data-action="folder-discard"]').click();
+        await expect(page.locator('.folder-editor')).toHaveCount(0);
+        await expect(page.locator('.folder-row').first().locator('[data-action="folder-more"]')).toBeFocused();
+        expect(errors).toEqual([]);
+      }
+    },
+  })),
+];

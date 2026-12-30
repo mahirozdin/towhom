@@ -1,6 +1,6 @@
 # Sync and message operations
 
-> Last updated: 2026-12-30 — P25.07, P25.06, P25.05, P25.04, P24.05, P24.02, P23.18, P23.17, P22.45, P22.39, P23.06, P22.36, P22.34, P22.33, P22.32, P20.31, P20 root cause
+> Last updated: 2026-12-30 — P25.08, P25.07, P25.06, P25.05, P25.04, P24.05, P24.02, P23.18, P23.17, P22.45, P22.39, P23.06, P22.36, P22.34, P22.33, P22.32, P20.31, P20 root cause
 > Source: blueprint §8.1–§8.6 · Owner of: the two sync planes, initial and delta sync, jobs/idempotency, offline commands and conflicts, sending/scheduled send/snooze, local cache/search/threading/attachments
 
 Related decisions: [ADR-0006 canonical IDs, threading, draft and sync protocol](../adr/0006-canonical-ids-threading-sync-protocol.md) ·
@@ -266,7 +266,9 @@ What the user does with folders waits in `pending_folder_ops`, the one queue for
 - **`409` on a saved filter:** the list is read, `mergeDefinition` puts the change on top of it, and it goes under a new key; at most three tries in one run. The same merge runs before the first
   try, so an entry that another device added is never written over. Where both changed one entry (case 10b), `conflict` is set: the edit stays sealed, the server's filter counts, the operations
   behind it go on. It ends with the user's answer or with the folder.
-- **Tests:** `apps/client/tests/folder-store.test.ts` (with the operations of the contract's scenarios), `apps/client/tests/folder-sync.test.ts`.
+- **The answer (P25.08):** the editor opens with the kept edit merged onto what the folder has now, and asks at each condition both changed. Its save is a new entry with the folder's present filter as `base`; in the same transaction the entries it
+  answers leave the queue (`enqueueFolderOp(op, answers)`). While the editor stands open it hears the outcome (`UserFolderSource.save`): done, later (no connection), a question, or changed three times in a row; `retry` wakes the queue.
+- **Tests:** `apps/client/tests/folder-store.test.ts` (with the operations of the contract's scenarios), `apps/client/tests/folder-sync.test.ts`, `apps/client/tests/app-filter-editor.test.tsx` (case 10b on the screen).
 
 ### Reconciliation
 

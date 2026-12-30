@@ -93,8 +93,8 @@ export interface MailAreaProps {
   hints?: MailHints;
   /** P20.05: runs the mail runtimes now (a Send was queued); P21.02: with an account ID, that mailbox's (a mail action). */
   kick?(accountId?: string): void;
-  /** P25.05: sends what the user did with their folders (it was just queued). */
-  kickFolders?(): void;
+  /** P25.05: sends what the user did with their folders (it was just queued); `now`: also what waits for its next try (P25.08). */
+  kickFolders?(now?: boolean): void;
   /** P25.07: what the server did with it. */
   folderResults?: FolderResults;
   /** P20.08: told which messages are on screen, the open one first (their previews are fetched first). */
@@ -162,7 +162,7 @@ export function MailArea({ shell, api, organizationId, store, features, refreshK
     };
   }, [api, organizationId, canPush, surface, publicComputer, identities, classification, hints]);
   const withFolders = offers({ features }, 'user_folders');
-  const folders = useMemo(() => (withFolders ? createUserFolderSource(store, () => kickFolders?.(), publicComputer ? undefined : askToKeepStorage(store, surface), folderResults) : undefined),
+  const folders = useMemo(() => (withFolders ? createUserFolderSource(store, () => kickFolders?.(), publicComputer ? undefined : askToKeepStorage(store, surface), folderResults, () => kickFolders?.(true)) : undefined),
     [store, withFolders, kickFolders, publicComputer, surface, folderResults]);
   const actions = useMemo<WorkspaceActions>(() => ({ onQueued: (accountIds) => accountIds.forEach((id) => kick?.(id)) }), [kick]);
   const commands = useMemo<WorkspaceCommands>(() => {

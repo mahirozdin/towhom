@@ -12,7 +12,7 @@ export interface RowAccount {
   index: number;
 }
 
-export function rowAccounts(accounts: readonly MailboxAccount[], labels: ReadonlyMap<string, string>): Map<string, RowAccount> {
+export function rowAccounts(accounts: readonly Pick<MailboxAccount, 'accountId' | 'providerPreset'>[], labels: ReadonlyMap<string, string>): Map<string, RowAccount> {
   const all = accounts.map((a, index) => {
     const label = labels.get(a.accountId) ?? a.providerPreset;
     return { id: a.accountId, label, index, before: /^(.+)@/.exec(label)?.[1] ?? label };

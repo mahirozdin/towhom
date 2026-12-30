@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// The small dialogs of a folder (P25.07): a new one with name, icon and colour, its name, its look, and the question before it is
-// deleted. The filter has an editor of its own (P25.08), which takes the place of the dialog for a new folder.
+// The small dialogs of a folder (P25.07): its name, its look, and the question before it is deleted. A new folder is made in the
+// editor of its filter (P25.08, FilterEditor.tsx).
 import { type FormEvent, useId, useRef, useState } from 'react';
 import { Dialog } from '../../design/controls/Dialog';
 import { Field, refuseForm } from '../../design/controls/Field';
@@ -16,9 +16,37 @@ export interface FolderFields {
   color: number;
 }
 
+/** The twelve icons and the colours, each a named choice. `focus`: the chosen icon takes the focus of the dialog. */
+export function LookChoices({ icon: chosen, color: ink, focus, onChange }: { icon: string; color: number; focus: boolean; onChange(look: { icon: string } | { color: number }): void }) {
+  const t = useT();
+  const id = useId();
+  return (
+    <>
+      <fieldset className="folder-choices" data-choice="icon">
+        <legend>{t('folders.form.icon')}</legend>
+        {FOLDER_ICONS.map((icon) => (
+          <label key={icon} className="folder-choice" title={t(`folders.icon.${icon}`)}>
+            <input type="radio" className="visually-hidden" name={`${id}-icon`} value={icon} aria-label={t(`folders.icon.${icon}`)} {...(focus && chosen === icon ? { 'data-autofocus': '' } : {})} checked={chosen === icon} onChange={() => onChange({ icon })} />
+            <span className="folder-ink" data-ink={ink}><Icon of={folderShape(icon)} /></span>
+          </label>
+        ))}
+      </fieldset>
+      <fieldset className="folder-choices" data-choice="color">
+        <legend>{t('folders.form.color')}</legend>
+        {FOLDER_COLORS.map((color) => (
+          <label key={color} className="folder-choice" title={t(`folders.color.${color}`)}>
+            <input type="radio" className="visually-hidden" name={`${id}-color`} value={color} aria-label={t(`folders.color.${color}`)} checked={ink === color} onChange={() => onChange({ color })} />
+            <span className="folder-ink folder-swatch" data-ink={color} />
+          </label>
+        ))}
+      </fieldset>
+    </>
+  );
+}
+
 export interface FolderNameFormProps {
-  /** `create` has all fields, `rename` the name, `look` the icon and the colour. */
-  mode: 'create' | 'rename' | 'look';
+  /** `rename` has the name, `look` the icon and the colour. */
+  mode: 'rename' | 'look';
   initial: FolderFields;
   /** Why it was refused; null closes the dialog (the caller does). */
   onSave(fields: FolderFields): Promise<FolderRefusal | null>;
@@ -44,12 +72,12 @@ export function FolderNameForm({ mode, initial, onSave, onClose }: FolderNameFor
       if (refused !== null) refuse(refused);
     }, () => refuse('unavailable'));
   };
-  const title = mode === 'create' ? t('folders.new') : mode === 'rename' ? t('folders.form.rename', { folder: initial.name }) : t('folders.form.look', { folder: initial.name });
+  const title = mode === 'rename' ? t('folders.form.rename', { folder: initial.name }) : t('folders.form.look', { folder: initial.name });
   return (
     <Dialog title={title} described={false} onClose={onClose} actions={(
       <>
         <button type="button" className="btn btn-secondary" data-action="folder-cancel" onClick={onClose}>{t('folders.form.cancel')}</button>
-        <button type="submit" form={`${id}-form`} className="btn btn-primary" data-action="folder-save">{t(mode === 'create' ? 'folders.form.create' : 'folders.form.save')}</button>
+        <button type="submit" form={`${id}-form`} className="btn btn-primary" data-action="folder-save">{t('folders.form.save')}</button>
       </>
     )}>
       <form id={`${id}-form`} className="folder-fields" onSubmit={submit} noValidate>
@@ -64,29 +92,9 @@ export function FolderNameForm({ mode, initial, onSave, onClose }: FolderNameFor
           </Field>
         )}
         {mode === 'rename' ? null : (
-          <>
-            <fieldset className="folder-choices" data-choice="icon">
-              <legend>{t('folders.form.icon')}</legend>
-              {FOLDER_ICONS.map((icon) => (
-                <label key={icon} className="folder-choice" title={t(`folders.icon.${icon}`)}>
-                  <input type="radio" className="visually-hidden" name={`${id}-icon`} value={icon} aria-label={t(`folders.icon.${icon}`)} {...(mode === 'look' && initial.icon === icon ? { 'data-autofocus': '' } : {})} checked={fields.icon === icon} onChange={() => setFields({ ...fields, icon })} />
-                  <span className="folder-ink" data-ink={fields.color}><Icon of={folderShape(icon)} /></span>
-                </label>
-              ))}
-            </fieldset>
-            <fieldset className="folder-choices" data-choice="color">
-              <legend>{t('folders.form.color')}</legend>
-              {FOLDER_COLORS.map((color) => (
-                <label key={color} className="folder-choice" title={t(`folders.color.${color}`)}>
-                  <input type="radio" className="visually-hidden" name={`${id}-color`} value={color} aria-label={t(`folders.color.${color}`)} checked={fields.color === color} onChange={() => setFields({ ...fields, color })} />
-                  <span className="folder-ink folder-swatch" data-ink={color} />
-                </label>
-              ))}
-            </fieldset>
-          </>
+          <LookChoices icon={fields.icon} color={fields.color} focus={mode === 'look'} onChange={(look) => setFields({ ...fields, ...look })} />
         )}
         {mode === 'look' && problem ? <p className="field-error" role="alert">{problem}</p> : null}
-        {mode === 'create' ? <p className="field-hint">{t('folders.lives')}</p> : null}
       </form>
     </Dialog>
   );

@@ -43,6 +43,8 @@ export interface MenuProps {
   placement?: MenuPlacement;
   /** A line over the entries, when the button does not say what they are for. */
   caption?: string | undefined;
+  /** A line under the entries: what the menu does not offer, and why. */
+  note?: string | undefined;
   /** Hooks for tests, on the menu. */
   data?: Readonly<Record<`data-${string}`, string>>;
 }
@@ -51,7 +53,7 @@ export function Menu({ open, ...panel }: MenuProps) {
   return open ? <MenuPanel {...panel} /> : null;
 }
 
-function MenuPanel({ onClose, opener, label, entries, placement = 'start', caption, data }: Omit<MenuProps, 'open'>) {
+function MenuPanel({ onClose, opener, label, entries, placement = 'start', caption, note, data }: Omit<MenuProps, 'open'>) {
   const panel = useRef<HTMLDivElement>(null);
   const items = () => [...(panel.current?.querySelectorAll<HTMLElement>('[role^="menuitem"]:not(:disabled)') ?? [])];
   useFocusReturn(panel, opener);
@@ -107,6 +109,7 @@ function MenuPanel({ onClose, opener, label, entries, placement = 'start', capti
           {entry.checked || entry.toggled ? <Icon of={check} /> : null}
         </button>
       )))}
+      {note ? <div role="presentation" className="menu-caption menu-note">{note}</div> : null}
     </div>
   );
 }

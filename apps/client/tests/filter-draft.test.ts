@@ -1,0 +1,286 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// P25.08 rows 3, 5, 7, 8 and 15: the unsaved filter of the editor. Expected values come from docs/product/folders.md ("The filter")
+// and the specification (docs/development/folders/p25-folders-and-filters.md), never from the code.
+import { readFileSync } from 'node:fs';
+import { describe, expect, it } from 'vitest';
+import {
+  type DraftAction, type FilterDraft, changeDraft, definitionOf, draftOf, fieldsFor, isBlank, isChanged, problemOf, takeText, typedSender,
+} from '../src/features/folders/filterDraft';
+import { type FolderDefinition, EMPTY_DEFINITION, definitionText, evaluate, mailFacts, parseDefinition, validateDefinition } from '../src/store/folderFilter';
+
+const T = '2026-12-29T09:20:00Z';
+const id = (n: number) => `0193d3c2-7a10-7000-8000-${String(n).padStart(12, '0')}`;
+const ACC = id(1);
+const ACCOUNTS = new Set([ACC]);
+const filter = (over: Partial<FolderDefinition>): FolderDefinition => ({ ...EMPTY_DEFINITION, ...over });
+const address = (value: string) => ({ kind: 'address' as const, value });
+const domain = (value: string) => ({ kind: 'domain' as const, value });
+const S = 'ayse@firma.example';
+
+/** The editor without its screen: what the user types goes into the last row that is named. */
+function editor(from: FolderDefinition = EMPTY_DEFINITION) {
+  let draft: FilterDraft = draftOf(from);
+  let made = 100;
+  const e = {
+    get draft() { return draft; },
+    does(a: DraftAction) { draft = changeDraft(draft, a); },
+    card: (i = 0) => draft.cards[i] ?? (() => { throw new Error(`no card ${i}`); })(),
+    type(row: { key: string } | undefined, text: string) {
+      const taken = takeText(draft, row?.key ?? '', text);
+      e.does({ type: 'values', row: row?.key ?? '', senders: taken.senders, texts: taken.texts });
+      return taken;
+    },
+    row(field: 'from' | 'to_cc' | 'subject' | 'size', card: string | null = e.card().key) { e.does({ type: 'row', card, field, id: id(++made) }); },
+    is: (now = T) => definitionOf(draft, now, () => id(++made)),
+    refused: (now = T) => problemOf(draft, e.is(now), ACCOUNTS),
+  };
+  return e;
+}
+const accepted = (d: FolderDefinition) => expect(validateDefinition(definitionText(d), ACCOUNTS)).toBeNull();
+
+describe('a filter goes into the editor and comes out as it was', () => {
+  const file = JSON.parse(readFileSync(new URL('../../../contracts/folder-schema/examples/matches.v1.json', import.meta.url), 'utf8')) as { cases: { name: string; definition: unknown }[] };
+  const known = file.cases.flatMap((c) => { const p = parseDefinition(JSON.stringify(c.definition)); return p.editable ? [[c.name, p] as const] : []; });
+  it.each(known)('%s', (_, { definition, text }) => {
+    const draft = draftOf(definition);
+    expect(definitionText(definitionOf(draft, T))).toBe(text);
+    expect(definitionText(definitionOf({ ...draft, earlier: false }, T))).toBe(text); // nothing changed, so nothing gets a date
+    expect(isChanged(draft, T)).toBe(false);
+  });
+  it('the file has definitions to try', () => expect(known.length).toBeGreaterThan(20));
+});
+
+describe('3: a card with only a "From" row is the list', () => {
+  it('list, card, list again; never a card with only senders', () => {
+    const e = editor();
+    e.type(e.card().rows[0], 'firma.example');
+    expect(e.is()).toEqual(filter({ senders: [domain('firma.example')] }));
+    e.row('subject');
+    expect(e.is(), 'an unfinished row changes nothing').toEqual(filter({ senders: [domain('firma.example')] }));
+    e.type(e.card().rows[1], 'fatura');
+    const { senders, cards } = e.is();
+    expect([senders, cards.map((c) => c.rows)]).toEqual([[], [[{ field: 'from', any: [domain('firma.example')] }, { field: 'subject', any: ['fatura'] }]]]);
+    accepted(e.is());
+    e.does({ type: 'drop', row: e.card().rows[1]?.key ?? '' });
+    expect(e.is()).toEqual(filter({ senders: [domain('firma.example')] }));
+  });
+  it('two groups with only senders are one list, each sender once', () => {
+    const e = editor();
+    e.type(e.card().rows[0], S);
+    e.does({ type: 'card', field: 'from', id: id(50) });
+    e.type(e.card(1).rows[0], `${S}, mehmet@firma.example`);
+    expect(e.is()).toEqual(filter({ senders: [address(S), address('mehmet@firma.example')] }));
+  });
+  it('two "From" rows of one card keep whom both name', () => {
+    const card = { id: id(9), rows: [{ field: 'from' as const, any: [domain('firma.example')] }, { field: 'from' as const, any: [address(S), address('can@baska.example')] }, { field: 'subject' as const, any: ['x'] }] };
+    const e = editor(filter({ cards: [card] }));
+    e.does({ type: 'drop', row: e.card().rows[2]?.key ?? '' });
+    expect(e.is()).toEqual(filter({ senders: [address(S)] }));
+  });
+  it('senders with times of their own get a card for each time', () => {
+    const e = editor(filter({ senders: [address(S), { ...domain('firma.example'), before: T }] }));
+    e.row('subject');
+    e.type(e.card().rows[1], 'fatura');
+    const { cards, senders } = e.is();
+    expect(senders).toEqual([]);
+    expect(cards.map(({ before, rows }) => [before, rows[0]])).toEqual([[undefined, { field: 'from', any: [address(S)] }], [T, { field: 'from', any: [domain('firma.example')] }]]);
+    accepted(e.is());
+  });
+  it('removing the last row removes the card; the filter may end empty', () => {
+    const e = editor(filter({ senders: [address(S)] }));
+    e.does({ type: 'drop', row: e.card().rows[0]?.key ?? '' });
+    expect([isBlank(e.draft), e.is(), e.refused(), isChanged(e.draft, T)]).toEqual([true, EMPTY_DEFINITION, null, true]);
+    // what is typed into the empty row that is left is a filter that the server takes, as a card too
+    e.type(e.card().rows[0], S);
+    e.row('subject');
+    e.type(e.card().rows[1], 'x');
+    accepted(e.is());
+  });
+});
+
+describe('5: what is typed', () => {
+  it.each([
+    ['Ayşe <ayse@firma.example>', address(S)], ['"Yılmaz, Ayşe" <AYSE@Firma.Example>', address(S)], ['mailto:ayse@firma.example', address(S)],
+    ['@firma.example', domain('firma.example')], ['https://firma.example/x', domain('firma.example')], ['http://firma.example:8080/a@b', domain('firma.example')],
+    ['bücher.example', domain('xn--bcher-kva.example')],
+    ['com', null], ['a@', null], ['😀', null], [`${'a'.repeat(300)}.example`, null], ['', null], ['https://', null],
+  ])('%s', (text, sender) => expect(typedSender(text)).toEqual(sender));
+
+  it('empty is dropped, a wrong one stays in the field, one twice is one, 40 at once are 40', () => {
+    const e = editor();
+    const from = () => e.card().rows[0];
+    expect(e.type(from(), '  ')).toMatchObject({ left: '', why: null, senders: [] });
+    expect(e.type(from(), 'com')).toMatchObject({ left: 'com', why: 'sender' });
+    expect(e.type(from(), 'a@')).toMatchObject({ left: 'a@', why: 'sender' });
+    expect(e.type(from(), `${S}, com; AYSE@firma.example`)).toMatchObject({ left: 'com', why: 'sender' });
+    expect(from()?.senders).toEqual([address(S)]);
+    expect(e.type(from(), S)).toMatchObject({ left: '', why: null, senders: [] });
+    const forty = Array.from({ length: 40 }, (_, i) => `k${i}@firma.example`);
+    for (const between of [', ', '\n', ' ']) {
+      const other = editor();
+      expect(other.type(other.card().rows[0], forty.join(between))).toMatchObject({ left: '', why: null });
+      expect(other.is().senders.map((s) => s.value)).toEqual(forty);
+    }
+  });
+  it('words of a subject: as typed, once whatever the case; a lone accent is none', () => {
+    const e = editor();
+    e.row('subject');
+    const subject = () => e.card().rows[1];
+    expect(e.type(subject(), 'FATURA, fatura,  Güvenlik   uyarısı , 😀')).toMatchObject({ left: '', why: null });
+    expect(subject()?.texts).toEqual(['FATURA', 'Güvenlik uyarısı', '😀']);
+    expect(e.type(subject(), '\u0301')).toMatchObject({ why: 'text' });
+    expect(e.type(subject(), 'x'.repeat(300))).toMatchObject({ left: '', why: null });
+    expect(e.type(subject(), Array.from({ length: 60 }, (_, i) => `w${i}`).join())).toMatchObject({ why: 'values' });
+    expect(subject()?.texts).toHaveLength(50);
+  });
+  it('a word is found in a subject whatever its case (row 4)', () => {
+    const e = editor();
+    e.row('subject');
+    e.type(e.card().rows[1], 'FATURA');
+    e.does({ type: 'drop', row: e.card().rows[0]?.key ?? '' });
+    expect(evaluate(e.is(), mailFacts({ accountId: ACC, receivedAt: T, from: S, subject: 'Faturanız hazır' })).in).toBe(true);
+  });
+  it('a row without a value cannot be saved', () => {
+    const e = editor(filter({ senders: [address(S)] }));
+    e.row('size');
+    expect(e.refused()).toEqual({ kind: 'empty', row: id(101) });
+    e.does({ type: 'size', row: id(101), bytes: 5_000_000 });
+    expect(e.refused()).toBeNull();
+    expect(e.is().cards[0]?.rows[1]).toEqual({ field: 'size', larger_than: 5_000_000 });
+  });
+  it('people stay when the field asks for other people; a second "From" in one card is not offered', () => {
+    const e = editor(filter({ senders: [address(S)] }));
+    e.does({ type: 'field', row: e.card().rows[0]?.key ?? '', field: 'to_cc' });
+    expect(e.is().cards.map((c) => c.rows)).toEqual([[{ field: 'to_cc', any: [address(S)] }]]);
+    e.does({ type: 'field', row: e.card().rows[0]?.key ?? '', field: 'subject' });
+    expect(e.card().rows[0]).toMatchObject({ senders: [], texts: [] });
+    const all = ['from', 'to_cc', 'subject', 'has_attachment', 'size', 'account'];
+    const from = draftOf(filter({ senders: [address(S)] })).cards[0]?.rows ?? [];
+    expect(fieldsFor(from, all, false)).toEqual(all.slice(1));
+    expect(fieldsFor(from, ['from', 'newsletter'], false)).toEqual([]);
+  });
+});
+
+describe('7, 8: what cannot be saved', () => {
+  it('7: a value in the filter and under Except, at both rows', () => {
+    const e = editor(filter({ senders: [address(S)] }));
+    e.does({ type: 'row', card: null, field: 'from', id: id(60) });
+    e.type(e.draft.except[0], S);
+    expect(e.refused()).toEqual({ kind: 'both', value: S, rows: [e.card().rows[0]?.key, id(60)] });
+    // the domain beside an address of it is no contradiction: the address counts
+    const f = editor(filter({ senders: [address(S)] }));
+    f.does({ type: 'row', card: null, field: 'from', id: id(61) });
+    f.type(f.draft.except[0], 'firma.example');
+    expect(f.refused()).toBeNull();
+  });
+  it('8: the 501st sender stays in the field; Except counts too', () => {
+    const e = editor(filter({ senders: Array.from({ length: 499 }, (_, i) => address(`k${i}@firma.example`)), except: { senders: [address('x@firma.example')], rows: [] } }));
+    expect(e.refused()).toBeNull();
+    expect(e.type(e.card().rows[0], 'bir@daha.example')).toMatchObject({ left: 'bir@daha.example', why: 'full', senders: [] });
+    expect(e.is().senders).toHaveLength(499);
+    e.does({ type: 'remove', row: e.card().rows[0]?.key ?? '', index: 0 });
+    expect(e.type(e.card().rows[0], 'bir@daha.example, iki@daha.example')).toMatchObject({ left: 'iki@daha.example', why: 'full' });
+    expect(e.is().senders).toHaveLength(499);
+  });
+  it('an account the user has no longer', () => {
+    const e = editor(filter({ cards: [{ id: id(9), rows: [{ field: 'account', any: [id(77)] }] }] }));
+    expect(e.refused()).toEqual({ kind: 'account', row: `${id(9)}/0` });
+  });
+});
+
+describe('15: earlier mail off', () => {
+  const later = (e: ReturnType<typeof editor>) => {
+    e.does({ type: 'earlier', on: false });
+    return e.is();
+  };
+  it('a new filter counts from T on', () => {
+    const e = editor();
+    e.type(e.card().rows[0], S);
+    e.does({ type: 'row', card: null, field: 'subject', id: id(60) });
+    e.type(e.draft.except[0], 'özet');
+    expect(later(e)).toEqual({ version: 1, senders: [{ ...address(S), after: T }], cards: [], except: { senders: [], rows: [{ id: id(60), after: T, field: 'subject', any: ['özet'] }] } });
+  });
+  it('a changed card ends at T, the new one starts at T', () => {
+    const rows = [{ field: 'subject' as const, any: ['fatura'] }];
+    const e = editor(filter({ cards: [{ id: id(9), rows }] }));
+    e.type(e.card().rows[0], 'makbuz');
+    const { cards } = later(e);
+    expect(cards).toEqual([{ id: id(9), before: T, rows }, { id: cards[1]?.id, after: T, rows: [{ field: 'subject', any: ['fatura', 'makbuz'] }] }]);
+    expect(cards[1]?.id).not.toBe(id(9));
+    accepted(e.is());
+  });
+  it('before T nothing changes and from T on everything does, whatever was done', () => {
+    const base = filter({
+      senders: [address(S), domain('limanenerji.example'), { ...address('eski@firma.example'), before: '2026-01-01T00:00:00Z' }],
+      cards: [{ id: id(9), rows: [{ field: 'from', any: [domain('bulutbayi.example')] }, { field: 'subject', any: ['fatura'] }] }, { id: id(10), rows: [{ field: 'subject', any: ['rapor'] }] }],
+      except: { senders: [address('reklam@limanenerji.example')], rows: [{ id: id(11), field: 'subject', any: ['özet'] }] },
+    });
+    const e = editor(base);
+    const list = e.card(2).rows[0]?.key ?? '';
+    e.does({ type: 'remove', row: list, index: 0 }); // ayse@ goes
+    e.type(e.card(2).rows[0], 'yeni@baska.example');
+    e.type(e.card(0).rows[1], 'makbuz');
+    e.does({ type: 'dropCard', card: id(10) });
+    e.does({ type: 'remove', row: e.draft.except[0]?.key ?? '', index: 0 });
+    e.type(e.draft.except[1], 'davet');
+    const full = e.is(); // earlier mail on
+    const split = later(e);
+    accepted(split);
+    const mails = [
+      [S, 'x'], ['a@limanenerji.example', 'özet'], ['reklam@limanenerji.example', 'x'], ['a@bulutbayi.example', 'fatura'], ['a@bulutbayi.example', 'makbuz'], ['b@c.example', 'rapor'],
+      ['yeni@baska.example', 'x'], ['yeni@baska.example', 'davet'], ['a@limanenerji.example', 'x'],
+    ] as const;
+    let differ = 0;
+    for (const [from, subject] of mails) {
+      const at = (d: FolderDefinition, receivedAt: string) => evaluate(d, mailFacts({ accountId: ACC, receivedAt, from, subject })).in;
+      const [before, after] = ['2026-12-29T09:19:59Z', T];
+      expect([from, subject, at(split, before)]).toEqual([from, subject, at(base, before)]);
+      expect([from, subject, at(split, after)]).toEqual([from, subject, at(full, after)]);
+      differ += Number(at(base, before) !== at(full, after));
+    }
+    expect(differ).toBe(5); // ayse@, reklam@, makbuz, rapor, yeni@
+  });
+  it('a value that is taken away and typed again is as it was; one that had ended comes back from T on', () => {
+    const ended = { ...address('eski@firma.example'), before: '2026-01-01T00:00:00Z' };
+    const since = { ...address(S), after: '2026-06-01T00:00:00Z' };
+    const e = editor(filter({ senders: [since, ended] }));
+    const row = () => e.card().rows[0];
+    e.does({ type: 'remove', row: row()?.key ?? '', index: 0 });
+    e.type(row(), S);
+    expect(e.is().senders).toEqual([ended, since]);
+    e.type(row(), 'eski@firma.example');
+    const both = later(e).senders;
+    expect(both).toHaveLength(3);
+    expect(both).toEqual(expect.arrayContaining([since, ended, { ...address('eski@firma.example'), after: T }]));
+    e.does({ type: 'earlier', on: true });
+    expect(e.is().senders.filter((s) => s.value === 'eski@firma.example')).toEqual([address('eski@firma.example')]);
+  });
+  it('one that had ended goes for good when it is removed', () => {
+    const e = editor(filter({ senders: [address(S), { ...address('eski@firma.example'), before: '2026-01-01T00:00:00Z' }] }));
+    e.does({ type: 'remove', row: e.card().rows[0]?.key ?? '', index: 1 });
+    expect(later(e).senders).toEqual([address(S)]);
+  });
+});
+
+describe('14: "Don\'t let in"', () => {
+  const refuse = (from: FolderDefinition, listed: boolean) => {
+    const e = editor(from);
+    e.does({ type: 'refuse', sender: address(S), listed, id: id(70) });
+    accepted(e.is());
+    return e;
+  };
+  it('puts the address under Except', () => {
+    const e = refuse(filter({ senders: [domain('firma.example')] }), false);
+    expect(e.is()).toEqual(filter({ senders: [domain('firma.example')], except: { senders: [address(S)], rows: [] } }));
+    e.does({ type: 'refuse', sender: address(S), listed: false, id: id(71) });
+    expect(e.is().except.senders).toHaveLength(1);
+  });
+  it('takes an address out of the list that let the message in', () => {
+    expect(refuse(filter({ senders: [address(S), address('mehmet@firma.example')] }), true).is()).toEqual(filter({ senders: [address('mehmet@firma.example')] }));
+    expect(refuse(filter({ senders: [address(S)] }), true).is()).toEqual(EMPTY_DEFINITION);
+  });
+  it('and does both when something else would still let the sender in', () => {
+    expect(refuse(filter({ senders: [address(S), domain('firma.example')] }), true).is())
+      .toEqual(filter({ senders: [domain('firma.example')], except: { senders: [address(S)], rows: [] } }));
+  });
+});

@@ -55,10 +55,10 @@ import {
   type KnownRecipient,
 } from './attachments';
 import { parseMailbox } from '../reader/sender';
-import { mailFacts } from './folderFilter';
+import { evaluate, mailFacts } from './folderFilter';
 import {
-  type FolderFilter, type FolderScanProgress, type HiddenMail, type ScanChunk, type UserFolderQuery, asksForAttachments, filterChangedTx, folderFilter, foldersOfMail,
-  hasFilter, messagesInFolder, nextScanStep, scanProgress, unreadByFolder, userFolderPage, writeMatchesTx, writeScanStepTx,
+  type FolderFilter, type FolderScanProgress, type HiddenMail, type PreviewChunk, type PreviewRow, type ScanChunk, type UserFolderQuery, PREVIEW_ROWS, asksForAttachments, filterChangedTx, folderFilter,
+  foldersOfMail, hasFilter, mailArrives, messagesInFolder, nextScanStep, previewOf, previewStep, scanProgress, unreadByFolder, userFolderPage, writeMatchesTx, writeScanStepTx,
 } from './folderMembers';
 import {
   type EnqueuedFolderOp, type FolderOp, type FolderOpOutcome, type Folders, type QueuedFolderOp, type SealedOp, type UserFolderView,
@@ -1259,11 +1259,13 @@ export class LocalStore {
   /**
    * Keeps what the user did with folders and shows it at once; nothing waits for the network. Refused, and nothing changed, when
    * it cannot count on what is known here: a name in use, a folder that is gone, a saved filter whose entry changed meanwhile. The
-   * answer to a deletion has the operation that takes it back.
+   * answer to a deletion has the operation that takes it back. `answers`: the saved filters that waited for the user's answer
+   * (`UserFolderView.conflicts`); this one is the answer and takes their place.
    */
-  enqueueFolderOp(asked: FolderOp): Promise<EnqueuedFolderOp> {
+  enqueueFolderOp(asked: FolderOp, answers: readonly string[] = []): Promise<EnqueuedFolderOp> {
     return this.serial(async () => {
       const was = await this.readFolders();
+      const waiting = was.queue.filter((q) => !(q.conflict && answers.includes(q.id)));
       let op = asked;
       if (op.kind === 'undelete') {
         const { of } = op;
@@ -1273,13 +1275,13 @@ export class LocalStore {
         op = operationId === undefined ? op : { ...op, operationId };
       }
       if (op.kind === 'filter' && !(readFilter(op.base)?.editable && readFilter(op.definition)?.editable)) return { refused: 'not_editable' };
-      const now = seen(was.server, was.queue);
+      const now = seen(was.server, waiting);
       const r = applyFolderOp(now, op);
       if (r.refused !== undefined) return { refused: r.refused };
       const entry: QueuedFolderOp = {
         seq: (was.queue.at(-1)?.seq ?? 0) + 1, id: crypto.randomUUID(), opKey: crypto.randomUUID(), op, conflict: false, attempts: 0, notBefore: null, pauseUntil: null,
       };
-      const queue = queued(was.server, was.queue, entry);
+      const queue = queued(was.server, waiting, entry);
       const folder = op.kind === 'delete' ? numbered(now).find((f) => f.folder_id === op.folder) : undefined;
       const undo = folder && { undo: {
         kind: 'undelete' as const, folder: folder.folder_id, of: entry.id, was: folder,
@@ -1428,6 +1430,55 @@ export class LocalStore {
       })));
       const changed = transaction(this.db, () => writeScanStepTx(this.db, step, found));
       return { more: true, scanned: step.range !== null, changed };
+    });
+  }
+
+  /**
+   * One step of the preview of a filter (P25.08): what saving `definition` in the folder (null = a new one) would do to the
+   * messages before `before`. Nothing is written; the page asks step by step, so other calls get their turn.
+   */
+  previewFolderChunk(definition: string, folderId: string | null, before: number | null, limit: number): Promise<PreviewChunk> {
+    return this.serial(async () => {
+      const own = folderId === null ? undefined : this.db.selectArrays('SELECT body, paused_at FROM user_folders WHERE folder_id = ? AND shown = 1', [folderId])[0];
+      const now = own ? (await unsealJson<Pick<UserFolder, 'definition'>>(this.keys, `user_folders:${String(folderId)}`, asBytes(own[0]) ?? new Uint8Array())).definition : null;
+      const paused = own?.[1] === undefined || own[1] === null ? null : String(own[1]);
+      const next = folderFilter('', definition, paused);
+      const old = now === null ? null : folderFilter('', now, paused);
+      const size = Math.max(1, Math.floor(limit));
+      const rows = previewStep(this.db, (await this.readScreener()).since, before, size);
+      const n = { now: 0, in: 0, out: 0, blocked: 0, byHand: 0 };
+      const kept = { in: 0, out: 0, stay: 0 };
+      const shown: PreviewRow[] = [];
+      const toCc = next.toCc || old?.toCc === true;
+      const read = await Promise.all(rows.map(async (row) => {
+        const [rid, mid, account, received, bytes, attachments, blob] = row;
+        const envelope = asBytes(blob);
+        if (envelope === null) return null;
+        const messageId = String(mid);
+        const { sender, subject } = await unsealJson<MessageEnvelope>(this.keys, `messages:${messageId}`, envelope);
+        return { sender, subject, facts: mailFacts({
+          accountId: String(account), receivedAt: String(received), size: Number(bytes), from: sender, subject,
+          hasAttachment: attachments === null ? undefined : Number(attachments) === 1,
+          ...(toCc ? { toCc: await this.readAddresses(Number(rid), messageId, ['to', 'cc']) } : {}),
+        }) };
+      }));
+      rows.forEach(([, mid, account, received, , , , inList, blocked, placed, where], i) => {
+        const mail = read[i];
+        const is = mail ? evaluate(next.definition, mail.facts, paused) : { in: false, by: null };
+        const at = { shown: Number(inList) === 1, blocked: Number(blocked) === 1, placed: Number(placed) === 1, here: folderId !== null && where === folderId };
+        const what = previewOf(at, is, mail !== null && mail !== undefined && old !== null && evaluate(old.definition, mail.facts, paused).in);
+        if (what === null) return;
+        if (what === 'blocked' || what === 'byHand') {
+          n[what]++;
+          return;
+        }
+        if (what !== 'in') n.now++;
+        if (what !== 'stay') n[what]++;
+        if (++kept[what] > PREVIEW_ROWS) return;
+        shown.push({ messageId: String(mid), accountId: String(account), receivedAt: String(received), sender: mail?.sender ?? '', subject: mail?.subject ?? '', change: what, by: at.placed ? null : is.by });
+      });
+      const last = rows.length < size;
+      return { ...n, rows: shown, next: last ? null : Number(rows.at(-1)?.[0]), partial: last && mailArrives(this.db, [next, old].some((f) => f !== null && asksForAttachments(f))) };
     });
   }
 

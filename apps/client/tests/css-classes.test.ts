@@ -6,6 +6,7 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { consentCss } from '../src/design/css/consent';
+import { foldersCss } from '../src/design/css/folders';
 import { onboardingCss } from '../src/design/css/onboarding';
 import { buildLayoutStylesheet } from '../src/design/layout';
 
@@ -20,7 +21,7 @@ const HOOKS = new Set(`account-deletion-info ai-credits app-lock approval-queue 
 
 const SRC = join(import.meta.dirname, '../src');
 const files = readdirSync(SRC, { recursive: true, encoding: 'utf8' }).filter((f) => f.endsWith('.tsx')).map((f) => [f, readFileSync(join(SRC, f), 'utf8')] as const);
-const rules = new Set([...[buildLayoutStylesheet(), onboardingCss, consentCss].join('\n').matchAll(/\.([a-zA-Z][\w-]*)/g)].map((m) => m[1] as string));
+const rules = new Set([...[buildLayoutStylesheet(), foldersCss, onboardingCss, consentCss].join('\n').matchAll(/\.([a-zA-Z][\w-]*)/g)].map((m) => m[1] as string));
 
 /** What stands between the braces that open at `at`. */
 function braces(s: string, at: number): string {
