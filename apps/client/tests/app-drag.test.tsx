@@ -52,7 +52,7 @@ const view = (name: string) => `.tree-item[data-view="${name}"]`;
 const CARD = '.drag-card';
 const F = make('F', 'Faturalar');
 
-interface Options extends SignInOptions { has?: FolderOp[]; mails?: Mail[]; places?: [string, string][]; three?: boolean; at?: string }
+interface Options extends SignInOptions { has?: FolderOp[]; mails?: Mail[]; places?: [string, string][]; three?: boolean; projects?: boolean; at?: string }
 async function start(o: Options = {}) {
   vi.stubGlobal('innerWidth', 1440);
   const net: Net = { online: true, accounts: o.three ? [ACC, ACC2, ACC3] : [ACC], features: ['user_folders'] };
@@ -60,10 +60,10 @@ async function start(o: Options = {}) {
   for (const op of o.has ?? []) server.other(op);
   folderRoutes(net, server);
   mailbox(net, ACC, {
-    folders: [folder('in', 'INBOX', 'inbox'), folder('ar', 'Arşiv', 'archive'), folder('ju', 'Spam', 'junk'), folder('tr', 'Çöp', 'trash'), folder('dr', 'Drafts', 'drafts'), folder('pr', 'Projeler')],
+    folders: [folder('in', 'INBOX', 'inbox'), folder('ar', 'Arşiv', 'archive'), folder('ju', 'Spam', 'junk'), folder('tr', 'Çöp', 'trash'), folder('dr', 'Drafts', 'drafts'), { ...folder('pr', 'Projeler'), path: ['Projeler'] }],
     mails: o.mails ?? [mail('m1', 1), mail('m2', 2), mail('m3', 3), mail('m4', 4)],
   });
-  if (o.three) for (const [id, n] of [[ACC2, 2], [ACC3, 3]] as const) mailbox(net, id, { folders: [folder(`in${n}`, 'INBOX', 'inbox'), folder(`ar${n}`, 'Archive', 'archive'), folder(`tr${n}`, 'Trash', 'trash')], mails: [mail(`n${n}`, 10 + n, { folders: [`in${n}`] })] });
+  if (o.three) for (const [id, n] of [[ACC2, 2], [ACC3, 3]] as const) mailbox(net, id, { folders: [folder(`in${n}`, 'INBOX', 'inbox'), folder(`ar${n}`, 'Archive', 'archive'), folder(`tr${n}`, 'Trash', 'trash'), ...(o.projects && n === 2 ? [{ ...folder('pr2', 'Projeler'), path: ['Projeler'] }] : [])], mails: [mail(`n${n}`, 10 + n, { folders: [`in${n}`] })] });
   const b = await openApp(net, o);
   const q = <T extends HTMLElement = HTMLElement>(selector: string) => b.el.querySelector<T>(selector);
   let holder: Element = b.el;
@@ -351,6 +351,25 @@ describe('dragging messages (P26.08 a)', () => {
     expect([a.q(view('junk'))?.dataset['drop'], a.q('.drag-card-note')?.textContent]).toEqual(['off', expect.stringMatching(/^Not in /)]);
     await a.release();
     await a.lists('n3', 'n2', 'm2', 'm1');
+  }, TIMEOUT);
+
+  it('one of two mailboxes loses the folder while its row is under the pointer: nothing is moved, not a part either', async () => {
+    const PROJECTS = '[data-kind="group"][data-role="none"]';
+    const a = await start({ three: true, projects: true });
+    await a.shown(PROJECTS);
+    await a.tick('n2', 'm4');
+    await a.grab(row('n2'));
+    await a.over(PROJECTS);
+    expect(a.q(PROJECTS)?.dataset['drop']).toBe('over');
+    a.net.feeds?.get(ACC2)?.emit('folder.deleted', 'pr2', 2, []);
+    await act(async () => a.c.online());
+    await vi.waitFor(async () => expect((await a.call('listMailboxFolders')).some((f) => f.folderId === 'pr2')).toBe(false), 10_000);
+    await settle();
+    await a.release();
+    await a.lists('n3', 'n2', 'm4', 'm3', 'm2', 'm1');
+    await a.nothing();
+    expect(await a.call('listActions')).toEqual([]);
+    expect(a.ticked().sort()).toEqual(['m4', 'n2']);
   }, TIMEOUT);
 
   it('14: subjects are text with their own direction; an empty one says so', async () => {

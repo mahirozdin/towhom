@@ -1588,7 +1588,8 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
       if (own !== null) moveToFolder(own, all, { spots, keepTicks });
       else {
         const real = dropRequest(target, { messages: all, folders, groups: tree.groups });
-        if (real) act(real.request, all, false, keepTicks);
+        // a mailbox can lose the folder during the drag: all of them move, or none
+        if (real && real.missing.length === 0) act(real.request, all, false, keepTicks);
       }
     };
   });
