@@ -5,7 +5,7 @@
 // (html-corpus.spec.ts). Baselines are Chromium on Linux; after a wanted change update the named file only
 // (`playwright test e2e/design-visual.spec.ts --update-snapshots -g "<name>"`), look at it and say why in the commit.
 import { expect, type Page } from '@playwright/test';
-import { DesignBackend, type Mailbox, BOXES, FOLDERS, TIME_ZONE, openDesign, row, settled } from './design-support';
+import { DesignBackend, type Mailbox, BOXES, EIGHT_FOLDERS, FOLDERS, TIME_ZONE, openDesign, pinned, row, settled } from './design-support';
 import { test } from './network-change';
 
 const press = (page: Page, selector: string) => page.locator(selector).filter({ visible: true }).first().click();
@@ -18,8 +18,8 @@ interface Screen {
   name: string;
   /** Without it the app is not signed in by the test. */
   boxes?: () => Mailbox[];
-  /** The server keeps the user's folders. */
-  folders?: true;
+  /** The server keeps the user's folders: FOLDERS, or these. */
+  folders?: true | typeof FOLDERS;
   show(page: Page, phone: boolean, fake: DesignBackend): Promise<void>;
   mask?: string;
   /** Default: both. */
@@ -185,7 +185,7 @@ test.use({ locale: 'tr-TR', timezoneId: TIME_ZONE, reducedMotion: 'reduce' });
 async function shoot(page: Page, s: Screen, phone: boolean, file: string, look: Record<string, unknown> = {}): Promise<void> {
   test.setTimeout(90_000);
   const fake = new DesignBackend(s.boxes?.() ?? []);
-  if (s.folders) fake.withFolders(FOLDERS());
+  if (s.folders) fake.withFolders(s.folders === true ? FOLDERS() : s.folders());
   await openDesign(page, fake, look, s.boxes !== undefined);
   await s.show(page, phone, fake);
   // nothing under the pointer, no blinking edge of the last click
@@ -206,6 +206,21 @@ for (const s of SCREENS) {
       });
     }
   }
+}
+
+// P26.03: Primary with the strip of four pinned folders, and of eight, of which some are behind "{n} more".
+const strip = (folders: typeof FOLDERS): Screen => ({ name: 'strip', boxes: BOXES, folders, async show(page, phone) {
+  await expect(page.locator('.folder-strip [data-strip="uf-1"] .strip-count')).toHaveText('3');
+  if (phone) return;
+  await row(page, 'Kargo').click();
+  await loaded(page);
+} });
+for (const [width, height, theme, n] of [[1440, 900, 'light', 4], [1440, 900, 'dark', 4], [1024, 768, 'light', 4], [390, 844, 'light', 4], [390, 844, 'dark', 4], [1280, 900, 'light', 8]] as const) {
+  test(`strip with ${n} folders, ${theme}, ${width}`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme: theme });
+    await page.setViewportSize({ width, height });
+    await shoot(page, strip(n === 8 ? EIGHT_FOLDERS : () => pinned(FOLDERS())), width < 640, `strip-${n}-${width}-${theme}`);
+  });
 }
 
 test('inbox, compact, light, 1440', async ({ page }) => {

@@ -341,7 +341,7 @@ describe('shortcuts of the workspace', () => {
     const config = { device: 'web' as const };
     const accounts: never[] = [];
     function Host() {
-      const { overlay } = useWorkspaceCommands({ store, config, handlers, absent: {} as never, accounts, onAccount: () => undefined, onGesture: () => undefined });
+      const { overlay } = useWorkspaceCommands({ store, config, handlers, absent: {} as never, accounts, onAccount: () => undefined, folders: [], onFolder: () => undefined, onGesture: () => undefined });
       return <>{overlay}{menuPage()}</>;
     }
     await mount(<Host />);

@@ -18,7 +18,7 @@ import { describe, expect, it } from 'vitest';
 import { GESTURES, SWIPE_MAX_MS, detectSwipe } from '../src/features/commands/gestures';
 import { type PaletteCommand, filterCommands, foldText } from '../src/features/commands/palette';
 import {
-  COMMAND_IDS, type CommandId, DEFAULT_BINDINGS, type KeyLike, type ShortcutEnv, aliasOf, checkBinding, chordFromEvent, commandFor, formatChord, isTypingTarget,
+  COMMAND_IDS, type CommandId, DEFAULT_BINDINGS, type KeyLike, type ShortcutEnv, absentCommands, aliasOf, checkBinding, chordFromEvent, commandFor, formatChord, isTypingTarget,
   normalizeChord, remapsToStore, reservedChords, resolveBindings, shortcutEnv,
 } from '../src/features/commands/shortcuts';
 
@@ -100,6 +100,28 @@ describe('formatChord', () => {
     expect(formatChord('Shift+I', 'mac')).toBe('⇧I');
     expect(formatChord('Mod+Alt+Shift+ArrowDown', 'other')).toBe('Ctrl+Alt+Shift+↓');
     expect(formatChord('E', 'mac')).toBe('E');
+  });
+});
+
+describe('the digits (P26.03)', () => {
+  const PINNED = Array.from({ length: 8 }, (_, i) => `nav.pinned${i + 2}` as CommandId);
+  it('1 is Primary, 2 to 9 are the pinned folders, on every surface', () => {
+    for (const env of ENVS) {
+      const b = resolveBindings(null, env);
+      expect(commandFor(b, '1')).toBe('nav.primary');
+      expect(PINNED.map((c) => b[c])).toEqual(['2', '3', '4', '5', '6', '7', '8', '9']);
+      for (let n = 2; n <= 9; n++) expect(commandFor(b, String(n))).toBe(`nav.pinned${n}`);
+    }
+  });
+  it("a digit the user gave to another command stays that command's, and the folder has no key", () => {
+    const b = resolveBindings({ 'mail.archive': '3' }, WEB_WIN);
+    expect([commandFor(b, '3'), b['nav.pinned3'], b['nav.pinned4'], commandFor(b, 'E')]).toEqual(['mail.archive', null, '4', undefined]);
+  });
+  it('the shortcuts of a server without folders do not have them', () => {
+    expect(absentCommands(true, true)).toEqual([]);
+    expect(absentCommands(true, false)).toEqual(PINNED);
+    expect(absentCommands(false, true)).toEqual(['nav.important', 'nav.review']);
+    expect(absentCommands(false, false)).toEqual(['nav.important', 'nav.review', ...PINNED]);
   });
 });
 

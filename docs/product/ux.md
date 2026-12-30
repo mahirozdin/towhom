@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-30 — P26.02, P25.09, P25.08, P25.07, P24.08, P24.07, P24.06, P24.05, P24.04, P24.02, P24.00, P22.47, P22.46, P22.44, P22.43, P22.41, P22.40, P22.38, P23.06, P22.37, P22.36, P22.35, P22.34, P22.33, P22.32, P22.31, P22.30, P22.22, P20.26, P22.21, P22.20, P22.19, P22.18, P22.17, P22.16, P22.15, P22.13, P22.12, P22.10, P20.25, P22.08, P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
+> Last updated: 2026-12-30 — P26.03, P26.02, P25.09, P25.08, P25.07, P24.08, P24.07, P24.06, P24.05, P24.04, P24.02, P24.00, P22.47, P22.46, P22.44, P22.43, P22.41, P22.40, P22.38, P23.06, P22.37, P22.36, P22.35, P22.34, P22.33, P22.32, P22.31, P22.30, P22.22, P20.26, P22.21, P22.20, P22.19, P22.18, P22.17, P22.16, P22.15, P22.13, P22.12, P22.10, P20.25, P22.08, P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -196,6 +196,7 @@ button. Locked by `apps/client/tests/commands.test.ts` and `apps/client/tests/co
 | Send, in the composer | `Mod+Enter` |
 | Commands / shortcut list | `Mod+K` / `?` |
 | Primary (P26.02) | `1`, unless the user gave that key to another command |
+| The first to the eighth pinned folder (P26.03) | `2` to `9`, the same; nothing without such a folder. "Go to {folder}" in the palette is there for every folder |
 | Needs review (a server that sorts mail) | `Shift+R` |
 | Open settings (P22.02) | `Mod+,`; none in a browser on a Mac, which keeps it |
 | All Inbox, Drafts, Important, all mailboxes | none, in the palette |
@@ -546,6 +547,12 @@ Since P11.18 the UX-01, UX-02 and UX-03 e2e scenarios (`apps/client/e2e/{inbox,w
 Firefox, WebKit and the Electron shell (`playwright.surfaces.config.ts`, `verify:smoke`).
 Pane resizing by drag is not built yet.
 
+**The strip (P26.03,** `features/folders/FolderStrip.tsx`**):** once a folder is pinned, Primary and the pinned folders stand in one row over list and reader, over every list and the search, in the user's order, with the
+number of unread messages ([counts](folders.md#counts)). It is a navigation with buttons, no tab list; the open one has `aria-current`, bold text and a line. From 640 px what does not fit goes behind "{n} more" at the end,
+with a dot, and words for a screen reader, when one of those has unread mail; the open folder is always in view. A name is cut after 16 characters; the tooltip and a screen reader have all of it. Opening a
+folder moves no other item, and nothing moves under the mouse when a number goes. On a phone the strip stands with the list only, not in the search, and scrolls sideways while Primary stands still. The drawer covers it (`inert`).
+Locked by `apps/client/tests/app-strip.test.tsx`, `apps/client/e2e/{overflow,a11y}.spec.ts` and the pictures `strip-*` of `design-visual.spec.ts`.
+
 **Names of mailboxes and folders (P21.12):** a mailbox is named by its own address in the tree, the filter, the rows, the
 search, Settings and the agent consent page. The address is read once per mailbox and kept on the device, so it is there
 offline; while it is not known the provider preset stands in, numbered when two are the same
@@ -831,6 +838,7 @@ Below 640 px (P22.08; `design/css/narrow.ts`, `MailWorkspace.tsx`):
   `Escape` lead to the list at the same place, with the focus on its heading; the wide New message button is not drawn here. At text size 2 the head may
   wrap. Rows, account rows and the heading that folds are at least 44 px high; the tree is the only thing that scrolls (P22.37), and the
   foot stands under a line. The drawer from 640 px on has no Close: the scrim, `Escape` and choosing a box close it.
+- **The strip** (P26.03): one row over the list, 44 px high; the open folder, and one that gets the focus, is scrolled into view.
 - **A mailbox that needs a sign-in** is named over the list, with the way to sign in, and has its state in Boxes too.
 - **Snoozed, Scheduled, Follow-ups:** the button stands under its row, the
   mailbox beside the name, and a time is not broken.

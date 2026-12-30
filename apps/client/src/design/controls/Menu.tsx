@@ -14,7 +14,11 @@ export interface MenuItem {
   hint?: string;
   /** A value at the end of the line, such as the time a choice stands for. */
   detail?: string;
+  /** What a screen reader says in place of `detail`. */
+  spokenDetail?: string;
   icon?: IconShape;
+  /** The colour of the icon: 1 to 6 is an account colour, 0 none. */
+  ink?: number;
   /** The shortcut that does the same, as text. */
   keys?: string;
   /** Present = one choice of a group; true = the chosen one. */
@@ -103,10 +107,11 @@ function MenuPanel({ onClose, opener, label, entries, placement = 'start', capti
             onClose();
             entry.onSelect();
           }}>
-          {entry.icon ? <Icon of={entry.icon} /> : null}
+          {!entry.icon ? null : entry.ink === undefined ? <Icon of={entry.icon} /> : <span className="folder-ink" data-ink={entry.ink}><Icon of={entry.icon} /></span>}
           <span className="menu-text">{entry.label}{entry.hint ? <small>{entry.hint}</small> : null}</span>
           {entry.detail || entry.keys || entry.checked || entry.toggled ? <span className="spacer" /> : null}
-          {entry.detail ? <span className="menu-detail"> {entry.detail}</span> : null}
+          {entry.detail ? <span className="menu-detail" aria-hidden={entry.spokenDetail !== undefined}> {entry.detail}</span> : null}
+          {entry.spokenDetail === undefined ? null : <>{' '}<span className="visually-hidden">{entry.spokenDetail}</span></>}
           {entry.keys ? <kbd>{entry.keys}</kbd> : null}
           {entry.checked || entry.toggled ? <Icon of={check} /> : null}
         </button>

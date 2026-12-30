@@ -63,6 +63,7 @@
 // empty one says how far that is.
 // P25.09: a folder has a page: its filter under the title, which turns into the editor in place of the line and the list; its states;
 // and in its rows the other folders that have the message, or that the user put it there.
+// P26.03: Primary and the pinned folders stand in a strip over list and reader (FolderStrip.tsx), with the keys 1 to 9; on a phone over the list.
 // P17.07 (accessibility audit): the keyboard focus is never dropped. When the focused element leaves the tree (a view
 // switched by a shortcut or the palette, an archived row), the focus moves to the heading of the list pane, so a
 // keyboard or screen-reader user stays in the workspace instead of restarting from the top of the document.
@@ -105,6 +106,7 @@ import { isNotSent } from './unsent';
 import { type AttachmentLister, knownOriginal, loadReplyContext } from './replyContext';
 import { counted } from '../folders/counts';
 import { FilterLine } from '../folders/FilterLine';
+import { FolderStrip } from '../folders/FolderStrip';
 import { FolderInk, FolderPageMenu } from '../folders/FolderHead';
 import { useLasting } from '../folders/useLasting';
 import { useOwnFolders } from '../folders/useOwnFolders';
@@ -141,7 +143,7 @@ import { ScreenerNoticeBar, ScreenerRowActions, type ScreenerNotice } from './Sc
 import type { ScreenerChoice } from '../../store/screener';
 import type { ScreenerDecider } from '../../sync/screener';
 import { type WorkspaceCommands, useWorkspaceCommands } from '../commands/useWorkspaceCommands';
-import { type CommandId, MODEL_COMMANDS } from '../commands/shortcuts';
+import { type CommandId, PINNED_COMMANDS, absentCommands } from '../commands/shortcuts';
 import { type WorkspaceReminders, useReminders } from '../reminders/Reminders';
 
 export interface MailWorkspaceProps {
@@ -287,6 +289,7 @@ function withOptimistic(state: PagerState, layer: ReadonlyMap<string, Optimistic
 // message's reader re-render only when their own props change (their callbacks are stable).
 const Tree = memo(MailboxTree);
 const Reader = memo(MessageReader);
+const Strip = memo(FolderStrip);
 
 const NO_COUNTS: InboxCounts | BoxCounts = { importantUnread: 0, review: 0 };
 /** Device setting: "Folders in your accounts" is open in the tree (P24.07). */
@@ -567,6 +570,9 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
   const slowestScan = (own.list ?? []).flatMap((f) => own.scanning(f) ?? []).reduce<{ done: number; total: number } | null>((a, b) => (a && a.done <= b.done ? a : b), null);
   const scanLasts = useLasting(slowestScan !== null, SCAN_LINE_MS);
   const pinKey = own.list === null ? null : JSON.stringify(own.list.map((f) => [f.folderId, f.pinPosition !== null]).sort());
+  /** The pinned folders in the order of their pins (P26.03). */
+  const ownItems = own.items;
+  const pins = useMemo(() => (ownItems ?? []).filter((i) => i.folder.pinPosition !== null).sort((a, b) => (a.folder.pinPosition ?? 0) - (b.folder.pinPosition ?? 0)), [ownItems]);
   const libraryEntries = library?.entries;
   const tree = useMemo(() => buildMailboxTree(accounts ?? [], folders, counts, labels, classification, actionViews !== undefined, libraryEntries ?? [], { ...roleNames(t), drafts: t('mail.tree.providerDrafts') }, own.items),
     [accounts, folders, counts, labels, classification, actionViews, libraryEntries, own.items, t]);
@@ -1697,6 +1703,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
       startSearch(q);
     };
   };
+  const openPinned = (folderId: string) => select({ kind: 'user-folder', folderId });
   const handlers: Partial<Record<CommandId, () => void>> = {
     ...(sendFrom ? { 'compose.new': () => newMessage() } : {}),
     ...(search ? { 'search.focus': openSearch } : {}),
@@ -1748,6 +1755,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
       'nav.review': () => select({ kind: 'view', view: 'review' }),
     } : {}),
     'nav.primary': () => select(PRIMARY),
+    ...Object.fromEntries(pins.slice(0, PINNED_COMMANDS.length).map(({ folder }, i) => [PINNED_COMMANDS[i], () => openPinned(folder.folderId)])),
     'nav.all': () => select(ALL_INBOX),
     ...(listsDrafts ? { 'nav.drafts': () => openEntry('drafts') } : {}),
     ...(onSettings ? { 'settings.open': () => leaveTo(onSettings) } : {}),
@@ -1771,7 +1779,8 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
   const typingSoon = () => (awaited.current !== null && awaited.current === paneTurn.current) || (composedId !== null && focusComposer.current === composedId);
   const busyAnswer = (mode: ReplyMode) => (answering && !answering.failed && answering.messageId === openId && answering.mode === mode ? { 'aria-busy': true } : {});
   const cmd = useWorkspaceCommands({
-    store, config: commands, handlers, typingSoon, onAccount: switchAccount, onGesture, ...(search ? { onSearch: searchFor } : {}), ...(classification ? {} : { absent: MODEL_COMMANDS }),
+    store, config: commands, handlers, typingSoon, onAccount: switchAccount, onGesture, ...(search ? { onSearch: searchFor } : {}), absent: absentCommands(classification, userFolders !== undefined),
+    folders: (own.list ?? []).map(({ folderId, name, icon }) => ({ folderId, name, icon: folderShape(icon), command: PINNED_COMMANDS[pins.findIndex((p) => p.folder.folderId === folderId)] })), onFolder: openPinned,
     accounts: (accounts ?? []).map((a) => ({ accountId: a.accountId, label: labels.get(a.accountId) ?? a.providerPreset })),
   });
 
@@ -1900,6 +1909,10 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
             </div>
           ) : null}
         </aside>
+      ) : null}
+      {pins.length > 0 && (layout !== 'one' || (panes.list && !searchOpen)) ? (
+        <Strip folders={pins} primaryUnread={tree.views.find((v) => v.view === 'primary')?.count ?? 0} phone={layout === 'one'} behind={drawerOpen} onOpen={select}
+          current={entry !== null ? null : current.kind === 'user-folder' ? current.folderId : inPrimary ? 'primary' : null} />
       ) : null}
       {panes.list ? (
         <section className="workspace-pane mail-list" aria-labelledby="workspace-list-title" {...cmd.gestures} {...behind} onKeyDown={(e) => {

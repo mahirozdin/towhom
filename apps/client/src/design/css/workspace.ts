@@ -16,15 +16,16 @@ export const workspaceCss = `
 .signed-in > * { flex: none; }
 .signed-in > :is(.signed-in-mail, .onboarding-screen, .shell-opening) { flex: 1 1 0; min-block-size: 0; }
 .signed-in[data-screen="onboarding"] > .signed-in-mail { flex: none; }
-.signed-in-mail { display: grid; grid-template: minmax(0, 1fr) auto / minmax(0, 1fr); }
-.signed-in-mail > :is(.settings-screen, .boxes-screen) { min-inline-size: 0; min-block-size: 0; overflow: auto; }
+.signed-in-mail { display: grid; grid-template: auto minmax(0, 1fr) auto / minmax(0, 1fr); }
+.signed-in-mail > :is(.settings-screen, .boxes-screen) { grid-row: 2; min-inline-size: 0; min-block-size: 0; overflow: auto; }
 .boxes-screen { background: var(--color-bg); padding: var(--space-3) var(--space-4); }
 .shell-problem { margin: var(--space-2) var(--space-2) 0; }
-.shell-notices { grid-row: 2; min-inline-size: 0; }
+.shell-notices { grid-row: 3; min-inline-size: 0; }
 
-.workspace { display: grid; grid-template: minmax(0, 1fr) auto / minmax(0, 1fr); block-size: 100dvh; background: var(--color-app); color: var(--color-text); }
+/* The first row is the strip with the pinned folders (P26.03), without them it has no height. */
+.workspace { display: grid; grid-template: auto minmax(0, 1fr) auto / minmax(0, 1fr); block-size: 100dvh; background: var(--color-app); color: var(--color-text); }
 .signed-in-mail > .workspace { grid-area: 1 / 1 / -1 / -1; grid-template: subgrid / subgrid; block-size: auto; min-block-size: 0; padding: 0; }
-.workspace-pane { display: flex; flex-direction: column; position: relative; grid-row: 1; min-inline-size: 0; min-block-size: 0; overflow: auto; }
+.workspace-pane { display: flex; flex-direction: column; position: relative; grid-row: 2; min-inline-size: 0; min-block-size: 0; overflow: auto; }
 :is(.mail-list, .mail-detail) { background: var(--color-bg); }
 .workspace-sidebar { overflow: visible; }
 .sidebar-head { display: flex; align-items: center; flex: none; min-block-size: 3.25rem; padding-inline: 1.5rem 0.75rem; }
@@ -37,9 +38,9 @@ export const workspaceCss = `
 ${grid('[data-layout="three"]')} { grid-template-columns: 16.5rem 25.75rem minmax(0, 1fr); padding: var(--density-pane-gap) var(--density-pane-gap) var(--density-pane-gap) 0; }
 ${grid('[data-layout="three"][data-sidebar="closed"]')} { grid-template-columns: 25.75rem minmax(0, 1fr); padding-inline-start: var(--density-pane-gap); }
 ${grid('[data-layout="two"]')} { grid-template-columns: clamp(18.5rem, 40vw, 20rem) minmax(0, 1fr); }
-.workspace[data-layout="three"] .workspace-sidebar { grid-column: 1; }
-.workspace[data-layout="three"] :is(.mail-list, .mail-detail) { grid-row: 1 / -1; }
-.workspace[data-layout="three"][data-sidebar="closed"] :is(.mail-list, .mail-detail) { grid-row: 1; }
+.workspace[data-layout="three"] .workspace-sidebar { grid-column: 1; grid-row: 1 / 3; }
+.workspace[data-layout="three"] :is(.mail-list, .mail-detail) { grid-row: 2 / -1; }
+.workspace[data-layout="three"][data-sidebar="closed"] :is(.mail-list, .mail-detail) { grid-row: 2; }
 .workspace[data-layout="three"] .mail-list { grid-column: -3; border-start-start-radius: var(--radius-lg); border-end-start-radius: var(--radius-lg); }
 .workspace[data-layout="three"] .mail-detail { grid-column: -2; border-start-end-radius: var(--radius-lg); border-end-end-radius: var(--radius-lg); }
 .workspace:not([data-layout="one"]) .mail-list { border-inline-end: 1px solid var(--color-border); }

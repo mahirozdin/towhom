@@ -152,6 +152,42 @@ for (const [query, width] of [['', 1280], ['&locale=tr&theme=dark', 1280], ['&lo
   });
 }
 
+// P26.03: the strip with eight pinned folders: axe with and without the open menu, and every item once with Tab, then the list.
+for (const [query, width] of [['', 1024], ['&theme=dark', 1024], ['&locale=tr', 1024], ['&locale=tr&theme=dark', 1024], ['', 390], ['&locale=tr&theme=dark', 390]] as const) {
+  test(`axe and Tab: the strip of the pinned folders${query} at ${width}px (P26.03)`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 800 });
+    const errors = await harness(page, 'workspace', `?folders=pinned&commands=1${query}`);
+    const shown = page.locator('.folder-strip li:not([hidden]) > button, .folder-strip .strip-more:not([hidden]) > button');
+    await expect(page.locator('[data-strip="uf-1"] .strip-count')).toHaveText(/1$/); // its scan never ends here
+    expect(await serious(page), 'closed').toEqual([]);
+    const n = await shown.count();
+    expect(n).toBeGreaterThan(3);
+    await shown.first().focus();
+    for (let i = 0; i < n; i++) {
+      await expect(shown.nth(i)).toBeFocused();
+      const ring = await shown.nth(i).evaluate((x) => [getComputedStyle(x).outlineStyle, Number.parseFloat(getComputedStyle(x).outlineWidth), Number.parseFloat(getComputedStyle(x).outlineOffset)]);
+      expect(ring[0], `${i}`).not.toBe('none');
+      expect(Number(ring[1]) + Number(ring[2]), `${i}: inside the item`).toBeLessThanOrEqual(0);
+      await page.keyboard.press('ArrowRight'); // no tab list
+      await expect(shown.nth(i)).toBeFocused();
+      await page.keyboard.press('Tab');
+    }
+    expect(await page.evaluate(() => document.activeElement?.closest('.mail-list') !== null)).toBe(true);
+    if (width >= 640) {
+      await page.locator('[data-action="strip-more"]').focus();
+      await page.keyboard.press('Enter');
+      await expect(page.locator('.strip-more [role="menuitem"]').first()).toBeFocused();
+      expect(await serious(page), 'menu').toEqual([]);
+      await page.keyboard.press('End');
+      await page.keyboard.press('Enter');
+      await expect(page.locator('[data-strip="uf-8"]')).toHaveAttribute('aria-current', 'page');
+      await expect(page.locator('[data-action="strip-more"]')).toBeFocused();
+      expect(await serious(page), 'the hidden one, opened').toEqual([]);
+    }
+    expect(errors).toEqual([]);
+  });
+}
+
 // P25.09: the other states of a folder's page. A state without its own look is still another text and another control.
 for (const [query, width] of [['', 1280], ['&locale=tr&theme=dark', 1280], ['&locale=tr', 390], ['&theme=dark', 390]] as const) {
   test(`axe: every state of a folder's page${query} at ${width}px (P25.09)`, async ({ page }) => {

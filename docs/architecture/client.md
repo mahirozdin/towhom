@@ -1,6 +1,6 @@
 # Client architecture — one codebase, six surfaces
 
-> Last updated: 2026-12-30 — P26.02, P26.01, P25.09, P25.08, P25.07, P25.06, P25.05, P25.02, P24.07, P24.04, P24.03, P24.01, P23.17, P22.43, P22.41, P22.37, P22.35, P22.32, P22.31, P22.30, P22.29, P22.25, P22.19, P22.17, P22.13, P22.12, P22.08, P22.07, P22.06, P22.04, P22.03, P22.02, P22.01, P21.18, P21.14, P20.18, P21.12, P21.10, P21.09, P21.03, P21.08, P21.05
+> Last updated: 2026-12-30 — P26.03, P26.02, P26.01, P25.09, P25.08, P25.07, P25.06, P25.05, P25.02, P24.07, P24.04, P24.03, P24.01, P23.17, P22.43, P22.41, P22.37, P22.35, P22.32, P22.31, P22.30, P22.29, P22.25, P22.19, P22.17, P22.13, P22.12, P22.08, P22.07, P22.06, P22.04, P22.03, P22.02, P22.01, P21.18, P21.14, P20.18, P21.12, P21.10, P21.09, P21.03, P21.08, P21.05
 > Source: blueprint §6.1–§6.6 · Owner of: ToWhom's single TypeScript/React client, its shells, surface matrix, client rules, local storage/offline, HTML mail rendering and notifications.
 
 Related: [system overview](overview.md) · [sync](sync.md) · [data model (client SQLite schema)](data-model.md) · [threat model](../security/threat-model.md) · [performance budget](../benchmarks/performance-budget.md)
@@ -421,6 +421,9 @@ ADR: [ADR-0037 A folder is a definition plus a filter that lives in ToWhom](../a
   changes is answered. `userFolderPage` says of every row which folders have the message and whether it was put there by hand (`StoredMessage.userFolders`), from the walk itself.
 - **Changes (P25.09):** `FolderChanges.tsx` reads `GET /v1/folder-operations` a page at a time through `UserFolderSource.history` and keeps nothing; `changeText.ts` puts an operation into words from the side of one folder. Its Undo is an entry of the queue
   ([sync](sync.md#the-queue-of-the-client-p2505)). The dialog says what came of it; when it is closed by then, a notice does.
+- **The strip (P26.03):** `FolderStrip.tsx` is in the first row of the grid of `MailWorkspace` (`css/workspace.ts`; that row has no height without it), over list and reader, so the list still counts from its own top. Every item stays in the document
+  and is `hidden` while it does not fit; all are measured in one step before the screen is drawn, and `stripFit.ts` says which ones go. It is `memo`: an action on mail does not draw it, the numbers follow with the others.
+  `nav.pinned2` to `nav.pinned9` are commands of the shortcut list only on a server that keeps folders (`absentCommands`).
 - **The numbers of the sidebar** are read at once after anything the user did, and at most every 2 s while a fill or a scan runs (`features/mail/countReads.ts`).
 - **A definition of a newer version** is kept byte for byte and is not `editable`. What is not known makes the smallest part around it unknown: a value its row, a row
   its card, a key of an entry that entry, a key of the filter itself or of "Except" the whole filter. Unknown lets nothing in; under "Except" it lets nothing through.

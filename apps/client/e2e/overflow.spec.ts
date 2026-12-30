@@ -9,7 +9,7 @@
 //   * below 640 px a finger meets every control, a link too, on at least 44 px of height.
 // Also at text size 2, which is what a zoom of 200 % does to the text; 200 % zoom itself is half the width (640 and 195 px).
 import { expect, type Page } from '@playwright/test';
-import { DesignBackend, LONG_BOXES, LONG_FOLDERS, TIME_ZONE, openDesign } from './design-support';
+import { BOXES, DesignBackend, EIGHT_FOLDERS, LONG_BOXES, LONG_FOLDERS, TIME_ZONE, openDesign } from './design-support';
 import { walk } from './design-walk';
 import { test } from './network-change';
 
@@ -29,9 +29,9 @@ const faults = (page: Page) => page.evaluate(() => {
   };
   const BOXES = '.workspace-pane, .folder-filter, .filter-place, .filter-place-list, .change-list, .folder-editor-scroll, .folder-editor-filter, .folder-editor-preview, .sidebar-scroll, .reader-scroll, .composer, .composer-scroll, .composer-notices, .settings-nav, .settings-content, .dialog, .file-preview, .file-preview-body, .command-palette, .command-palette-list, .menu, .menu-search > ul, .mail-search, .mail-search-filters, .inbox, .entry-list, .shell-notices, .onboarding-screen, .signin, .onboarding';
   for (const x of [root, ...root.querySelectorAll(BOXES)]) if (x !== document.body && seen(x) && x.scrollWidth > x.clientWidth + 1) out.push(`${name(x).slice(0, 60)} holds ${x.scrollWidth} px in ${x.clientWidth}`);
-  const BARS = '.reader-bar, .mail-actions-bulk, .composer-head, .composer-actions, .list-bar, .pane-header, .reply-actions, .dialog-actions, .mail-search-row, .auth-top, .sidebar-head, .sidebar-foot';
+  const BARS = '.folder-strip:not([data-phone]), .reader-bar, .mail-actions-bulk, .composer-head, .composer-actions, .list-bar, .pane-header, .reply-actions, .dialog-actions, .mail-search-row, .auth-top, .sidebar-head, .sidebar-foot';
   for (const x of root.querySelectorAll<HTMLElement>('button, input, select, textarea, summary, a, p, h1, h2, h3, h4, b, label, time, .tree-count, .badge, .notice, .chip, .attachment, .avatar')) {
-    if (!seen(x) || x.closest('.deliveries')) continue;
+    if (!seen(x) || x.closest('.deliveries, .folder-strip[data-phone]')) continue; // the strip of a phone scrolls
     const r = x.getBoundingClientRect();
     const box = x.parentElement?.closest(`${BARS}, ${BOXES}, .notice, .chip, .attachment, .panel, .settings-row`) ?? document.body;
     const b = box === document.body ? new DOMRect(0, 0, innerWidth, innerHeight) : box.getBoundingClientRect();
@@ -101,6 +101,111 @@ for (const [what, locale, dir, textScale, widths] of LOOKS) {
     });
   }
 }
+
+// P26.03, rows 2, 3, 4 and 7: the strip with eight pinned folders. What is shown and what is in the menu are together all of them, each once.
+for (const [what, locale, dir, textScale] of [['EN', 'en-GB', 'ltr', 1], ['TR', 'tr-TR', 'ltr', 1], ['EN, right to left', 'en-GB', 'rtl', 1], ['TR, text size 2', 'tr-TR', 'ltr', 2], ['TR, right to left, text size 2', 'tr-TR', 'rtl', 2]] as const) {
+  test(`the strip with eight pinned folders, ${what}`, async ({ browser }) => {
+    test.setTimeout(90_000);
+    const page = await browser.newPage({ locale, timezoneId: TIME_ZONE, reducedMotion: 'reduce', viewport: { width: 1440, height: 900 } });
+    await openDesign(page, new DesignBackend(BOXES()).withFolders(EIGHT_FOLDERS()), textScale === 1 ? {} : { v: 1, textScale });
+    await page.evaluate((d) => { document.documentElement.dir = d; }, dir);
+    // the heading of the provider folders is too wide for the sidebar at 1024 px with text size 2, with and without a strip
+    const wrong = async () => (await faults(page)).filter((x) => textScale === 1 || !x.includes('.tree-fold'));
+    const all = ['primary', ...EIGHT_FOLDERS().map((f) => f.folder_id)];
+    const shown = () => page.locator('.strip-items > li:not([hidden]) > button').evaluateAll((x) => x.map((b) => (b as HTMLElement).dataset['strip'] ?? ''));
+    const last = page.locator('[data-strip="uf-8"]');
+    for (const width of [1440, 1280, 1024, 800, 640]) {
+      await page.setViewportSize({ width, height: 900 });
+      await page.locator('.folder-strip [data-strip="primary"]').click();
+      await expect(page.locator('.workspace')).toHaveAttribute('data-selection', 'view:primary');
+      expect(await wrong(), `${width}`).toEqual([]);
+      const row = await shown();
+      expect(row, `${width}`).toEqual(all.slice(0, row.length));
+      const more = page.locator('[data-action="strip-more"]');
+      if (row.length < all.length) {
+        await more.click();
+        const menu = await page.locator('.strip-more [data-menu-item]').evaluateAll((x) => x.map((b) => (b as HTMLElement).dataset['menuItem'] ?? ''));
+        expect([...row, ...menu], `${width}`).toEqual(all);
+        expect(await wrong(), `${width}, menu`).toEqual([]);
+        await page.keyboard.press('Escape');
+        await expect(more).toBeFocused();
+      } else await expect(more).toBeHidden();
+      // the eighth by its key: last in the row while it is open, and nothing is lost
+      await page.keyboard.press('9');
+      await expect(last).toBeVisible();
+      await expect(last).toHaveAttribute('aria-current', 'page');
+      const open = await shown();
+      expect(open.at(-1), `${width}`).toBe('uf-8');
+      expect(open.slice(0, -1), `${width}`).toEqual(all.slice(0, open.length - 1));
+      expect(await wrong(), `${width}, the eighth`).toEqual([]);
+      // the line of the open item lies on the lower edge of the strip
+      const [strip, item] = await Promise.all([page.locator('.folder-strip').boundingBox(), last.boundingBox()]);
+      expect(strip?.height, `${width}`).toBeGreaterThanOrEqual(44);
+      expect(item?.height, `${width}`).toBeGreaterThanOrEqual(32);
+    }
+    // an item with the focus that no longer fits hands it to the button it went behind
+    await page.keyboard.press('1');
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const wide = await shown();
+    await page.locator(`[data-strip="${wide.at(-1) ?? ''}"]`).focus();
+    await page.setViewportSize({ width: 640, height: 900 });
+    await expect(page.locator('[data-action="strip-more"]')).toBeFocused();
+    await page.keyboard.press('9');
+    for (const width of [390, 360]) {
+      await page.setViewportSize({ width, height: 844 });
+      await expect(page.locator('.folder-strip[data-phone]')).toBeVisible();
+      expect(await shown(), `${width}`).toEqual(all);
+      await expect(page.locator('[data-action="strip-more"]')).toHaveCount(0);
+      const within = async (id: string) => {
+        const [box, first] = await Promise.all([page.locator(`[data-strip="${id}"]`).boundingBox(), page.locator('[data-strip="primary"]').boundingBox()]);
+        if (!box || !first) throw new Error('no box');
+        expect(box.height).toBeGreaterThanOrEqual(44);
+        // of one that is wider than the room beside Primary, the start
+        const wide = box.width > (dir === 'rtl' ? first.x : width - first.x - first.width);
+        if (dir !== 'rtl' || !wide) expect(box.x, id).toBeGreaterThanOrEqual(dir === 'rtl' ? -1 : first.x + first.width - 1);
+        if (dir === 'rtl' || !wide) expect(box.x + box.width, id).toBeLessThanOrEqual(dir === 'rtl' ? first.x + 1 : width + 1);
+        return first.x;
+      };
+      const still = await within('uf-8'); // the open one was scrolled into view, Primary stands where it was
+      expect(dir === 'rtl' ? still : width - still).toBeGreaterThan(20);
+      expect(await wrong(), `${width}`).toEqual([]);
+      await page.locator('[data-strip="uf-7"]').focus();
+      await within('uf-7');
+      await page.locator('[data-strip="primary"]').click();
+      expect(await page.locator('.strip-items').evaluate((x) => x.scrollWidth > x.clientWidth), `${width}`).toBe(true);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), `${width}`).toBeLessThanOrEqual(0);
+      await page.locator('[data-strip="uf-8"]').click();
+      await within('uf-8');
+    }
+    await page.close();
+  });
+}
+
+test('the strip: no other item moves when a folder is opened, or when its number goes under the mouse (P26.03)', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const fake = new DesignBackend(BOXES()).withFolders(EIGHT_FOLDERS().slice(0, 4));
+  await openDesign(page, fake);
+  const count = page.locator('[data-strip="uf-1"] .strip-count');
+  await expect(count).toHaveText('3');
+  const places = () => page.locator('.strip-items > li').evaluateAll((all) => all.map((x) => Math.round(x.getBoundingClientRect().left)));
+  await page.locator('[data-strip="uf-2"]').hover();
+  const before = await places();
+  await page.locator('[data-strip="uf-2"]').click();
+  await expect(page.locator('[data-strip="uf-2"]')).toHaveAttribute('aria-current', 'page');
+  expect(await places()).toEqual(before);
+  await page.keyboard.press('2');
+  await expect(page.locator('[data-strip="uf-1"]')).toHaveAttribute('aria-current', 'page');
+  await expect(page.locator('.mail-list .inbox-row').first()).toBeVisible();
+  for (const left of ['2', '1', null]) {
+    // not with the mouse, which stays over the strip
+    await page.locator('.inbox-row[data-unread="true"]').first().evaluate((x) => (x as HTMLElement).click());
+    if (left === null) await expect(count).toHaveCount(0);
+    else await expect(count).toHaveText(left);
+  }
+  expect(await places()).toEqual(before);
+  await page.mouse.move(700, 600);
+  await expect.poll(async () => (await places())[2] ?? 0).toBeLessThan(before[2] ?? 0);
+});
 
 test('the times of Send later stand on one line beside their dates, English and Turkish', async ({ browser }) => {
   for (const [locale, width] of [['en-GB', 1440], ['tr-TR', 1440], ['tr-TR', 800]] as const) {

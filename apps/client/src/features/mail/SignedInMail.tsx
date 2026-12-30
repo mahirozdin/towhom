@@ -32,7 +32,7 @@ import { useMailboxAddresses } from '../mailboxes/mailboxAddresses';
 import { Settings, type SettingsPage, type SettingsProps } from '../settings/Settings';
 import type { TypedSignatures } from '../settings/SignatureSettings';
 import { useWaitingApprovals } from '../approvals/useWaitingApprovals';
-import { MODEL_COMMANDS } from '../commands/shortcuts';
+import { absentCommands } from '../commands/shortcuts';
 import { Notices } from '../shell/Notices';
 import { NotifyPrompt, type NotifyQuestion } from '../shell/NotifyPrompt';
 import type { Shell } from '../shell/shell';
@@ -196,7 +196,7 @@ export function SignedInMail({ shell, store, bodySource, classification, listAtt
       {section === 'settings' && settings ? (
         <div className="settings-screen">
           <Settings store={store} labels={labels} {...settings} {...(security ? { security } : {})} {...(refreshKey === undefined ? {} : { refreshKey })}
-            reading={{ markRead: actions !== undefined, screener: screener !== undefined, commands, ...(classification ? {} : { absent: MODEL_COMMANDS }) }}
+            reading={{ markRead: actions !== undefined, screener: screener !== undefined, commands, absent: absentCommands(classification, userFolders !== undefined) }}
             {...(reminders ? { hours: reminders.source } : {})} page={page} onPage={setPage} signatures={signatures} onSignatures={setSignatures} waiting={waiting} onWaiting={setWaiting}
             onBack={showMail} onSignOut={signOut} {...(shell.addAccount ? { onAddAccount: shell.addAccount } : {})} />
         </div>

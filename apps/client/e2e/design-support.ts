@@ -87,12 +87,20 @@ export const FOLDERS = () => [
   { ...userFolder('uf-3', 'Dernek', 6, ['yonetim@kiyidernegi.example', 'zeynep@kiyidernegi.example']), paused_at: '2027-01-01T00:00:00Z' },
   userFolder('uf-4', 'Okunacaklar', 0, [], 'book-open'),
 ];
-/** What breaks the sidebar: a name of 80 characters, mail with a count, and many of them. */
-export const LONG_FOLDERS = () => [
+/** The first of `folders` are pinned, in their order (P26.03). */
+export const pinned = (folders: Omit<UserFolder, 'position'>[], n = folders.length): Omit<UserFolder, 'position'>[] => folders.map((f, i) => (i < n ? { ...f, pin_position: i + 1 } : f));
+/** Eight for the strip, three of them with unread mail of BOXES: the first, the fourth and the last. */
+export const EIGHT_FOLDERS = () => pinned([
+  ...FOLDERS().map((f, i) => (i === 2 ? userFolder('uf-3', 'Müşteriler', 6) : i === 3 ? userFolder('uf-4', 'Kıyı Derneği', 2, ['yonetim@kiyidernegi.example']) : f)),
+  userFolder('uf-5', 'Banka ve kartlar', 5), userFolder('uf-6', 'Bültenler', 0), userFolder('uf-7', 'Seyahat planları ve biletler', 1),
+  userFolder('uf-8', 'Site yönetimi', 6, ['ayse.demirtas@posta.example']),
+]);
+/** What breaks the sidebar and the strip: a name of 80 characters, mail with a count, and many of them. */
+export const LONG_FOLDERS = () => pinned([
   userFolder('uf-long', LONG_WORD.slice(0, 80), 4, [LONG_ADDRESS]),
   // two more with the same mail, so that its rows name the first one
   ...Array.from({ length: 30 }, (_, i) => userFolder(`uf-${i}`, `Klasör ${i + 1}`, i % 7, i < 2 ? [LONG_ADDRESS] : [])),
-];
+], 8);
 
 /** The mailboxes, each call with mail of its own: a test may change it, and the next test of the worker sees nothing of that. */
 export const BOXES = (): Mailbox[] => structuredClone<Mailbox[]>([
@@ -152,6 +160,10 @@ export class DesignBackend {
     this.folders = folders;
     this.session.features = ['user_folders'];
     return this;
+  }
+
+  get hasPins(): boolean {
+    return this.folders?.some((f) => f.pin_position !== undefined) === true;
   }
 
   get online(): boolean {
@@ -256,9 +268,9 @@ export async function openDesign(page: Page, fake: DesignBackend, look: Record<s
     return named();
   }
   await expect(page.locator('.inbox-row').first()).toBeVisible({ timeout: 45_000 });
-  // the headers come after the list, and the files of the newest message after those
+  // the headers come after the list, and the files of the newest message after those; a pinned folder has that message (P26.03)
   await expect.poll(async () => {
-    const waits = await page.locator('.inbox-row[data-loading]').count() + (await page.locator('.inbox-attachment').count() > 0 ? 0 : 1);
+    const waits = await page.locator('.inbox-row[data-loading]').count() + (fake.hasPins || await page.locator('.inbox-attachment').count() > 0 ? 0 : 1);
     if (waits > 0) await page.evaluate(() => void globalThis.dispatchEvent(new Event('online')));
     return waits;
   }, { timeout: 30_000, intervals: [100, 500] }).toBe(0);

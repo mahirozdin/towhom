@@ -119,7 +119,7 @@ export function CommandPalette({ commands, bindings, keys, onClose, onSearch }: 
           {searchMail ? shown.map((c) => option(c, search)) : groups.map((g) => (
             <li key={g.group} role="group" aria-labelledby={groupId(g.group)}>
               <div id={groupId(g.group)} className="command-palette-group">{t(`commands.group.${g.group}`)}</div>
-              <ul role="presentation">{g.commands.map((c) => option(c, c.command && ICON[c.command] ? ICON[c.command] : list))}</ul>
+              <ul role="presentation">{g.commands.map((c) => option(c, c.icon ?? (c.command && ICON[c.command]) ?? list))}</ul>
             </li>
           ))}
         </ul>

@@ -1,9 +1,9 @@
 # Folders, filters and Primary
 
-> Last updated: 2026-12-30 — P26.02, P26.01, P25.09, P25.08, P25.07, P25.01, P24.00
+> Last updated: 2026-12-30 — P26.03, P26.02, P26.01, P25.09, P25.08, P25.07, P25.01, P24.00
 > Source: owner decisions 2026-12-29 (KR46–KR51), [ADR-0037](../adr/0037-user-folders-and-filters.md), [ADR-0038](../adr/0038-gmail-tabs-as-provider-facts.md) · Owner of: folders of the user, filters, Primary, pins and the question after a move: their meaning, scenarios and texts
 
-**Status: folders and filters are built (P25), and Primary as list, number and start view with the notifications by place (P26.01, P26.02); the strip, pins and moving by hand are not (P26).** Phases P24–P27 build it. The sidebar has folders since P25.07 ([UX](ux.md), UX-02): make, rename, icon and color, order, delete, open. The filter is written in an editor that shows what comes in and goes out before it is saved (P25.08). The folder has its page with the filter, its states and its changes (P25.09). There is no move by hand yet (P26) and no "Why here?" (P27). Where data lives, where membership is computed,
+**Status: folders and filters are built (P25), and Primary as list, number and start view with the notifications by place (P26.01, P26.02) and the strip with its keys (P26.03); pinning and moving by hand are not (P26).** Phases P24–P27 build it. The sidebar has folders since P25.07 ([UX](ux.md), UX-02): make, rename, icon and color, order, delete, open. The filter is written in an editor that shows what comes in and goes out before it is saved (P25.08). The folder has its page with the filter, its states and its changes (P25.09). There is no move by hand yet (P26) and no "Why here?" (P27). Where data lives, where membership is computed,
 how undo works and all limits are in [ADR-0037](../adr/0037-user-folders-and-filters.md). Values marked [PROPOSED] can change without a new decision.
 
 ## The rule in three sentences
@@ -307,7 +307,8 @@ Every text in English and Turkish (I-14). The word is **filter / filtre**; the u
 | Changes, undo | Undo: {change} · It is undone as soon as there is a connection. · The change to the folder {folder} was not undone. | Geri al: {change} · Bağlantı gelince geri alınacak. · {folder} klasöründeki değişiklik geri alınamadı. |
 | Changes, undone | Filter change undone. · Undone. {count} messages you moved later stay where they are. | Filtre değişikliği geri alındı. · Geri alındı. Sonradan taşıdığınız {count} ileti yerinde kaldı. |
 | Row in Primary | Folder: {folder} | Klasör: {folder} |
-| Strip | Primary and pinned folders · {n} more · unread messages: {count} | Birincil ve sabit klasörler · Diğer {n} · okunmamış ileti: {count} |
+| Strip | Primary and pinned folders · {n} more · {n} more, with unread messages · unread messages: {count} | Birincil ve sabit klasörler · Diğer {n} · Diğer {n}, okunmamış ileti var · okunmamış ileti: {count} |
+| Commands: shortcut list, palette | Pinned folder {n} · Go to {folder} | {n}. sabit klasör · Git: {folder} |
 | Pin button | Pin {folder} · Unpin {folder} | {folder} klasörünü sabitle · {folder} klasörünün sabitlemesini kaldır |
 | Ninth pin | You can pin up to 8 folders. Which one should it replace? | En çok 8 klasör sabitlenir. Hangisinin yerine geçsin? |
 | Unpinned | {folder} is no longer pinned. {count} messages show in Primary again. | {folder} artık sabit değil. {count} ileti yeniden Birincil'de görünüyor. |

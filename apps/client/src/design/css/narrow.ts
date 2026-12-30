@@ -29,6 +29,7 @@ export const narrowCss = `
   .mailbox-tree { padding-inline: 0.5rem; }
   .account-row { gap: 0.375rem; font-size: var(--font-size-xs); }
   .pane-header { padding-inline-start: 1rem; }
+  .folder-strip:not([data-phone]) { padding-inline-start: 0.5625rem; }
   .inbox-account { max-inline-size: 6.5rem; }
   .reminder-hint, .reminders > .reminder-error { padding-inline: 1rem; }
   .workspace[data-layout="three"][data-sidebar="closed"] .pane-title { font-size: var(--font-size-lg); }

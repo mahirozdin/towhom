@@ -9,7 +9,7 @@
 //     keeps every key too, so a shortcut never moves the focus out of its trap (P17.16).
 //   - Send in the composer (P21.10) is taken before the focused field or the rich editor sees the key, and only there. Any
 //     other key the editor handles itself (`defaultPrevented`) is the editor's.
-//   - Palette: the available commands plus one "Switch to <mailbox>" entry per active mailbox; entries carry the
+//   - Palette: the available commands plus one "Switch to <mailbox>" entry per active mailbox and one "Go to <folder>" per folder of the user (P26.03); entries carry the
 //     other language's label as a keyword, so either word finds them.
 //   - Gestures: swipe handlers for the inbox list (gestures.ts); a swipe runs its command on that row only.
 // The workspace passes the commands available right now as `handlers`; a missing handler is an unavailable command
@@ -17,15 +17,16 @@
 import { type MouseEvent, type PointerEvent, type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { type Locale, translate } from '../../i18n';
 import { useLocale, useT } from '../../i18n/I18nProvider';
+import type { IconShape } from '../../design/Icon';
 import type { DevicePlatform } from '../../platform/adapter';
 import type { StoredMessage } from '../../store/localStore';
 import type { MailStoreCaller } from '../../store/mailbox';
 import { CommandPalette } from './CommandPalette';
 import { GESTURES, type PointerTrack, detectSwipe } from './gestures';
 import type { PaletteCommand } from './palette';
-import { COMMAND_LABEL, ShortcutSettings } from './ShortcutSettings';
+import { ShortcutSettings, commandLabel } from './ShortcutSettings';
 import {
-  COMMAND_IDS, type CommandId, chordFromEvent, commandFor, formatChord, isSingleKey, isTypingTarget,
+  COMMAND_IDS, type CommandId, chordFromEvent, commandFor, formatChord, isSingleKey, isTypingTarget, PINNED_COMMANDS,
 } from './shortcuts';
 import { useShortcutBindings } from './useShortcutBindings';
 
@@ -50,6 +51,9 @@ export interface CommandContext {
   /** Active mailboxes for "Switch to …" (only offered with more than one). */
   accounts: readonly { accountId: string; label: string }[];
   onAccount(accountId: string): void;
+  /** P26.03: the user's own folders for "Go to …", with the command of a pinned one. */
+  folders: readonly { folderId: string; name: string; icon: IconShape; command?: CommandId | undefined }[];
+  onFolder(folderId: string): void;
   /** P22.02: the palette searches the mail for a text that is no command; null = nothing to search for in it. */
   onSearch?: ((text: string) => (() => void) | null) | undefined;
   /** A swipe on a row: the gesture's command on that message only. */
@@ -70,7 +74,7 @@ function modalOpen(): boolean {
 
 const OTHER: Record<Locale, Locale> = { en: 'tr', tr: 'en' };
 
-export function useWorkspaceCommands({ store, config, handlers, typingSoon, absent, accounts, onAccount, onSearch, onGesture }: CommandContext): {
+export function useWorkspaceCommands({ store, config, handlers, typingSoon, absent, accounts, onAccount, folders, onFolder, onSearch, onGesture }: CommandContext): {
   overlay: ReactNode; gestures: GestureHandlers; openPalette: (() => void) | null; keysOf(command: CommandId): string | undefined;
 } {
   const t = useT();
@@ -127,8 +131,14 @@ export function useWorkspaceCommands({ store, config, handlers, typingSoon, abse
     const out: PaletteCommand[] = [];
     for (const id of COMMAND_IDS) {
       const run = all[id];
-      if (!run || id === 'palette.open') continue;
-      out.push({ key: id, command: id, label: t(COMMAND_LABEL[id]), keywords: [translate(OTHER[locale], COMMAND_LABEL[id])], run });
+      if (!run || id === 'palette.open' || (PINNED_COMMANDS as readonly CommandId[]).includes(id)) continue; // a pinned folder is there by its name
+      out.push({ key: id, command: id, label: commandLabel(t, id), keywords: [commandLabel((key, params) => translate(OTHER[locale], key, params), id)], run });
+    }
+    for (const { folderId, name, icon, command } of folders) {
+      out.push({
+        key: `folder:${folderId}`, ...(command ? { command } : {}), icon, label: t('commands.cmd.folder', { folder: name }),
+        keywords: [translate(OTHER[locale], 'commands.cmd.folder', { folder: name })], run: () => onFolder(folderId),
+      });
     }
     if (accounts.length > 1) {
       for (const a of accounts) {
@@ -139,7 +149,7 @@ export function useWorkspaceCommands({ store, config, handlers, typingSoon, abse
       }
     }
     return out;
-  }, [overlay, all, accounts, onAccount, t, locale]);
+  }, [overlay, all, accounts, onAccount, folders, onFolder, t, locale]);
 
   const track = useRef<(PointerTrack & { id: string; row: HTMLElement }) | null>(null);
   const swiped = useRef(false);

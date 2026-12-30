@@ -10,6 +10,7 @@ import { secretCss } from './secret';
 import { settingsCss } from './settings';
 import { sidebarCss } from './sidebar';
 import { folderPageCss } from './folderPage';
+import { stripCss } from './strip';
 import { workspaceCss } from './workspace';
 
-export const mailCss = [workspaceCss, sidebarCss, listCss, folderPageCss, searchCss, settingsCss, secretCss, readerCss, composerCss, extrasCss, narrowCss].join('\n');
+export const mailCss = [workspaceCss, sidebarCss, listCss, folderPageCss, stripCss, searchCss, settingsCss, secretCss, readerCss, composerCss, extrasCss, narrowCss].join('\n');
