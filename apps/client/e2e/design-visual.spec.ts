@@ -286,7 +286,7 @@ for (const theme of ['light', 'dark'] as const) {
 // P26.07: the question of that panel: one sender for good, several of them, a sender at a public service, and the result.
 const asked = (subject: string, senders: string | null, steps: (p: Page, fake: DesignBackend) => Promise<void>): Screen => ({ name: 'move', boxes: () => BOXES().map((b, i) => (i !== 1 ? b : { ...b, mails: [...b.mails,
   { from: ['Çınar Kitabevi', 'siparis@cinarkitabevi.example'], subject: 'Siparişiniz hazırlanıyor', snippet: '', ago: 9000 }, { from: ['Çınar Kitabevi', 'siparis@cinarkitabevi.example'], subject: 'Okul listeniz stokta', snippet: '', ago: 60_000 },
-  { from: ['Deniz Kaya', 'deniz.kaya@gmail.com'], subject: 'Kira sözleşmesi', snippet: '', ago: 1500 }] })), folders: () => pinned(FOLDERS(), 3), async show(p, _phone, fake) {
+  { from: ['Deniz Kaya', 'deniz.kaya@gmail.com'], subject: 'Kira sözleşmesi', snippet: '', text: 'Sözleşme ekte.', ago: 1500 }] })), folders: () => pinned(FOLDERS(), 3), async show(p, _phone, fake) {
   await expect(p.locator('.folder-strip [data-strip="uf-1"] .strip-count')).toHaveText('3');
   await row(p, subject).click();
   await loaded(p);
