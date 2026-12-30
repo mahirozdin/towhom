@@ -10,6 +10,8 @@
 //   * a move to a folder (P26.06, rows 1, 15 and 19) by keyboard: the next row has the focus, the panel stands above the reply bar inside its pane,
 //     also at 1024 × 600 with text at 200 %, axe is clean with the menu and the panel, and J, E and / go on;
 //     with more text than the pane has room for, only the middle of the panel scrolls: title, close button and Undo stay where they are;
+//   * the question after the move (P26.07, rows 1, 20 and 24) by keyboard alone: palette, arrows, Enter; the parts have their measures, axe is clean
+//     with the question, the longer panel and the result, a line of an example is only text, and the row of a sender is a control;
 //   * "Don't let in" is reached by keyboard and seen when its row has the focus.
 import AxeBuilder from '@axe-core/playwright';
 import { expect, type Page } from '@playwright/test';
@@ -143,6 +145,87 @@ export const SCENARIOS: Scenario[] = [
     },
   })),
   ...(['en', 'tr'] as const).map((locale): Scenario => ({
+    name: `the question after a move in ${locale}: 47 messages for good by keyboard alone, its measures, and what looks like a control is one (P26.07, rows 1, 20 and 24)`,
+    run: async (page, url) => {
+      await page.setViewportSize({ width: 1440, height: 1000 });
+      const errors = await open(page, url(`?folders=ask&actions=1&commands=1&locale=${locale}${locale === 'tr' ? '&theme=dark' : ''}`));
+      const words = locale === 'en'
+        ? { command: 'permanent', line: 'fatura@posta.limanenerji.example · 47 messages, this one included', domain: 'limanenerji.example and its subdomains · 47 messages', add: 'Add to filter and move 47 messages', done: '47 messages moved. Mail from fatura@posta.limanenerji.example now goes to Faturalar.', two: 'Add to filter and move 3 messages' }
+        : { command: 'kalıcı', line: 'fatura@posta.limanenerji.example · bu ileti dahil 47 ileti', domain: 'limanenerji.example ve alt adresleri · 47 ileti', add: 'Filtreye ekle ve 47 iletiyi taşı', done: '47 ileti taşındı. fatura@posta.limanenerji.example adresinden gelenler artık Faturalar klasörüne düşer.', two: 'Filtreye ekle ve 3 iletiyi taşı' };
+      const button = page.locator('[data-action="move-apply"]');
+      const radio = (value: string) => page.locator(`.move-option input[value="${value}"]`);
+      const look = (selector: string) => page.locator(selector).first().evaluate((el) => [getComputedStyle(el).backgroundColor, getComputedStyle(el).cursor]);
+      await page.locator('.inbox-row[data-message-id="f47"]').click();
+      await expect(page.locator('.reader-bar [data-action="move"]')).toBeVisible();
+      await page.keyboard.press('v');
+      await expect(page.locator('.menu-search input')).toBeFocused();
+      await page.keyboard.type('faturalar');
+      await expect(page.locator('[data-folder-move="uf-1"]')).toBeVisible();
+      await page.keyboard.press('Enter');
+      await expect(radio('once')).toBeChecked();
+      await expect(page.locator('.move-option:has([value="senders"]) small')).toHaveText(words.line);
+      await expect(page.locator('.move-option:has([value="domain"]) small')).toHaveText(words.domain);
+      expect(await serious(page), 'the question').toEqual([]);
+      // the palette is the way to it; the arrows choose
+      await page.keyboard.press('Control+k');
+      await expect(page.locator('.command-palette input')).toBeFocused();
+      await page.keyboard.type(words.command);
+      await page.keyboard.press('Enter');
+      await expect(radio('once')).toBeFocused();
+      await page.keyboard.press('ArrowDown');
+      await expect(radio('senders')).toBeChecked();
+      await expect(button).toHaveText(words.add);
+      await expect(page.locator('.move-earlier li > span')).toHaveText(['Fatura 46', 'Fatura 45', 'Fatura 44']);
+      expect(await serious(page), 'the longer panel').toEqual([]);
+      const size = await page.evaluate(() => {
+        const of = (s: string) => document.querySelector(s)?.getBoundingClientRect() ?? new DOMRect();
+        return { panel: of('.move-question').width, option: Math.min(...[...document.querySelectorAll('.move-option')].map((x) => x.getBoundingClientRect().height)), radio: of('.move-option .radio').width, box: of('.move-earlier .checkbox').width, line: of('.move-earlier li').height, button: of('[data-action="move-apply"]').height };
+      });
+      expect(size).toMatchObject({ panel: 400, radio: 20, box: 20, button: 40 });
+      expect(size.option).toBeGreaterThanOrEqual(50);
+      expect(size.line).toBeGreaterThanOrEqual(22);
+      const line = await look('.move-earlier li');
+      await page.locator('.move-earlier li').first().hover();
+      expect(await look('.move-earlier li')).toEqual(line);
+      expect(line[1]).not.toBe('pointer');
+      // Space takes the earlier mail away and brings it back; Enter answers
+      await page.keyboard.press('Tab');
+      await expect(page.locator('[data-action="move-earlier"]')).toBeFocused();
+      await page.keyboard.press('Space');
+      await expect(page.locator('.move-earlier li')).toHaveCount(0);
+      await page.keyboard.press('Space');
+      await page.keyboard.press('Enter');
+      await expect(page.locator('.move-question-result')).toHaveText(words.done);
+      expect(await page.evaluate(() => document.activeElement?.closest('.mail-list') !== null)).toBe(true);
+      expect(await serious(page), 'the result').toEqual([]);
+      await expect(page.locator('.inbox-row[data-message-id^="f"]')).toHaveCount(0);
+      await page.keyboard.press('z');
+      await expect(page.locator('.inbox-row[data-message-id="f47"]')).toBeVisible();
+      // several senders, one of them at a public service: rows that are controls, and no whole domain
+      for (const id of ['g1', 'g2']) await page.locator(`[data-select="${id}"]`).check();
+      await page.keyboard.press('v');
+      await expect(page.locator('.menu-search input')).toBeFocused();
+      await page.keyboard.type('faturalar');
+      await expect(page.locator('[data-folder-move="uf-1"]')).toBeVisible();
+      await page.keyboard.press('Enter');
+      await radio('senders').check();
+      await expect(button).toHaveText(words.two);
+      await expect(radio('domain')).toHaveCount(0);
+      await page.mouse.move(0, 0);
+      const row = await look('.move-sender');
+      await page.locator('.move-sender').first().hover();
+      const over = await look('.move-sender');
+      expect([over[0] === row[0], over[1]]).toEqual([false, 'pointer']);
+      expect((await page.locator('.move-sender').first().boundingBox())?.height).toBeGreaterThanOrEqual(44);
+      await page.locator('.move-sender b').first().click(); // the whole row is the label
+      await expect(page.locator('.move-sender .checkbox').first()).not.toBeChecked();
+      await page.locator('.move-sender b').last().click();
+      await expect(button).toHaveAttribute('aria-disabled', 'true');
+      expect(await serious(page), 'several senders').toEqual([]);
+      expect(errors).toEqual([]);
+    },
+  })),
+  ...(['en', 'tr'] as const).map((locale): Scenario => ({
     name: `the panel after a move with more text than fits in ${locale}: title, close and Undo stay in view, the middle scrolls to its end by keyboard (P26.06, row 19)`,
     run: async (page, url) => {
       for (const [width, height, scale] of [[1024, 600, 2], [1024, 600, 1.5], [390, 844, 2]] as const) {
@@ -157,6 +240,7 @@ export const SCENARIOS: Scenario[] = [
         await expect(page.locator('[data-folder-move="uf-2"]')).toBeVisible();
         await page.keyboard.press('Enter');
         await expect(page.locator('.move-question-also')).toContainText('Arşiv 8');
+        await expect(page.locator('.move-option:has([value="senders"]) small')).toContainText(' · '); // the numbers came, and with them another line
         const look = () => page.evaluate(() => {
           const panel = document.querySelector<HTMLElement>('.move-question');
           const middle = document.querySelector<HTMLElement>('.move-question-middle');

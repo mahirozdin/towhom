@@ -210,7 +210,7 @@ export function writeScanStepTx(db: SqlDb, step: ScanStep, found: ReadonlyMap<nu
 // ── Reading ────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 /** What a list and a count of folders ask of a message besides its folder: one piece for both, so that they agree. */
-function shownWhere(screenerSince: string | null, snoozed: HiddenMail | undefined): { sql: string; bind: SqlValue[] } {
+export function shownWhere(screenerSince: string | null, snoozed: HiddenMail | undefined): { sql: string; bind: SqlValue[] } {
   const parts = [IN_USER_FOLDER, ACTIVE_ACCOUNT];
   const bind: SqlValue[] = [];
   if (screenerSince !== null) {

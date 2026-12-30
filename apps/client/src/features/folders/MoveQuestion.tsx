@@ -1,18 +1,24 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// The one panel after a move to a folder (P26.06, docs/product/folders.md "Moving a message"), in its first form: what moved where, with Undo.
+// The one panel after a move to a folder (P26.06, docs/product/folders.md "Moving a message"): what moved where, with Undo, and the question
+// about the next ones (P26.07, MoveAnswers.tsx). A lasting choice makes the same panel longer and ends its time; then it says what came of it.
 // It is no dialog: it takes no focus and every shortcut goes on. It stands over the lower end of the pane it is in, above the buttons there,
 // and never grows out of the pane: what stands under the message scrolls, and the title, the close button and Undo stay in view.
-import { type KeyboardEvent, useEffect, useId, useRef } from 'react';
+import { type KeyboardEvent, useEffect, useId, useRef, useState } from 'react';
 import { Avatar } from '../../design/controls/Avatar';
 import { IconButton } from '../../design/controls/IconButton';
 import { Icon } from '../../design/Icon';
 import { circleCheck, x } from '../../design/icons/entry';
-import { undo2 } from '../../design/icons/mail';
+import { funnel, undo2 } from '../../design/icons/mail';
 import { type Translate, useLocale, useT } from '../../i18n/I18nProvider';
 import { parseMailbox } from '../../reader/sender';
+import { FOLDER_LIMITS } from '../../store/folderFilter';
 import type { StoredMessage } from '../../store/localStore';
+import { PRIMARY } from '../../store/folderOperations';
+import type { MailStoreCaller } from '../../store/mailbox';
 import { useLeaveAfter } from '../shell/useLeaveAfter';
-import type { MoveDone } from './useFolderMoves';
+import { MoveAnswers } from './MoveAnswers';
+import { type Answer, resultText } from './moveChoices';
+import type { MoveAsk, MoveDone } from './useFolderMoves';
 
 /** Avatars of several senders. */
 const FACES = 3;
@@ -32,11 +38,19 @@ const titleOf = (t: Translate, { name, messages, outOfPrimary }: MoveDone): stri
   return count > 1 ? t('folders.move.many', { count, target: name }) : t(outOfPrimary ? 'folders.move.outOfPrimary' : 'folders.move.done', { target: name });
 };
 
-export function MoveQuestion({ done, closeAfterMs = 10_000, onUndo, onClose }: {
+export function MoveQuestion({ done, ask, store, version, closeAfterMs = 10_000, onUndo, onDecide, onFilter, onClose }: {
   done: MoveDone;
+  /** Null: nothing is asked. */
+  ask: MoveAsk | null;
+  store: MailStoreCaller;
+  /** Another value: the mail changed, so it is counted again. */
+  version: string;
   /** 0 = it stays until it is closed. */
   closeAfterMs?: number | undefined;
   onUndo(): void;
+  onDecide(answer: Answer): void;
+  /** Opens the filter of this folder. */
+  onFilter(folderId: string): void;
   onClose(): void;
 }) {
   const t = useT();
@@ -46,7 +60,10 @@ export function MoveQuestion({ done, closeAfterMs = 10_000, onUndo, onClose }: {
   const panel = useRef<HTMLDivElement>(null);
   const title = useRef<HTMLParagraphElement>(null);
   const middle = useRef<HTMLDivElement>(null);
-  useLeaveAfter(panel, closeAfterMs > 0 ? closeAfterMs : null, done.turn, onClose);
+  /** A lasting choice was looked at: the panel waits for the answer, however long it takes. */
+  const [waits, setWaits] = useState(false);
+  const { result } = done;
+  useLeaveAfter(panel, closeAfterMs > 0 && (result !== null || !waits || ask === null) ? closeAfterMs : null, `${done.turn} ${result !== null}`, onClose);
   useEffect(() => {
     const [at, el, pane] = [place.current, panel.current, place.current?.parentElement];
     if (!at || !el || !pane || typeof ResizeObserver === 'undefined') return undefined;
@@ -84,6 +101,8 @@ export function MoveQuestion({ done, closeAfterMs = 10_000, onUndo, onClose }: {
   const about = done.messages.length > 1
     ? senders.length > 1 ? t('folders.move.ofSenders', { count: done.messages.length, senders: senders.length }) : t('folders.suggest.count', { count: done.messages.length })
     : loading ? t('mail.message.loading') : first.envelope?.subject || t('mail.message.noSubject');
+  const undo = <button type="button" className="btn btn-quiet" data-action="undo-move" onClick={onUndo}><Icon of={undo2} />{t('mail.actions.undo')}</button>;
+  const filtered = result === null ? null : result.scene.target === PRIMARY ? result.scene.source : result.scene.target;
   return (
     <div className="move-question-place" ref={place}>
       <div className="move-question" ref={panel} role="group" aria-labelledby={`${id}-title`} data-target={done.request.target} onKeyDown={(e: KeyboardEvent<HTMLElement>) => {
@@ -96,17 +115,33 @@ export function MoveQuestion({ done, closeAfterMs = 10_000, onUndo, onClose }: {
           <p id={`${id}-title`} ref={title} role="status" className="move-question-title">{titleOf(t, done)}</p>
           <IconButton icon={x} data-action="move-question-close" label={t('mail.actions.dismiss')} tooltip="end" onClick={onClose} />
         </div>
-        <div className="move-question-card">
+        {result !== null ? null : <div className="move-question-card">
           <span className="move-question-faces">{senders.slice(0, FACES).map((name, i) => <Avatar key={i} name={name} />)}</span>
           <span className="move-question-about">
             <strong dir="auto" title={names}>{names}</strong>
             <span dir="auto" title={about}>{about}</span>
           </span>
-          <button type="button" className="btn btn-quiet" data-action="undo-move" onClick={onUndo}><Icon of={undo2} />{t('mail.actions.undo')}</button>
+          {undo}
+        </div>}
+        <div role="status" className="move-question-result">
+          {result === null ? null : <p>{resultText(t, result.scene, result.choices, result.answer, result)}</p>}
+          {result?.pinLate ? <p>{t('folders.move.pinLate', { folder: done.name ?? '', limit: FOLDER_LIMITS.max_pinned })}</p> : null}
         </div>
-        {done.also.length === 0 ? null : (
+        {result === null ? null : (
+          <>
+            <div className="move-question-after">
+              {filtered === null ? null : <button type="button" className="btn btn-secondary" data-action="move-filter" onClick={() => onFilter(filtered)}><Icon of={funnel} />{t('folders.waits.open')}</button>}
+              {undo}
+            </div>
+            <p className="move-question-both">{t('folders.move.undoBoth')}</p>
+          </>
+        )}
+        {result !== null || (ask === null && done.also.length === 0) ? null : (
           <div className="move-question-middle" ref={middle} role="group" aria-labelledby={`${id}-title`}>
-            <p className="move-question-also">{t('folders.move.alsoLeft', { folder: list(done.also) })}</p>
+            <div>
+              {done.also.length === 0 ? null : <p className="move-question-also">{t('folders.move.alsoLeft', { folder: list(done.also) })}</p>}
+              {ask === null ? null : <MoveAnswers ask={ask} store={store} version={version} onLasting={() => setWaits(true)} onDone={onClose} onDecide={onDecide} />}
+            </div>
           </div>
         )}
       </div>

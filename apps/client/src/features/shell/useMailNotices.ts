@@ -48,8 +48,10 @@ export interface FolderMove {
   /** The folder's ID, or Primary. */
   readonly target: string;
   readonly messageIds: readonly string[];
-  /** Takes the move back, whether it was sent or not: how many messages are back, and how many were moved again since. Null: nothing was done. */
-  takeBack(): Promise<{ back: number; stayed: number } | null>;
+  /** Takes the move back, whether it was sent or not: how many messages are back, and how many were moved again since; `filter`: say that a filter is back too. Null: nothing was done. */
+  takeBack(): Promise<{ back: number; stayed: number; filter?: boolean } | null>;
+  /** Its panel stands and says itself that a pin came too late (P26.07). */
+  tellsPin?(): boolean;
 }
 
 /** What Undo can take back. */
@@ -400,6 +402,7 @@ export function useMailNotices({ store, openDrafts, onQueued }: MailNoticesOptio
   const dismissNotSent = useCallback((draftId?: string) => setNotSent((n) => (draftId === undefined || n === draftId ? null : n)), []);
   const dismissReminded = useCallback(() => setReminded(null), []);
   const folderTold = useCallback((notice: FolderNotice) => {
+    if (notice.phase === 'pinLate' && last.current !== null && isFolderMove(last.current) && last.current.tellsPin?.()) return;
     if (notice.phase === 'deleted') { // the last thing done, as a deleted draft: `Z` takes nothing older back
       last.current = null;
       setCanUndo(false);

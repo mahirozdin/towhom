@@ -21,7 +21,7 @@ export const STORE_METHODS = [
   'recordSyncResult', 'listSyncHealth',
   'getScreener', 'setScreener', 'recordScreenerChoice', 'recordPriority',
   'applyUserFolders', 'listUserFolders', 'enqueueFolderOp', 'answerFolderOp', 'listFolderOps', 'claimFolderOp', 'settleFolderOp',
-  'listUserFolder', 'countUserFolder', 'countFolderInPrimary', 'previewFolderChunk', 'listSenders', 'userFolderCounts', 'scanFolderChunk', 'folderScanProgress', 'mailPlace', 'mailSpots',
+  'listUserFolder', 'countUserFolder', 'countFolderInPrimary', 'previewFolderChunk', 'listSenders', 'userFolderCounts', 'scanFolderChunk', 'folderScanProgress', 'mailPlace', 'mailSpots', 'senderMail',
 ] as const;
 export type StoreMethod = (typeof STORE_METHODS)[number];
 export type StoreApi = Pick<LocalStore, StoreMethod>;

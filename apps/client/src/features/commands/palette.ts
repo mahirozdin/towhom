@@ -28,7 +28,7 @@ export interface PaletteCommand {
 export function groupOf(c: PaletteCommand): PaletteGroup {
   if (c.command === undefined) return 'go'; // a mailbox or a folder
   if (c.command === 'mail.undo') return 'other';
-  if (c.command.startsWith('mail.')) return 'message';
+  if (c.command.startsWith('mail.') || c.command === 'folders.makePermanent') return 'message';
   return /^(nav|filter|settings)\./.test(c.command) ? 'go' : 'other';
 }
 

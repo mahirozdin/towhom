@@ -10,7 +10,7 @@
 // `deliver(n)` puts n newer ones on top, as a sync does), and `density(name)` switches the density in place; P24.07 adds `labels=1` (40 folders
 // more, some with awkward names, and the third mailbox) and `textScale(n)`; P25.07 adds `folders=1` (three folders of the user, one of them with a
 // filter, and the offline source over them); P25.09 adds `folders=states` (one folder more for each state of its page) and `folders=public` (the
-// same on a public computer); P26.03 adds `folders=pinned` (eight pinned folders for the strip) and P26.04 `folders=ninth` (one more without a pin); P26.06 adds `folders=long` (names of 80 characters, one sender in seven filters) and `actions=1` (mail actions, whose notices stay, and the search); P17.07 adds `commands=1` (the command layer: shortcuts, palette) for the keyboard-only journey of e2e/a11y.spec.ts.
+// same on a public computer); P26.03 adds `folders=pinned` (eight pinned folders for the strip) and P26.04 `folders=ninth` (one more without a pin); P26.06 adds `folders=long` (names of 80 characters, one sender in seven filters), P26.07 `folders=ask` (47 messages of one sender and two of a public mail service, all mail read) and `actions=1` (mail actions, whose notices stay, and the search); P17.07 adds `commands=1` (the command layer: shortcuts, palette) for the keyboard-only journey of e2e/a11y.spec.ts.
 import { StrictMode, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { MailWorkspace } from '../../src/features/mail/MailWorkspace';
@@ -169,8 +169,17 @@ async function seedFolders(): Promise<void> {
     await store.call('applyUserFolders', [own(1, 'Faturalar', 4, ['can@example.org', 'mehmet@example.com.tr']), own(2, name('Projeler/2026'), 1),
       ...[3, 4, 5, 6, 7, 8].map((n) => own(n, name(`Arşiv ${n}`), 0, ['mehmet@example.com.tr']))]);
   }
+  if (folderMode === 'ask') await seedAsk();
   if (withStates) await seedStates();
   while ((await store.call('scanFolderChunk', 500)).more);
+}
+/** The newest message is one of 47 of its sender; every mailbox has read all of its mail, so that no number is "at least". */
+async function seedAsk(): Promise<void> {
+  await store.call('enqueueFolderOp', { kind: 'setting', folder: 'uf-1', set: { pinned: true } });
+  const mails = [['g3', 'Emre Koçak <emre.kocak@gmail.com>', 'Merhaba'], ...Array.from({ length: 47 }, (_, i) => [`f${i + 1}`, 'Liman Enerji <fatura@posta.limanenerji.example>', `Fatura ${i + 1}`]), ['g1', 'Emre Koçak <emre.kocak@gmail.com>', 'Marangoz teklifi'], ['g2', 'Oğuz <oguz@yildirimlojistik.example>', 'Teslimat']] as const;
+  await store.call('upsertMessages', 'acc-a', mails.map(([id], i) => msg(id as string, 100 + i, ['a-in'], true)));
+  for (const [id, sender, subject] of mails) await store.call('putEnvelope', id as string, { sender: sender as string, subject: subject as string, snippet: '' });
+  for (const id of ['acc-a', 'acc-b']) await store.call('setCursor', id, 'c0', new Date().toISOString());
 }
 /** A folder for each state of its page: paused, no match, scanning with and without a match, of a newer app, a filter that waits for an answer. */
 async function seedStates(): Promise<void> {

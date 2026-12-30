@@ -2,16 +2,22 @@
 // A move by hand on the mail screen (P26.06): what the Move menu offers of the user's folders, the move itself, and the one panel after it.
 // The move is held in the queue while its panel stands (P26.05) and is sent as "only this message" when the panel ends: after its time,
 // by its button, with the next move, or when the mail screen goes. Its Undo is that of every mail action (`useMailNotices`).
-import { startTransition, useCallback, useEffect, useRef, useState } from 'react';
+// P26.07: the panel asks about the next ones. A lasting answer completes the same operation, so one Undo takes back the move, both filters and
+// the pin; the panel then says what came of it. When something else let the move go before the answer, the answer is an operation of its own,
+// and the Undo takes back both.
+import { startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { canonicalAddress, sameSender } from '../../store/folderFilter';
 import type { MailSpot } from '../../store/folderMembers';
 import { PRIMARY } from '../../store/folderOperations';
 import type { StoredMessage } from '../../store/localStore';
 import type { MailStoreCaller } from '../../store/mailbox';
 import type { MailboxFolder } from '../../store/mailboxes';
-import type { UserFolderView } from '../../store/userFolders';
+import type { SenderMail } from '../../store/senderMail';
+import type { FolderOp, UserFolderView } from '../../store/userFolders';
 import type { UserFolderSource } from '../../sync/userFolders';
 import type { FolderMove, MailNotices } from '../shell/useMailNotices';
 import { type FolderTarget, changesPlace, folderTargets, movable, placeOf } from './folderMoves';
+import { type Answer, type Choices, type MoveScene, changesOf, chosenOf, choicesOf, messagesOf, questionsOf, sumOf } from './moveChoices';
 
 export interface FolderMovesOptions {
   /** Null = the server takes no moves: nothing is offered. */
@@ -27,6 +33,24 @@ export interface FolderMovesOptions {
   asking: readonly StoredMessage[] | null;
   /** Another value: something moved meanwhile. */
   version: string;
+  /** The server takes lasting answers: filters can be changed by an operation. */
+  lasting: boolean;
+  /** The user's own addresses by mailbox, and the aliases of one; mail from them is no reason for a filter. */
+  addresses?: ReadonlyMap<string, string> | undefined;
+  aliases?: ((accountId: string) => Promise<readonly string[]>) | undefined;
+}
+
+/** What came of a lasting answer. */
+export interface MoveResult {
+  /** As it was before. */
+  readonly scene: MoveScene;
+  readonly choices: Choices;
+  readonly answer: Answer;
+  /** Messages the answer names, the moved ones of these senders too; `partial`: at least so many. */
+  readonly messages: number;
+  readonly partial: boolean;
+  /** The folder was to be pinned, and no place was free. */
+  readonly pinLate: boolean;
 }
 
 /** What the panel says of the last move. */
@@ -40,6 +64,18 @@ export interface MoveDone {
   readonly outOfPrimary: boolean;
   /** Names of other folders that had it. */
   readonly also: readonly string[];
+  /** The folder it came from, as far as it is one. */
+  readonly source: string | null;
+  /** When it was moved. */
+  readonly at: string;
+  /** After a lasting answer. */
+  readonly result: MoveResult | null;
+}
+
+/** The question of the panel; null = none is asked. */
+export interface MoveAsk {
+  readonly scene: MoveScene;
+  readonly choices: Choices;
 }
 
 export interface FolderMoves {
@@ -51,6 +87,9 @@ export interface FolderMoves {
   begin(target: string, messages: readonly StoredMessage[], kept: () => void): void;
   /** The panel, while it stands. */
   done: MoveDone | null;
+  ask: MoveAsk | null;
+  /** The lasting answer. */
+  decide(answer: Answer): void;
   /** The panel ends: only these messages. */
   end(): void;
 }
@@ -61,15 +100,29 @@ interface Job {
   /** The entry of the queue, once it is there. */
   id: string | null;
   over: 'ended' | 'undone' | null;
+  /** Reads the lists again. */
+  kept(): void;
+  /** Its lasting answer, once one was given: what the Undo has to take back, too, and what it says of it. Null: the server or the store refused it. */
+  decided: Promise<Decided | null> | null;
+}
+interface Decided {
+  /** The answer went out alone: the move was sent before. */
+  readonly undo: FolderOp | null;
+  readonly answer: Answer;
+  readonly scene: MoveScene;
+  readonly choices: Choices;
+  readonly mail: readonly SenderMail[];
 }
 
 const NOWHERE: ReadonlyMap<string, MailSpot> = new Map();
 const nothing = () => undefined;
+const isIn = (at: MailSpot, target: string) => (target === PRIMARY ? at.primary : at.folders.includes(target));
 
 export function useFolderMoves(o: FolderMovesOptions): FolderMoves {
   const { source, store, notices, own, folders, listed } = o;
   const [known, setKnown] = useState<{ key: string; spots: ReadonlyMap<string, MailSpot> }>({ key: '', spots: NOWHERE });
   const [done, setDone] = useState<MoveDone | null>(null);
+  const [aliases, setAliases] = useState<ReadonlyMap<string, readonly string[]>>(new Map());
   const turns = useRef(0);
   const job = useRef<Job | null>(null);
 
@@ -99,7 +152,7 @@ export function useFolderMoves(o: FolderMovesOptions): FolderMoves {
     if (!now || now.over !== null || (only && only !== now)) return;
     now.over = why;
     setDone(null);
-    if (why === 'ended' && now.id !== null) void source?.answer(now.id).catch(nothing); // nothing to answer: another operation let it go
+    if (why === 'ended' && now.id !== null && now.decided === null) void source?.answer(now.id).catch(nothing); // nothing to answer: another operation let it go
   }, [source]);
   const end = useCallback(() => over('ended'), [over]);
   // the mail screen goes away, or another one hides it
@@ -107,7 +160,11 @@ export function useFolderMoves(o: FolderMovesOptions): FolderMoves {
 
   const { moveBegan, forget, folderTold } = notices;
   useEffect(() => source?.onResult((r) => {
-    if (r.type !== 'refused' || job.current === null || r.id !== job.current.id) return;
+    if (job.current === null || r.id !== job.current.id) return;
+    if (r.type === 'done') {
+      if (r.notPinned.length > 0) setDone((d) => (d?.result ? { ...d, result: { ...d.result, pinLate: true } } : d));
+      return;
+    }
     job.current.over ??= 'undone';
     setDone(null);
     if (job.current.request) forget(job.current.request); // it is back already, and told by `useFolderRefusals`
@@ -118,12 +175,79 @@ export function useFolderMoves(o: FolderMovesOptions): FolderMoves {
     if (gone) end();
   }, [gone, end]);
 
+  const { addresses } = o;
+  const ownAddresses = useMemo(() => new Set([...(addresses?.values() ?? []), ...[...aliases.values()].flat()].flatMap((a) => canonicalAddress(a) ?? [])), [addresses, aliases]);
+  const { lasting } = o;
+  const ask = useMemo<MoveAsk | null>(() => {
+    if (!lasting || done === null || done.result !== null || own === null) return null;
+    const scene: MoveScene = { messages: done.messages, target: done.request.target, source: done.source, folders: own, own: ownAddresses, at: done.at };
+    const choices = choicesOf(scene);
+    return choices === null ? null : { scene, choices };
+  }, [lasting, done, own, ownAddresses]);
+  const readAliases = () => {
+    for (const accountId of new Set(folders.map((f) => f.accountId))) {
+      if (!aliases.has(accountId)) o.aliases?.(accountId).then((all) => setAliases((was) => new Map(was).set(accountId, all)), nothing);
+    }
+  };
+
+  const decide = (answer: Answer) => {
+    const now = job.current;
+    if (source === null || ask === null || done === null || now?.id == null || now.over !== null || now.decided !== null) return;
+    const { scene, choices } = ask;
+    const { id } = now;
+    const chosen = chosenOf(choices, answer);
+    if (chosen.length === 0) return;
+    const moved = done.messages.map((m) => m.messageId);
+    now.decided = (async (): Promise<Decided | null> => {
+      const { senders: mail, partial } = await store.call('senderMail', { target: scene.target, source: scene.source, questions: questionsOf(scene, chosen, answer), moved });
+      const changes = changesOf(scene, choices, answer, (s) => mail[chosen.findIndex((x) => sameSender(x, s))]?.release ?? []);
+      let r = await source.answer(id, [{ place: { messages: moved, to: scene.target } }, ...changes]);
+      const alone = r.refused === 'not_held'; // the move is on its way already
+      if (alone) r = await source.change({ kind: 'operation', changes });
+      if (r.refused !== undefined) {
+        if (now.over !== null) return null;
+        folderTold({ phase: 'returned', target: done.name, back: alone ? 0 : moved.length, code: r.refused });
+        if (alone) over('ended', now); // the move itself stays, and so does its Undo
+        return null;
+      }
+      now.id = r.id;
+      const { notPinned } = r;
+      if (now.over === null) setDone((d) => (d?.turn !== now.turn ? d : {
+        ...d, result: { scene, choices, answer, partial, pinLate: notPinned.length > 0, messages: answer.earlier ? sumOf(mail).messages : moved.length },
+      }));
+      return { undo: alone ? r.undo ?? null : null, answer, scene, choices, mail };
+    })().catch(() => null).then((d) => {
+      if (d === null && now.over === null) {
+        now.over = 'undone';
+        setDone(null);
+        if (now.request) forget(now.request);
+      }
+      now.kept();
+      return d;
+    });
+  };
+  /** How many of the messages of a lasting answer went somewhere else since. */
+  const wentOn = async (d: Decided, moved: readonly string[], target: string) => {
+    const chosen = chosenOf(d.choices, d.answer);
+    const named = new Set(messagesOf(d.scene, chosen));
+    const others = moved.filter((m) => !d.answer.earlier || !named.has(m));
+    const [now, spots] = await Promise.all([
+      d.answer.earlier ? store.call('senderMail', { target, source: d.scene.source, questions: questionsOf(d.scene, chosen, d.answer), moved }) : null, store.call('mailSpots', others),
+    ]);
+    const left = Object.values(spots).filter((at) => !isIn(at, target)).length;
+    const stayed = left + Math.max(0, now === null ? 0 : sumOf(now.senders).placed - sumOf(d.mail).placed);
+    const all = Object.keys(spots).length + (d.answer.earlier ? sumOf(d.mail).messages : 0);
+    return { back: Math.max(0, all - stayed), stayed, filter: stayed > 0 };
+  };
+
   const begin = (target: string, messages: readonly StoredMessage[], kept: () => void) => {
     if (source === null) return;
     end();
     const folder = own?.find((f) => f.folderId === target);
-    const mine: Job = { turn: ++turns.current, request: null, id: null, over: null };
+    const mine: Job = { turn: ++turns.current, request: null, id: null, over: null, kept, decided: null };
     job.current = mine;
+    const at = new Date().toISOString();
+    if (lasting) readAliases();
     const ids = [...new Set(messages.map((m) => m.messageId))];
     const made = (async () => {
       const before = await store.call('mailSpots', ids);
@@ -146,12 +270,17 @@ export function useFolderMoves(o: FolderMovesOptions): FolderMoves {
         over('undone', mine);
         const move = await made;
         if (!move?.undo) return null;
-        const now = await store.call('mailSpots', move.moved.map((m) => m.messageId));
+        const moved = move.moved.map((m) => m.messageId);
+        const decided = await mine.decided;
+        const told = decided && await wentOn(decided, moved, target).catch(() => null);
+        const now = await store.call('mailSpots', moved);
+        if (decided?.undo) await source.change(decided.undo);
         const { refused } = await source.change(move.undo);
         if (refused !== undefined) return null;
-        const there = Object.values(now).filter((at) => (target === PRIMARY ? at.primary : at.folders.includes(target))).length;
-        return { back: there, stayed: Object.keys(now).length - there };
+        const there = Object.values(now).filter((spot) => isIn(spot, target)).length;
+        return told ?? { back: there, stayed: Object.keys(now).length - there };
       },
+      tellsPin: () => mine.decided !== null && mine.over === null,
     };
     mine.request = request;
     moveBegan(request);
@@ -164,9 +293,12 @@ export function useFolderMoves(o: FolderMovesOptions): FolderMoves {
       else if (mine.over === null) {
         const { moved, before } = move;
         const had = new Set(moved.flatMap((m) => before[m.messageId]?.folders ?? []));
+        const [lay, ...more] = had;
         startTransition(() => setDone({
           turn: mine.turn, request, messages: moved, name: target === PRIMARY ? null : folder?.name ?? '',
           outOfPrimary: folder?.pinPosition === null && moved.some((m) => before[m.messageId]?.primary),
+          // out of a list that is no folder, only a move to Primary says what it was taken from
+          source: listed !== null && listed !== PRIMARY ? listed : target === PRIMARY && more.length === 0 ? lay ?? null : null, at, result: null,
           also: (own ?? []).filter((f) => had.has(f.folderId) && f.folderId !== target && f.folderId !== listed).map((f) => f.name),
         }));
       }
@@ -180,6 +312,6 @@ export function useFolderMoves(o: FolderMovesOptions): FolderMoves {
       const r = offered === null ? null : movable(messages, target, facts(messages));
       return r?.state === 'on' ? r.messages : [];
     },
-    begin, done: gone ? null : done, end,
+    begin, done: gone ? null : done, ask: gone ? null : ask, decide, end,
   };
 }

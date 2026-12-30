@@ -258,6 +258,38 @@ for (const [name, moved] of [['move-menu', false], ['move-once', true]] as const
   });
 }
 
+// P26.07: the question of that panel: one sender for good, several of them, a sender at a public service, and the result.
+const asked = (subject: string, senders: string | null, steps: (p: Page, fake: DesignBackend) => Promise<void>): Screen => ({ name: 'move', boxes: () => BOXES().map((b, i) => (i !== 1 ? b : { ...b, mails: [...b.mails,
+  { from: ['Çınar Kitabevi', 'siparis@cinarkitabevi.example'], subject: 'Siparişiniz hazırlanıyor', snippet: '', ago: 9000 }, { from: ['Çınar Kitabevi', 'siparis@cinarkitabevi.example'], subject: 'Okul listeniz stokta', snippet: '', ago: 60_000 },
+  { from: ['Deniz Kaya', 'deniz.kaya@gmail.com'], subject: 'Kira sözleşmesi', snippet: '', ago: 1500 }] })), folders: () => pinned(FOLDERS(), 3), async show(p, _phone, fake) {
+  await expect(p.locator('.folder-strip [data-strip="uf-1"] .strip-count')).toHaveText('3');
+  await row(p, subject).click();
+  await loaded(p);
+  for (const id of senders === null ? [] : [subject, ...senders.split('|')]) await row(p, id).locator('xpath=ancestor::li').locator('[data-select]').check();
+  await p.keyboard.press('v');
+  await expect(p.locator('[data-folder-move="uf-4"]')).toBeVisible();
+  await p.keyboard.type('okun');
+  await p.keyboard.press('Enter');
+  await expect(p.locator('.move-choices')).toBeVisible();
+  await steps(p, fake);
+  await loaded(p);
+} });
+const forGood = async (p: Page) => {
+  await p.locator('.move-option input[value="senders"]').check();
+  await expect(p.locator('[data-action="move-apply"]')).toHaveText(/^Filtreye ekle ve \d+ iletiyi taşı$/);
+};
+for (const [name, theme, screen] of [
+  ['move-permanent', 'light', asked('yola çıktı', null, forGood)], ['move-permanent', 'dark', asked('yola çıktı', null, forGood)], ['move-several', 'light', asked('yola çıktı', 'Photos|Kira', forGood)],
+  ['move-public', 'light', asked('Kira', null, async (p) => { await p.locator('.move-question').hover(); })],
+  ['move-result', 'light', asked('yola çıktı', null, async (p, fake) => { await forGood(p); fake.online = false; await p.locator('[data-action="move-apply"]').click(); await p.locator('.move-question-result').hover(); await expect(p.locator('.move-question-result')).not.toBeEmpty(); })],
+] as const) {
+  test(`${name}, ${theme}, 1440`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme: theme });
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await shoot(page, screen, false, `${name}-1440-${theme}`);
+  });
+}
+
 test('inbox, compact, light, 1440', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await shoot(page, SCREENS[0] as Screen, false, 'inbox-compact-1440-light', { v: 1, density: 'compact' });

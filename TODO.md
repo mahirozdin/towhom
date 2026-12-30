@@ -39,7 +39,7 @@
 | P23 | IN_PROGRESS | Live MVP: live acceptance | P23.08 |
 | P24 | IN_PROGRESS | Folders: shared boxes, sidebar | P24.09 |
 | P25 | IN_PROGRESS | Folders: folders and filters | P25.10 |
-| P26 | IN_PROGRESS | Folders: Primary, strip, moving | P26.07 |
+| P26 | IN_PROGRESS | Folders: Primary, strip, moving | P26.08 |
 | P27 | NOT_STARTED | Folders: extras, Gmail tabs | P27.01 (⏸M25) |
 
 ## Sıradaki iş
@@ -778,7 +778,7 @@ Full specification per task: [p26-primary-strip-drag.md](docs/development/folder
 - [x] ⛓P26.03 **P26.04 — Pin button, ninth pin, order.** Pin beside the name and in the editor; the ninth asks which one it replaces. [Spec](docs/development/folders/p26-primary-strip-drag.md#p2604--pin-button-ninth-pin-order).
 - [x] ⛓P26.04 **P26.05 — The held move and its undo in the queue.** Move and answer leave as one operation; a refused one brings the message back. [Spec](docs/development/folders/p26-primary-strip-drag.md#p2605--the-held-move-and-its-undo-in-the-queue). Kritik yol.
 - [x] ⛓P26.05 **P26.06 — Move to a folder once, by keyboard and button.** `V`, menu, first form of the panel, one Undo. [Spec](docs/development/folders/p26-primary-strip-drag.md#p2606--move-to-a-folder-once-by-keyboard-and-button).
-- [ ] ⛓P26.06 **P26.07 — Make it permanent, in the same panel.** Sender or domain, earlier mail with its number, no second window. [Spec](docs/development/folders/p26-primary-strip-drag.md#p2607--make-it-permanent-in-the-same-panel).
+- [x] ⛓P26.06 **P26.07 — Make it permanent, in the same panel.** Sender or domain, earlier mail with its number, no second window. [Spec](docs/development/folders/p26-primary-strip-drag.md#p2607--make-it-permanent-in-the-same-panel).
 - [ ] ⛓P26.07 **P26.08 — Dragging rows with the mouse.** Several messages, `Esc` cancels, 50 ms to feedback; folders are sorted the same way. Parts a, b. [Spec](docs/development/folders/p26-primary-strip-drag.md#p2608--dragging-rows-with-the-mouse).
 - [ ] ⛓P26.08 **P26.09 — Phone: long press, move sheet, the same question.** Everything works without dragging. [Spec](docs/development/folders/p26-primary-strip-drag.md#p2609--phone-long-press-move-sheet-the-same-question).
 

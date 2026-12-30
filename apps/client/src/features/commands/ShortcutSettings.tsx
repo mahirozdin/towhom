@@ -22,6 +22,7 @@ const COMMAND_LABEL: Readonly<Record<Exclude<CommandId, PinnedCommand>, MessageK
   'mail.archive': 'commands.cmd.archive',
   'mail.trash': 'mail.actions.trash',
   'mail.move': 'commands.cmd.move',
+  'folders.makePermanent': 'commands.cmd.makePermanent',
   'mail.reply': 'mail.compose.reply',
   'mail.replyAll': 'mail.compose.replyAll',
   'mail.forward': 'mail.compose.forward',
@@ -57,7 +58,7 @@ export function commandLabel(say: (key: MessageKey, params?: Record<string, stri
 type Group = 'navigation' | 'writing' | 'message';
 const GROUPS: readonly Group[] = ['navigation', 'writing', 'message'];
 const WRITING: readonly CommandId[] = ['compose.new', 'compose.send', 'mail.reply', 'mail.replyAll', 'mail.forward'];
-const groupOf = (c: CommandId): Group => (WRITING.includes(c) ? 'writing' : c.startsWith('mail.') ? 'message' : 'navigation');
+const groupOf = (c: CommandId): Group => (WRITING.includes(c) ? 'writing' : c.startsWith('mail.') || c === 'folders.makePermanent' ? 'message' : 'navigation');
 
 export interface ShortcutSettingsProps {
   bindings: Bindings;

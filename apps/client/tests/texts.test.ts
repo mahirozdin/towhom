@@ -32,6 +32,12 @@ describe('one of something', () => {
     ['reminders.actionPartial', { failed: 1 }, '1 of 1 message could not be changed. Try again.'],
     ['reminders.picker.snoozeTitle', {}, 'Snooze 1 message until'],
     ['reminders.picker.followupTitle', {}, 'Remind me if no reply to 1 message by'],
+    ['folders.move.of', { sender: 'a@b.example' }, 'a@b.example · 1 message, this one included'],
+    ['folders.move.ofDomain', { domain: 'b.example' }, 'b.example and its subdomains · 1 message'],
+    ['folders.move.chosen', {}, 'Everything from 1 chosen sender'],
+    ['folders.move.earlier', {}, 'Also apply to earlier mail: 1 message'],
+    ['folders.move.elsewhere', {}, '1 message was put in another folder by hand and stays there.'],
+    ['folders.move.result.moved', {}, '1 message moved.'],
     ['security.lock.wrong', {}, 'Wrong passcode. 1 try left before you are signed out.'],
   ])('%s', (key, params, text) => {
     expect(en(key, { ...params, count: 1 })).toBe(text);
@@ -41,7 +47,7 @@ describe('one of something', () => {
     // these counts are never 1: another text says it for one, fixed choices of days, a full page of results, and a notice
     // for more than a few messages, and a move of several messages (P26.06: one message has its own title and card)
     const never = ['mail.drafts.deletedMany', 'mail.action.lastDays', 'mail.search.coverage.truncated', 'notify.newMailCount',
-      'folders.move.many', 'folders.move.manyToPrimary', 'folders.move.ofSenders'];
+      'folders.move.many', 'folders.move.manyToPrimary', 'folders.move.ofSenders', 'folders.move.onceMany', 'folders.move.senders'];
     const plural = Object.entries(catalogues.en)
       .filter(([key, text]) => !key.endsWith('One') && /\{(count|total|messages|mailboxes)\} ([a-z]+ ){0,2}(?!this\b)[a-z]+s\b/.test(text)).map(([key]) => key);
     expect(plural.length).toBeGreaterThan(10);

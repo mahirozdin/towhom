@@ -67,6 +67,7 @@
 // P26.06: a message goes to a folder of the user through the Move menu (`moveToFolder`). That is an operation of the folders and no mail action:
 // it has its own queue and no command to the provider (I-07). One panel says what moved (MoveQuestion.tsx); it stands at the end of the reader
 // pane, or of the list while a composer is there.
+// P26.07: the panel asks about the next ones; its answer changes the filters in the same operation (moveChoices.ts, MoveAnswers.tsx).
 // P17.07 (accessibility audit): the keyboard focus is never dropped. When the focused element leaves the tree (a view
 // switched by a shortcut or the palette, an archived row), the focus moves to the heading of the list pane, so a
 // keyboard or screen-reader user stays in the workspace instead of restarting from the top of the document.
@@ -1513,8 +1514,10 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
   });
   /** P26.06: the list on screen when it is Primary or a folder of the user: only from there a move to a folder takes a row. */
   const placeList = searching || entry !== null ? null : inPrimary ? PRIMARY_PLACE : ownFolder?.folderId ?? null;
+  const senderAliases = useMemo(() => (senders ? (accountId: string) => senders.list(accountId).then((l) => l.addresses.map((a) => a.address)) : undefined), [senders]);
   const moves = useFolderMoves({
     source: actions && own.movable ? userFolders ?? null : null, store, notices, own: own.list, folders, listed: placeList, version: `${refreshKey ?? ''} ${metaKey}`,
+    lasting: own.lasting, addresses, aliases: senderAliases,
     asking: moveAt === null ? null : moveAt === 'list' ? state.items.filter((m) => selected.has(m.messageId)) : open ? [open] : [],
   });
   /** A move to a folder of the user, or to Primary: as `act` the rows leave in this event, and everything else follows. */
@@ -1794,6 +1797,8 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
       'nav.important': () => select(IMPORTANT),
       'nav.review': () => select({ kind: 'view', view: 'review' }),
     } : {}),
+    // the panel never takes the focus by itself: this is the way to it by keyboard
+    ...(moves.ask ? { 'folders.makePermanent': () => workspaceRoot.current?.querySelector<HTMLElement>('.move-question input[type="radio"]:checked')?.focus() } : {}),
     'nav.primary': () => select(PRIMARY),
     ...Object.fromEntries(pins.slice(0, PINNED_COMMANDS.length).map(({ folder }, i) => [PINNED_COMMANDS[i], () => openPinned(folder.folderId)])),
     'nav.all': () => select(ALL_INBOX),
@@ -1899,7 +1904,11 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
 
   const questionAt = !moves.done ? null : panes.reader && (frame === null || frame === 'min' || !panes.list) ? 'reader' : 'list';
   const question = moves.done && (
-    <MoveQuestion key={moves.done.turn} done={moves.done} closeAfterMs={actions?.noticeMs} onClose={() => endMove(moves.end)} onUndo={() => endMove(() => notices.undo(moves.done?.request))} />
+    <MoveQuestion key={moves.done.turn} done={moves.done} closeAfterMs={actions?.noticeMs} onClose={() => endMove(moves.end)} onUndo={() => endMove(() => notices.undo(moves.done?.request))}
+      ask={moves.ask} store={store} version={`${refreshKey ?? ''} ${metaKey}`} onDecide={(answer) => endMove(() => moves.decide(answer))} onFilter={(folderId) => {
+        const folder = own.list?.find((f) => f.folderId === folderId);
+        if (folder) own.commands.filter(folder);
+      }} />
   );
 
   const workspace = (

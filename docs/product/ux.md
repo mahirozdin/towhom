@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-30 — P26.06, P26.04, P26.03, P26.02, P25.09, P25.08, P25.07, P24.08, P24.07, P24.06, P24.05, P24.04, P24.02, P24.00, P22.47, P22.46, P22.44, P22.43, P22.41, P22.40, P22.38, P23.06, P22.37, P22.36, P22.35, P22.34, P22.33, P22.32, P22.31, P22.30, P22.22, P20.26, P22.21, P22.20, P22.19, P22.18, P22.17, P22.16, P22.15, P22.13, P22.12, P22.10, P20.25, P22.08, P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
+> Last updated: 2026-12-30 — P26.07, P26.06, P26.04, P26.03, P26.02, P25.09, P25.08, P25.07, P24.08, P24.07, P24.06, P24.05, P24.04, P24.02, P24.00, P22.47, P22.46, P22.44, P22.43, P22.41, P22.40, P22.38, P23.06, P22.37, P22.36, P22.35, P22.34, P22.33, P22.32, P22.31, P22.30, P22.22, P20.26, P22.21, P22.20, P22.19, P22.18, P22.17, P22.16, P22.15, P22.13, P22.12, P22.10, P20.25, P22.08, P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -199,6 +199,7 @@ button. Locked by `apps/client/tests/commands.test.ts` and `apps/client/tests/co
 | The first to the eighth pinned folder (P26.03) | `2` to `9`, the same; nothing without such a folder. "Go to {folder}" in the palette is there for every folder |
 | Needs review (a server that sorts mail) | `Shift+R` |
 | Open settings (P22.02) | `Mod+,`; none in a browser on a Mac, which keeps it |
+| Make this move permanent (P26.07) | none, in the palette while the panel after a move asks; it puts the focus on the chosen answer |
 | All Inbox, Drafts, Important, all mailboxes | none, in the palette |
 
 - **Layouts.** A symbol is the character typed, without the Shift, AltGr or Option that typed it, so on Turkish Q `/`
@@ -565,6 +566,12 @@ menu with "Move earlier", "Move later" and "Unpin {folder}": right button, menu 
 One panel at the end of the reader pane, above the reply bar, says what moved where, also which other folder it left, with Undo; while a composer is in that pane it stands at the end of the list. When the pane is too low for all of it, the text under the message scrolls; title, close button and Undo stay. It takes no focus and stops no key.
 It leaves after 10 s, by its button, by Escape inside it, with the next move, or when Settings opens; `Z` still takes the move back then. The time stands still under the pointer or the focus. Nothing goes to the provider.
 Locked by `apps/client/tests/{app-move-question.test.tsx,folder-moves.test.ts}`, `apps/client/e2e/{folders,actions}.spec.ts` and the pictures `move-menu` and `move-once`.
+
+**Make it permanent (P26.07):** under the moved message the same panel asks "What about the next ones?". "Only this message" is chosen; the others are everything from this sender and everyone at this domain, each with its number of messages, which follows
+a moment later. At a public mail service a line says why the domain is not there; after a move to Primary the one other choice is "Don't put this sender in {source} anymore". Choosing one makes the panel longer and ends its time, also after going back: earlier mail (on) with the
+last three, senders with a box each, other folders that take the sender, the pin when the folder is not pinned, and one button that says what it does. No second window opens. Then the panel says what came of it, with "Open filter" and one Undo for the filter and the
+move together, and leaves after 10 s. By keyboard: "Make this move permanent" in the palette, arrows, Space, `Enter`; afterwards the focus is on the list. What is asked when, and every text: [folders](folders.md#moving-a-message).
+Locked by `apps/client/tests/{move-choices.test.ts,sender-mail.test.ts,app-move-question.test.tsx}`, `apps/client/e2e/{folders,overflow}.spec.ts` and the pictures `move-{once,permanent,several,public,result}`.
 
 **Names of mailboxes and folders (P21.12):** a mailbox is named by its own address in the tree, the filter, the rows, the
 search, Settings and the agent consent page. The address is read once per mailbox and kept on the device, so it is there

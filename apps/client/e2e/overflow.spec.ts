@@ -27,9 +27,9 @@ const faults = (page: Page) => page.evaluate(() => {
     const r = x.getBoundingClientRect();
     return r.width > 1 && r.height > 1 && getComputedStyle(x).visibility === 'visible' && !x.closest('.visually-hidden, [hidden], [inert]') && x.checkVisibility();
   };
-  const BOXES = '.workspace-pane, .folder-filter, .filter-place, .filter-place-list, .change-list, .folder-editor-scroll, .folder-editor-filter, .folder-editor-preview, .sidebar-scroll, .reader-scroll, .composer, .composer-scroll, .composer-notices, .settings-nav, .settings-content, .dialog, .file-preview, .file-preview-body, .command-palette, .command-palette-list, .menu, .menu-search > ul, .mail-search, .mail-search-filters, .inbox, .entry-list, .shell-notices, .onboarding-screen, .signin, .onboarding';
+  const BOXES = '.workspace-pane, .folder-filter, .filter-place, .filter-place-list, .change-list, .folder-editor-scroll, .folder-editor-filter, .folder-editor-preview, .sidebar-scroll, .reader-scroll, .composer, .composer-scroll, .composer-notices, .settings-nav, .settings-content, .dialog, .file-preview, .file-preview-body, .command-palette, .command-palette-list, .menu, .menu-search > ul, .mail-search, .mail-search-filters, .move-question, .move-question-middle, .inbox, .entry-list, .shell-notices, .onboarding-screen, .signin, .onboarding';
   for (const x of [root, ...root.querySelectorAll(BOXES)]) if (x !== document.body && seen(x) && x.scrollWidth > x.clientWidth + 1) out.push(`${name(x).slice(0, 60)} holds ${x.scrollWidth} px in ${x.clientWidth}`);
-  const BARS = '.folder-strip:not([data-phone]), .reader-bar, .mail-actions-bulk, .composer-head, .composer-actions, .list-bar, .pane-header, .reply-actions, .dialog-actions, .mail-search-row, .auth-top, .sidebar-head, .sidebar-foot';
+  const BARS = '.folder-strip:not([data-phone]), .reader-bar, .mail-actions-bulk, .composer-head, .composer-actions, .list-bar, .pane-header, .reply-actions, .move-question-head, .move-question-after, .move-apply, .dialog-actions, .mail-search-row, .auth-top, .sidebar-head, .sidebar-foot';
   for (const x of root.querySelectorAll<HTMLElement>('button, input, select, textarea, summary, a, p, h1, h2, h3, h4, b, label, time, .tree-count, .badge, .notice, .chip, .attachment, .avatar')) {
     if (!seen(x) || x.closest('.deliveries, .folder-strip[data-phone]')) continue; // the strip of a phone scrolls
     const r = x.getBoundingClientRect();
@@ -100,6 +100,41 @@ for (const [what, locale, dir, textScale, widths] of LOOKS) {
       });
     });
   }
+}
+
+// P26.07: the panel after a move, longer by a lasting choice, and with its result; the longest name of a folder and of a sender.
+for (const [what, locale, dir] of [['EN', 'en-GB', 'ltr'], ['TR', 'tr-TR', 'ltr'], ['TR, right to left', 'tr-TR', 'rtl']] as const) {
+  test(`the question after a move, text size 2, ${what}`, async ({ browser }) => {
+    test.setTimeout(120_000);
+    const page = await browser.newPage({ locale, timezoneId: TIME_ZONE, reducedMotion: 'reduce', viewport: { width: 1024, height: 900 } });
+    const fake = new DesignBackend(LONG_BOXES(), true).withFolders(LONG_FOLDERS().map((f) => (f.folder_id === 'uf-long' ? { ...f, definition: JSON.stringify({ version: 1, senders: [], cards: [], except: { senders: [], rows: [] } }), pin_position: undefined } : f)) as ReturnType<typeof LONG_FOLDERS>);
+    await openDesign(page, fake, { v: 1, textScale: 2 });
+    await page.evaluate((d) => { document.documentElement.dir = d; }, dir);
+    // the heading of the provider folders and "New message" are too wide for the sidebar at this size, with and without the panel
+    const wrong = async () => (await faults(page)).filter((x) => !x.includes('.tree-fold') && !x.includes('[compose]'));
+    for (const width of [1024, 640]) {
+      await page.setViewportSize({ width, height: 900 });
+      await page.locator('.mail-list .inbox-row').first().click();
+      await page.locator('.reader-bar [data-action="move"]').click();
+      await page.locator('[data-folder-move="uf-long"]').click();
+      await page.locator('.move-option input[value="domain"]').check();
+      await expect(page.locator('.move-more')).toBeVisible();
+      for (const s of ['[data-action="move-question-close"]', '[data-action="undo-move"]']) await expect(page.locator(s), `${width} ${s}`).toBeInViewport({ ratio: 1 });
+      expect(await wrong(), `${width}`).toEqual([]);
+      const button = page.locator('[data-action="move-apply"]');
+      await button.scrollIntoViewIfNeeded();
+      await expect(button).toBeInViewport({ ratio: 0.98 }); // it scrolls by whole pixels, and its edge lies between two
+      expect(await wrong(), `${width}, the button`).toEqual([]);
+      fake.online = false; // this server keeps no operation: it waits on the device
+      await button.click();
+      await expect(page.locator('.move-question-after')).toBeVisible();
+      expect(await wrong(), `${width}, the result`).toEqual([]);
+      await page.locator('[data-action="undo-move"]').click();
+      await expect(page.locator('.move-question')).toHaveCount(0);
+      fake.online = true;
+    }
+    await page.close();
+  });
 }
 
 // P26.03, rows 2, 3, 4 and 7: the strip with eight pinned folders. What is shown and what is in the menu are together all of them, each once.

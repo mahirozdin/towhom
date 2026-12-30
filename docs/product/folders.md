@@ -1,9 +1,9 @@
 # Folders, filters and Primary
 
-> Last updated: 2026-12-30 — P26.06, P26.05, P26.04, P26.03, P26.02, P26.01, P25.09, P25.08, P25.07, P25.01, P24.00
+> Last updated: 2026-12-30 — P26.07, P26.06, P26.05, P26.04, P26.03, P26.02, P26.01, P25.09, P25.08, P25.07, P25.01, P24.00
 > Source: owner decisions 2026-12-29 (KR46–KR51), [ADR-0037](../adr/0037-user-folders-and-filters.md), [ADR-0038](../adr/0038-gmail-tabs-as-provider-facts.md) · Owner of: folders of the user, filters, Primary, pins and the question after a move: their meaning, scenarios and texts
 
-**Status: folders and filters are built (P25), and Primary as list, number and start view with the notifications by place (P26.01, P26.02), the strip with its keys (P26.03) and pinning (P26.04). A message is moved once by keyboard and button (P26.05, P26.06); the permanent choice, dragging and the sheets of a phone are not built (P26).** Phases P24–P27 build it. The sidebar has folders since P25.07 ([UX](ux.md), UX-02): make, rename, icon and color, order, delete, open. The filter is written in an editor that shows what comes in and goes out before it is saved (P25.08). The folder has its page with the filter, its states and its changes (P25.09). There is no "Why here?" yet (P27). Where data lives, where membership is computed,
+**Status: folders and filters are built (P25), and Primary as list, number and start view with the notifications by place (P26.01, P26.02), the strip with its keys (P26.03) and pinning (P26.04). A message is moved by keyboard and button, once (P26.05, P26.06) or for good (P26.07); dragging and the sheets of a phone are not built (P26).** Phases P24–P27 build it. The sidebar has folders since P25.07 ([UX](ux.md), UX-02): make, rename, icon and color, order, delete, open. The filter is written in an editor that shows what comes in and goes out before it is saved (P25.08). The folder has its page with the filter, its states and its changes (P25.09). There is no "Why here?" yet (P27). Where data lives, where membership is computed,
 how undo works and all limits are in [ADR-0037](../adr/0037-user-folders-and-filters.md). Values marked [PROPOSED] can change without a new decision.
 
 ## The rule in three sentences
@@ -100,6 +100,9 @@ The message moves at once. Then **one** panel asks about the next ones: at the l
 - **Earlier mail** is what the filter finds of that sender, and what lies in the **source** folder by hand. What the user put in any other folder stays there.
   While mail is still being scanned the number says so ([counts](#counts)).
 - **From a place that is no folder** (All Inbox, search): nothing is taken out of a folder by itself. Folders that also take the sender are shown with a box to take the sender out of them.
+- "Also goes to" names a folder whose filter names the sender. One whose condition holds for anybody, such as a subject, is not listed, nor is one that is paused.
+- **Not asked either [PROPOSED]:** when the target's filter is paused or was made with a newer version, and for more than 30 senders, because one operation holds 100 changes. From All Inbox to Primary the source is the one folder the messages lay in;
+  with several there is no question. Of one sender at most 1,000 messages are taken out of the source by hand in one operation, the newest first; the rest stays there.
 - An archived message can go into a folder, not to Primary; that target is dim and names "Move to inbox", which is a real move.
 - Dropping where nothing would change does nothing. Later replies in a conversation do not follow a moved message.
 
@@ -344,6 +347,8 @@ Every text in English and Turkish (I-14). The word is **filter / filtre**; the u
 | Public domain | {domain} is a public mail service, so it can't be chosen as a whole. | {domain} herkese açık bir alan adı, tamamı seçilemez. |
 | Choice, 5b | Don't put this sender in {source} anymore | Bu gönderici artık {source} klasörüne gelmesin |
 | Choice, 11b | Everything from these {count} senders | Bu {count} göndericiden gelenlerin hepsi |
+| Choice, 11b, not all ticked; none [PROPOSED] | Everything from {count} chosen senders · Choose at least one sender. | Seçilen {count} göndericiden gelenlerin hepsi · En az bir gönderici seçin. |
+| Choice, 5b, several [PROPOSED] | Don't put {count} chosen senders in {source} anymore | Seçilen {count} gönderici artık {source} klasörüne gelmesin |
 | Earlier, 8a | Also apply to earlier mail: {count} messages | Geçmişteki iletilere de uygula: {count} ileti |
 | Earlier, placed elsewhere | {count} messages were put in another folder by hand and stay there. | {count} ileti elle başka klasöre konmuş, orada kalır. |
 | Not pinned, 2b | {target} isn't pinned: new mail also shows in Primary. · Pin {target} | {target} sabit değil: yeni gelenler Birincil'de de görünür. · {target} klasörünü sabitle |
@@ -357,6 +362,7 @@ Every text in English and Turkish (I-14). The word is **filter / filtre**; the u
 | Result, 4b′ | Mail from everyone at {domain} now goes to {target}. Senders removed from {source}: {count}. | {domain} adreslerinden gelenlerin tamamı artık {target} klasörüne düşer. {source} filtresinden çıkan gönderici: {count}. |
 | Result, 4c | All mail from {sender} now goes to {target}, not only what matched the filter of {source}. | {sender} adresinden gelenlerin tamamı artık {target} klasörüne düşer, yalnız {source} filtresine uyanlar değil. |
 | Result, 5b | Mail from {sender} won't go to {source} anymore. | {sender} adresinden gelenler artık {source} klasörüne düşmeyecek. |
+| Result, several senders; 5b, several [PROPOSED] | {count} messages moved. Mail from these {senders} senders now goes to {target}. · Mail from these {senders} senders won't go to {source} anymore. | {count} ileti taşındı. Bu {senders} göndericiden gelenler artık {target} klasörüne düşer. · Bu {senders} göndericiden gelenler artık {source} klasörüne düşmeyecek. |
 | Result, 8b | Only new mail goes to {target}. Earlier mail stayed where it was. | Yalnız bundan sonra gelenler {target} klasörüne düşer. Eskiler yerinde kaldı. |
 | Under the result | Open filter · Undo takes back the change to the filter and the move together. | Filtreyi aç · Geri al, filtre değişikliğini ve taşımayı birlikte döndürür. |
 | Undone | Undone. {count} messages are back where they were. | Geri alındı. {count} ileti eski yerine döndü. |

@@ -74,6 +74,8 @@ export interface OwnFolders {
   turn: number;
   /** The server takes moves by hand. */
   movable: boolean;
+  /** It changes filters with such a move (P26.07). */
+  lasting: boolean;
 }
 
 /** `folder` null: a new one. `kept`: its saved filters that wait for the user's answer. */
@@ -298,7 +300,7 @@ export function useOwnFolders(o: OwnFoldersOptions): OwnFolders {
     </>
   );
   return {
-    list, items, scanning, commands, read, dialog, turn, movable: offer?.changes.includes('place') === true, slot: setSlot, editing: frame === 'place', temporary: source?.temporary ?? false,
+    list, items, scanning, commands, read, dialog, turn, movable: offer?.changes.includes('place') === true, lasting: (['add', 'close', 'pin'] as const).every((c) => offer?.changes.includes(c) === true), slot: setSlot, editing: frame === 'place', temporary: source?.temporary ?? false,
     count: numbers.count !== null && numbers.count.folder === o.currentId ? numbers.count.n : null, editHere: (folder) => void openFilter(folder, true),
   };
 }

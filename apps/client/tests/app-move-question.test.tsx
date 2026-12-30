@@ -3,13 +3,14 @@
 // P26.06 through the real <App/> (docs/development/folders/p26-primary-strip-drag.md, rows 1–4 and 6–18), by keyboard: V, type, Enter moves
 // a message to a folder of the user, one panel says so, and one Undo takes it back. The fake server keeps the folders and places. Expected
 // texts and places come from docs/product/folders.md (scenarios 1a, 2a, 3, 5a, 11a, 12b). Rows 5 and 9 are in folder-moves.test.ts, 19 in
-// e2e/folders-support.ts.
+// e2e/folders-support.ts. P26.07: the question of the panel and its lasting answer (rows 1–5, 7, 8, 11–15, 19, 21–24 of that task); the
+// table of the rules is in move-choices.test.ts, the counting in sender-mail.test.ts.
 import { act } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { MailStoreCaller } from '../src/store/mailbox';
 import type { FolderOp } from '../src/store/userFolders';
 import { ACC, ACC2, type Mail, type Net, type SignInOptions, cleanUpApps, mailbox, openApp, settle } from './app-support';
-import { FakeFolderServer, filterOf, folderRoutes, operation, place } from './folder-support';
+import { FakeFolderServer, filterOf, folderRoutes, operation, place, sendersOf } from './folder-support';
 import { folder } from './store-support';
 
 cleanUpApps();
@@ -38,7 +39,7 @@ async function start(o: SignInOptions & { has?: FolderOp[]; mails?: Mail[]; plac
   const server = new FakeFolderServer();
   for (const op of o.has ?? []) server.other(op);
   folderRoutes(net, server);
-  mailbox(net, ACC, {
+  const box = mailbox(net, ACC, {
     folders: [folder('in', 'INBOX', 'inbox'), folder('ar', 'Arşiv', 'archive'), folder('ju', 'Spam', 'junk'), folder('tr', 'Çöp', 'trash'), folder('se', 'Sent', 'sent'), folder('dr', 'Drafts', 'drafts'), folder('fa', 'Faturalar')],
     mails: o.mails ?? [mail('m1', 1), mail('m2', 2), mail('m3', 3)],
   });
@@ -46,7 +47,7 @@ async function start(o: SignInOptions & { has?: FolderOp[]; mails?: Mail[]; plac
   const b = await openApp(net, o);
   const q = <T extends HTMLElement = HTMLElement>(selector: string) => b.el.querySelector<T>(selector);
   const a = {
-    ...b, net, server, q,
+    ...b, net, server, q, box,
     call: (b.store as unknown as MailStoreCaller).call.bind(b.store) as MailStoreCaller['call'],
     async sees(what: string, done: () => boolean) {
       await b.until(done);
@@ -468,5 +469,402 @@ describe('a move to a folder, once (P26.06)', () => {
     await a.notice('Faturalar was deleted on another device. The message is back where it was.');
     await a.lists('m3', 'm2', 'm1');
     expect(await a.key('z')).toBe(false);
+  }, TIMEOUT);
+});
+
+/** The changes of the last request, beside the move. */
+const add = (folderId: string, value: string, more: object = {}) => ({ add: { folder: folderId, sender: { kind: value.includes('@') ? 'address' : 'domain', value }, ...more } });
+const close = (folderId: string, value: string, release: string[] = [], more: object = {}) => ({ close: { folder: folderId, sender: { kind: value.includes('@') ? 'address' : 'domain', value }, release, ...more } });
+
+describe('make it lasting (P26.07)', () => {
+  type App = Awaited<ReturnType<typeof start>>;
+  const radio = (value: string) => `.move-question input[type="radio"][value="${value}"]`;
+  const choose = async (a: App, value: 'once' | 'senders' | 'domain') => {
+    await a.shown(radio(value));
+    await a.press(radio(value));
+  };
+  const text = (a: App, selector: string) => a.q(selector)?.textContent ?? null;
+  const under = (a: App, value: string) => a.q(radio(value))?.closest('label')?.querySelector('small')?.textContent ?? null;
+  const reads = async (a: App, what: () => unknown, want: unknown) => {
+    await a.until(() => JSON.stringify(what()) === JSON.stringify(want));
+    expect(what()).toEqual(want);
+  };
+  const button = (a: App) => text(a, '[data-action="move-apply"]');
+  const result = (a: App) => text(a, '.move-question-result');
+  const operation = (...changes: object[]) => ['operation', { changes }];
+  const placeOf = (to: string, ...messages: string[]) => ({ place: { messages, to } });
+  const five = () => [mail('m1', 1, S), mail('m2', 2, S), mail('m3', 3), mail('m4', 4, S), mail('m5', 5, S)];
+
+  it.each([['en', { q: 'What about the next ones?', once: 'The next ones keep coming to Primary', line: `${S} · 4 messages, this one included`, add: 'Add to filter and move 4 messages', earlier: 'Also apply to earlier mail: 3 messages', done: `4 messages moved. Mail from ${S} now goes to Faturalar.`, back: 'Undone. 4 messages are back where they were.' }],
+    ['tr', { q: 'Bundan sonra gelenler ne olsun?', once: "Sonrakiler Birincil'e gelmeye devam eder", line: `${S} · bu ileti dahil 4 ileti`, add: 'Filtreye ekle ve 4 iletiyi taşı', earlier: 'Geçmişteki iletilere de uygula: 3 ileti', done: `4 ileti taşındı. ${S} adresinden gelenler artık Faturalar klasörüne düşer.`, back: 'Geri alındı. 4 ileti eski yerine döndü.' }]] as const)('1, 22: everything from this sender: the number, the last three, one request with all of it; Undo takes back all, once (%s)', async (language, words) => {
+    const a = await start({ language, has: [F], mails: five() });
+    await a.open('m4');
+    await a.move('fat');
+    await a.shown('.move-choices');
+    expect([text(a, '.move-choices legend'), under(a, 'once'), a.q<HTMLInputElement>(radio('once'))?.checked, a.q('.move-more')]).toEqual([words.q, words.once, true, null]);
+    await reads(a, () => under(a, 'senders'), words.line);
+    await choose(a, 'senders');
+    await reads(a, () => button(a), words.add);
+    expect(text(a, '.move-earlier .check-row')).toBe(words.earlier);
+    expect([...a.el.querySelectorAll('.move-earlier li > span')].map((x) => x.textContent)).toEqual(['Konu m5', 'Konu m2', 'Konu m1']);
+    expect(a.server.requests).toEqual([]);
+    a.q('[data-action="move-apply"]')?.focus();
+    await a.press('[data-action="move-apply"]');
+    await reads(a, () => result(a), words.done);
+    expect(document.activeElement?.closest('.mail-list')).not.toBeNull();
+    await a.until(() => a.server.requests.length === 1);
+    expect(a.asked()).toEqual([operation(placeOf('F', 'm4'), add('F', S))]);
+    await a.lists('m3');
+    for (const id of ['m1', 'm2', 'm4', 'm5']) expect(await a.spot(id)).toEqual({ primary: false, folders: ['F'] });
+    a.box.deliver(mail('m6', 6, S), mail('m7', 7));
+    await act(async () => a.c.online());
+    await a.lists('m7', 'm3');
+    await a.until(() => a.server.requests.length === 1);
+    expect(await a.spot('m6')).toEqual({ primary: false, folders: ['F'] });
+    await a.press('[data-action="undo-move"]');
+    await a.gone('.move-question');
+    await a.notice(words.back);
+    await a.lists('m7', 'm6', 'm5', 'm4', 'm3', 'm2', 'm1');
+    expect(await a.key('z')).toBe(false);
+    expect(a.server.folder('F')?.definition).toBe(JSON.stringify({ version: 1, senders: [], cards: [], except: { senders: [], rows: [] } }));
+  }, TIMEOUT);
+
+  it('2: a target that is not pinned: the earlier mail is in both; with the box ticked it leaves Primary, B is in the strip, and Undo takes the pin back too', async () => {
+    const a = await start({ has: [make('F', 'Faturalar', false)], mails: five() });
+    await a.open('m4');
+    await a.move('fat');
+    await choose(a, 'senders');
+    expect(text(a, '.move-pin')).toBe("Faturalar isn't pinned: new mail also shows in Primary.Pin Faturalar");
+    await a.press('[data-action="move-apply"]');
+    await reads(a, () => result(a), `4 messages moved. Mail from ${S} now goes to Faturalar.`);
+    await a.scanned();
+    expect([await a.spot('m4'), await a.spot('m1')]).toEqual([{ primary: false, folders: ['F'] }, { primary: true, folders: ['F'] }]);
+    await a.press('[data-action="undo-move"]');
+    await a.lists('m5', 'm4', 'm3', 'm2', 'm1');
+    await a.open('m4');
+    await a.move('fat');
+    await choose(a, 'senders');
+    await a.press('[data-action="move-pin"]');
+    await a.press('[data-action="move-apply"]');
+    await a.shown('[data-strip="F"]');
+    await a.lists('m3');
+    expect(a.asked().at(-1)).toEqual(operation(placeOf('F', 'm4'), add('F', S), { pin: { folder: 'F' } }));
+    await a.press('[data-action="undo-move"]');
+    await a.lists('m5', 'm4', 'm3', 'm2', 'm1');
+    await a.gone('[data-strip="F"]');
+  }, TIMEOUT);
+
+  it('3: with eight pins the note has no box; when another device takes the eighth place first, the move counts and the panel says so', async () => {
+    const seven = Array.from({ length: 7 }, (_, i) => make(`P${i}`));
+    const late = "Faturalar wasn't pinned: 8 folders are pinned already. New mail also shows in Primary.";
+    const a = await start({ has: [...seven, make('F', 'Faturalar', false), make('Q', 'Son', false)], mails: five() });
+    a.server.before = (r) => {
+      if (r.what === 'operation' && a.server.folder('Q')?.pin_position === undefined) a.server.other({ kind: 'setting', folder: 'Q', set: { pinned: true } });
+    };
+    await a.open('m4');
+    await a.move('fat');
+    await choose(a, 'senders');
+    await a.press('[data-action="move-pin"]');
+    await a.press('[data-action="move-apply"]');
+    await reads(a, () => result(a), `4 messages moved. Mail from ${S} now goes to Faturalar.${late}`);
+    expect(a.q('.shell-notices .mail-notice')).toBeNull(); // told once
+    expect((await a.spot('m1'))?.folders).toEqual(['F']);
+    await a.ends();
+    await a.open('m3');
+    await a.move('fat');
+    await choose(a, 'senders');
+    expect(text(a, '.move-pin')).toBe("Faturalar isn't pinned: new mail also shows in Primary.");
+    expect(a.q('[data-action="move-pin"]')).toBeNull();
+  }, TIMEOUT);
+
+  it('4b, 4d: from A, which lists the domain and holds one by hand: A gets the exception and lets that one go', async () => {
+    const a = await start({ has: [make('A', 'Aile', true, JSON.stringify({ version: 1, senders: [{ kind: 'domain', value: 'firma.example' }], cards: [], except: { senders: [], rows: [] } })), F], mails: [...five(), mail('k', 6, 'mehmet@firma.example')], places: [['m1', 'A']] });
+    await a.scanned();
+    await a.list('[data-user-folder="A"]');
+    await a.open('m4');
+    await a.move('fat');
+    await a.shown('.move-choices');
+    expect(under(a, 'once')).toBe('The next ones keep coming to Aile');
+    await choose(a, 'senders');
+    await a.press('[data-action="move-apply"]');
+    await reads(a, () => result(a), `Mail from ${S} now goes to Faturalar. Others at firma.example stay in Aile.`);
+    await a.until(() => a.asked().length === 2);
+    expect(a.asked()[1]).toEqual(operation(placeOf('F', 'm4'), add('F', S), close('A', S, ['m1'])));
+    await a.lists('k');
+    for (const id of ['m1', 'm2', 'm5']) expect((await a.spot(id))?.folders).toEqual(['F']);
+  }, TIMEOUT);
+
+  it('5: from A to Primary the only lasting choice is "not anymore"', async () => {
+    const a = await start({ has: [make('A', 'Aile', true, filterOf(S)), F], mails: five() });
+    await a.scanned();
+    await a.list('[data-user-folder="A"]');
+    await a.open('m4');
+    await a.move('prim');
+    await a.shown('.move-choices');
+    expect([...a.el.querySelectorAll('.move-option b')].map((x) => x.textContent)).toEqual(['Only this message', "Don't put this sender in Aile anymore"]);
+    await choose(a, 'senders');
+    expect(button(a)).toBe('Done');
+    await a.press('[data-action="move-apply"]');
+    await reads(a, () => result(a), `Mail from ${S} won't go to Aile anymore.`);
+    await a.lists();
+    for (const id of ['m1', 'm4']) expect(await a.spot(id)).toEqual({ primary: true, folders: [] });
+  }, TIMEOUT);
+
+  it('7: from All Inbox nothing leaves C by itself; the box takes the sender out of there', async () => {
+    const a = await start({ has: [make('C', 'Ceviz', true, filterOf(S)), F], mails: five(), at: '[data-view="all"]' });
+    await a.scanned();
+    await a.open('m4');
+    await a.move('fat');
+    await choose(a, 'senders');
+    expect(text(a, '.move-also')).toBe('This sender also goes to Ceviz.Take it out of there');
+    await a.press('[data-action="move-also"]');
+    await a.press('[data-action="move-apply"]');
+    await a.until(() => a.asked().length === 1);
+    expect(a.asked()).toEqual([operation(placeOf('F', 'm4'), add('F', S), close('C', S))]);
+  }, TIMEOUT);
+
+  it('8: only new mail, answered 40 s after the move: it counts from the move on, so what came in between goes along', async () => {
+    const a = await start({ has: [F], mails: five() });
+    await a.open('m4');
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.parse('2026-12-20T10:00:00.700Z') });
+    await a.move('fat');
+    await choose(a, 'senders');
+    vi.setSystemTime(Date.parse('2026-12-20T10:00:40Z'));
+    a.box.deliver(mail('m6', 60, S, { receivedAt: '2026-12-20T10:00:20Z' }));
+    await act(async () => a.c.online());
+    await a.shown(row('m6'));
+    await a.press('[data-action="move-earlier"]');
+    expect([button(a), a.q('.move-earlier li')]).toEqual(['Add to filter', null]);
+    await a.press('[data-action="move-apply"]');
+    await reads(a, () => result(a), 'Only new mail goes to Faturalar. Earlier mail stayed where it was.');
+    vi.useRealTimers();
+    await a.until(() => a.asked().length === 1);
+    expect(a.asked()).toEqual([operation(placeOf('F', 'm4'), add('F', S, { after: '2026-12-20T10:00:00Z' }))]);
+    await a.lists('m5', 'm3', 'm2', 'm1');
+    expect((await a.spot('m6'))?.folders).toEqual(['F']);
+  }, TIMEOUT);
+
+  it('10, 11: a public domain is no choice and the panel says why; a sender the folder has already is not asked about', async () => {
+    const a = await start({ has: [F, make('G', 'Gezi', true, filterOf(CAN))], mails: [mail('m1', 1), mail('m2', 2, 'a@GMAIL.com')] });
+    await a.open('m2');
+    await a.move('fat');
+    await a.shown('.move-choices');
+    expect(a.el.querySelectorAll('.move-question input[type="radio"]')).toHaveLength(2);
+    expect(text(a, '.move-option-note')).toBe("gmail.com is a public mail service, so it can't be chosen as a whole.");
+    await a.scanned();
+    await a.list('[data-user-folder="G"]');
+    await a.open('m1');
+    await a.move('fat');
+    await a.shown('.move-choices');
+    await a.move('gezi').catch(() => undefined);
+    await a.list('[data-view="all"]');
+    await a.open('m1');
+    await a.move('gezi');
+    await a.says('Moved to Gezi');
+    expect([a.q('.move-choices'), a.q('[data-action="move-apply"]'), a.q('[data-action="undo-move"]') !== null]).toEqual([null, null, true]);
+  }, TIMEOUT);
+
+  it('11: a message from another address of the user is not asked about', async () => {
+    const mine = 'deniz.takma@kendi.example';
+    const a = await start({ has: [F], mails: [mail('m1', 1), mail('m2', 2, mine)] });
+    a.net.routes?.push({ method: 'GET', path: /^\/v1\/accounts\/[^/]+\/sender-addresses/, answer: () => ({ declarable: true, addresses: [
+      { address: 'deniz@kendi.example', source: 'account', status: 'verified', usable: true }, { address: mine, source: 'declared', status: 'verified', usable: true }] }) });
+    await a.open('m1');
+    await a.move('fat');
+    await a.shown('.move-choices');
+    await a.open('m2');
+    await a.move('fat');
+    await a.sees('it is still asked', () => a.q('.move-question-card')?.textContent?.includes('Kişi m2') === true && a.q('.move-choices') === null);
+  }, TIMEOUT);
+
+  it('12, 13: while headers arrive every number is "at least"; one message alone names no plural', async () => {
+    const a = await start({ has: [F], mails: [mail('m1', 1), mail('m2', 2, S)] });
+    await a.open('m2');
+    await a.move('fat');
+    await reads(a, () => under(a, 'senders'), `${S} · 1 message, this one included`);
+    await choose(a, 'senders');
+    expect([button(a), text(a, '.move-earlier .check-row')]).toEqual(['Add to filter', 'Also apply to earlier mail']);
+    await a.key('z');
+    await a.lists('m2', 'm1');
+    // one more whose headers are on their way
+    a.net.routes?.unshift({ method: 'POST', path: `/v1/accounts/${ACC}/envelopes`, answer: () => new Promise(() => undefined) });
+    a.box.deliver(mail('m3', 3, S));
+    await act(async () => a.c.online());
+    await a.shown(row('m3'));
+    await a.open('m2');
+    await a.move('fat');
+    await reads(a, () => under(a, 'senders'), `${S} · at least 1 message, this one included`);
+    await choose(a, 'senders');
+    expect(button(a)).toBe('Add to filter and move at least 1 message');
+  }, TIMEOUT);
+
+  it('14, 15: of three senders two stay ticked, and label, sum and button follow; none ticked: the button is off and says why', async () => {
+    const a = await start({ has: [F], mails: [mail('m1', 1, S), mail('m2', 2, S), mail('m3', 3), mail('m4', 4, 'zeynep@posta.example'), mail('m5', 5, 'zeynep@posta.example')] });
+    for (const id of ['m2', 'm3', 'm5']) await a.press(`[data-select="${id}"]`);
+    await a.move('fat');
+    await a.says('3 messages moved to Faturalar');
+    await a.shown('.move-choices');
+    expect(a.q(radio('once'))?.closest('label')?.querySelector('b')?.textContent).toBe('Only these 3 messages');
+    const label = () => a.q(radio('senders'))?.closest('label')?.querySelector('b')?.textContent;
+    expect(label()).toBe('Everything from these 3 senders');
+    await choose(a, 'senders');
+    await reads(a, () => button(a), 'Add to filter and move 5 messages');
+    expect([...a.el.querySelectorAll('.move-sender')].map((x) => x.textContent)).toEqual(['Kişi m5zeynep@posta.example2 messages', `Kişi m3${CAN}1 message`, `Kişi m2${S}2 messages`]);
+    await a.press(`[data-sender="${S}"]`);
+    expect([label(), under(a, 'senders'), button(a)]).toEqual(['Everything from 2 chosen senders', '3 messages', 'Add to filter and move 3 messages']);
+    for (const s of [CAN, 'zeynep@posta.example']) await a.press(`[data-sender="${s}"]`);
+    const apply = a.q('[data-action="move-apply"]');
+    expect([apply?.getAttribute('aria-disabled'), document.getElementById(apply?.getAttribute('aria-describedby') ?? '')?.textContent]).toEqual(['true', 'Choose at least one sender.']);
+    await a.press('[data-action="move-apply"]');
+    expect([result(a), a.server.requests]).toEqual(['', []]);
+    for (const s of [CAN, 'zeynep@posta.example']) await a.press(`[data-sender="${s}"]`);
+    await a.press('[data-action="move-apply"]');
+    await reads(a, () => result(a), '3 messages moved. Mail from these 2 senders now goes to Faturalar.');
+    await a.lists('m1');
+    expect((await a.spot('m2'))?.folders).toEqual(['F']);
+    await a.press('[data-action="undo-move"]');
+    await a.notice('Undone. 4 messages are back where they were.');
+    await a.lists('m5', 'm4', 'm3', 'm2', 'm1');
+  }, TIMEOUT);
+
+  it('19: once a lasting choice was selected the panel waits, also after going back; then Done sends the move alone', async () => {
+    const a = await start({ has: [F], mails: five() });
+    await a.open('m4');
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'], shouldAdvanceTime: true });
+    await a.move('fat');
+    await choose(a, 'senders');
+    const pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+    await pass(300_000);
+    expect(a.q('.move-question')).not.toBeNull();
+    await choose(a, 'once');
+    await pass(60_000);
+    expect(button(a)).toBe('Done');
+    expect(a.server.requests).toEqual([]);
+    await a.press('[data-action="move-apply"]');
+    await a.gone('.move-question');
+    vi.useRealTimers();
+    await a.until(() => a.server.requests.length === 1);
+    expect(a.asked()).toEqual([placed('F', 'm4')]);
+  }, TIMEOUT);
+
+  it('the result leaves after 10 s, and Z still takes everything back', async () => {
+    const a = await start({ has: [F], mails: five() });
+    await a.open('m4');
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'], shouldAdvanceTime: true });
+    await a.move('fat');
+    await choose(a, 'senders');
+    await a.press('[data-action="move-apply"]');
+    await reads(a, () => result(a), `4 messages moved. Mail from ${S} now goes to Faturalar.`);
+    await act(async () => { await vi.advanceTimersByTimeAsync(11_000); });
+    await a.gone('.move-question');
+    vi.useRealTimers();
+    await a.until(() => a.server.requests.length === 1);
+    expect(await a.key('z')).toBe(true);
+    await a.notice('Undone. 4 messages are back where they were.');
+    await a.lists('m5', 'm4', 'm3', 'm2', 'm1');
+  }, TIMEOUT);
+
+  it('21: another device deleted the folder: the button moves nothing, the message is back, and the notice says why', async () => {
+    const a = await start({ has: [F, make('G', 'Gezi')], mails: five() });
+    a.server.before = (r) => {
+      if (r.what === 'operation' && a.server.folder('F')) a.server.other({ kind: 'delete', folder: 'F' });
+    };
+    await a.open('m4');
+    await a.move('fat');
+    await choose(a, 'senders');
+    await a.press('[data-action="move-apply"]');
+    await a.notice('Faturalar was deleted on another device. The message is back where it was.');
+    await a.gone('.move-question');
+    await a.lists('m5', 'm4', 'm3', 'm2', 'm1');
+    expect(await a.key('z')).toBe(false);
+  }, TIMEOUT);
+
+  it('22: Undo from the result offline: all is back at once and nothing was sent', async () => {
+    const a = await start({ has: [F], mails: five() });
+    a.net.online = false;
+    a.server.online = false;
+    await a.open('m4');
+    await a.move('fat');
+    await choose(a, 'senders');
+    await a.press('[data-action="move-apply"]');
+    await reads(a, () => result(a), `4 messages moved. Mail from ${S} now goes to Faturalar.`);
+    await a.lists('m3');
+    await a.press('[data-action="undo-move"]');
+    await a.notice('Undone. 4 messages are back where they were.');
+    await a.lists('m5', 'm4', 'm3', 'm2', 'm1');
+    a.net.online = true;
+    a.server.online = true;
+    await act(async () => a.c.online());
+    await a.settle();
+    expect(sendersOf(a.server.folder('F')?.definition)).toEqual([]);
+  }, TIMEOUT);
+
+  it('23: one of them went to C on another device meanwhile: it stays there, and the Undo says so', async () => {
+    const a = await start({ has: [F, make('C', 'Ceviz')], mails: five() });
+    await a.open('m4');
+    await a.move('fat');
+    await choose(a, 'senders');
+    await a.press('[data-action="move-apply"]');
+    await a.until(() => a.server.requests.length === 1);
+    await a.shown('.move-question-after');
+    // what another screen of this device does is no action of this panel
+    await a.call('enqueueFolderOp', { kind: 'operation', changes: [{ place: { messages: ['m1'], to: 'C' } }] });
+    await a.press('[data-action="undo-move"]');
+    await a.notice('Filter change undone. 1 message you moved later stays where it is.');
+    expect([(await a.spot('m1'))?.folders, (await a.spot('m2'))?.primary]).toEqual([['C'], true]);
+  }, TIMEOUT);
+
+  it('24: the palette puts the focus on the chosen button, Enter answers, and the focus is on the list', async () => {
+    const a = await start({ has: [F], mails: five() });
+    const command = async () => {
+      await a.key('k', { ctrlKey: true });
+      await a.shown('.command-palette input');
+      await a.type('.command-palette input', 'permanent');
+    };
+    await a.open('m4');
+    await command();
+    expect(a.q('.command-palette [role="option"]')?.textContent ?? '').not.toContain('Make this move permanent');
+    await a.key('Escape');
+    await a.move('fat');
+    await a.shown('.move-choices');
+    await command();
+    await a.key('Enter');
+    expect(document.activeElement).toBe(a.q(radio('once')));
+    await a.press(radio('senders'));
+    a.q(radio('senders'))?.focus();
+    await a.key('Enter');
+    await reads(a, () => result(a), `4 messages moved. Mail from ${S} now goes to Faturalar.`);
+    expect(document.activeElement?.closest('.mail-list')).not.toBeNull();
+  }, TIMEOUT);
+
+  it('something else let the move go before the answer: the answer is sent after it, and one Undo takes back both', async () => {
+    const a = await start({ has: [F, make('G', 'Gezi', false)], mails: five() });
+    await a.open('m4');
+    await a.move('fat');
+    await choose(a, 'senders');
+    await a.press('[data-pin="G"]');
+    await a.until(() => a.server.requests.length === 2);
+    await a.press('[data-action="move-apply"]');
+    await reads(a, () => result(a), `4 messages moved. Mail from ${S} now goes to Faturalar.`);
+    await a.until(() => a.server.requests.length === 3);
+    expect(a.asked().filter(([what]) => what === 'operation')).toEqual([placed('F', 'm4'), operation(add('F', S))]);
+    await a.lists('m3');
+    await a.press('[data-action="undo-move"]');
+    await a.notice('Undone. 4 messages are back where they were.');
+    await a.lists('m5', 'm4', 'm3', 'm2', 'm1');
+    await a.until(() => a.server.requests.length === 5);
+    expect([sendersOf(a.server.folder('F')?.definition), a.server.folder('G')?.pin_position]).toEqual([[], 2]);
+  }, TIMEOUT);
+
+  it('"Open filter" opens the editor of the folder with the new sender in it', async () => {
+    const a = await start({ has: [F], mails: five() });
+    await a.open('m4');
+    await a.move('fat');
+    await choose(a, 'senders');
+    await a.press('[data-action="move-apply"]');
+    await a.shown('[data-action="move-filter"]');
+    await a.press('[data-action="move-filter"]');
+    await a.shown('.folder-editor');
+    await a.sees('the sender is not in the filter', () => text(a, '.folder-editor')?.includes(S) === true);
   }, TIMEOUT);
 });

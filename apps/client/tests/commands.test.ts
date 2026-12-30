@@ -119,9 +119,9 @@ describe('the digits (P26.03)', () => {
   });
   it('the shortcuts of a server without folders do not have them', () => {
     expect(absentCommands(true, true)).toEqual([]);
-    expect(absentCommands(true, false)).toEqual(PINNED);
+    expect(absentCommands(true, false)).toEqual(['folders.makePermanent', ...PINNED]);
     expect(absentCommands(false, true)).toEqual(['nav.important', 'nav.review']);
-    expect(absentCommands(false, false)).toEqual(['nav.important', 'nav.review', ...PINNED]);
+    expect(absentCommands(false, false)).toEqual(['nav.important', 'nav.review', 'folders.makePermanent', ...PINNED]);
   });
 });
 

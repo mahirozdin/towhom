@@ -1,10 +1,10 @@
 # P26 — Primary, pinned strip, moving mail: task specifications
 
-> Last updated: 2026-12-30 — P26.06, P26.05, P26.04, P26.03, P26.02, P26.01, P25.07, P24.00
+> Last updated: 2026-12-30 — P26.07, P26.06, P26.05, P26.04, P26.03, P26.02, P26.01, P25.07, P24.00
 > Source: owner decisions 2026-12-29 (KR46–KR51), [ADR-0037](../../adr/0037-user-folders-and-filters.md), [folders](../../product/folders.md); code reading at `5ab2953c` · Owner of: the task specifications P26.01–P26.09 and the measures of the strip, the move question, the drag and the phone sheets
 
 P26 makes Primary the start view, puts the pinned folders above it and lets the user move mail into a folder by keyboard, mouse and finger, once or for good.
-What everything means, every scenario and every text is in [folders](../../product/folders.md); this file does not repeat them. **Built so far: P26.01, P26.02, P26.03, P26.04, P26.05, P26.06.** No test of the later tasks exists yet.
+What everything means, every scenario and every text is in [folders](../../product/folders.md); this file does not repeat them. **Built so far: P26.01, P26.02, P26.03, P26.04, P26.05, P26.06, P26.07.** No test of the later tasks exists yet.
 
 On the development machine the static mock-ups are in the working tree under .ceo/design/ (git-ignored); this file is binding where they differ.
 They hold known mistakes and older wording, so they are not committed. A task that is done in another checkout works from the measures, states and tables here, which are complete without them.
@@ -570,12 +570,7 @@ Frame time while dragging over 100,000 messages is recorded [TARGET] 16.7 ms. `T
 
 ## New texts
 
-Not in [folders](../../product/folders.md#texts) yet; the task that uses one adds it there. All are [PROPOSED]. Those of .04 are there now.
-
-| Task | English | Turkish |
-|---|---|---|
-| .07 | Everything from {count} chosen senders | Seçilen {count} göndericiden gelenlerin hepsi |
-| .07 | Choose at least one sender. | En az bir gönderici seçin. |
+Those of .04 and .07 are in [folders](../../product/folders.md#texts) now. A task that needs another one adds it there, as [PROPOSED].
 
 ## End of the phase
 

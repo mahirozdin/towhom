@@ -55,11 +55,12 @@ import {
   type KnownRecipient,
 } from './attachments';
 import { parseMailbox } from '../reader/sender';
-import { evaluate, mailFacts } from './folderFilter';
+import { covers, evaluate, mailFacts } from './folderFilter';
 import {
   type FolderFilter, type FolderScanProgress, type HiddenMail, type InUserFolders, type MailPlace, type MailSpot, type PreviewChunk, type PreviewRow, type ScanChunk, type UserFolderQuery, PREVIEW_ROWS, asksForAttachments, filterChangedTx, folderFilter,
   PLACED, foldersOfMail, foldersOfMessage, foldersOfMessages, foldersOfPage, hasFilter, mailArrives, messagesInFolder, nextScanStep, previewOf, previewStep, scanProgress, unreadByFolder, userFolderPage, writeMatchesTx, writeScanStepTx,
 } from './folderMembers';
+import { type SenderMailAnswer, type SenderMailAsk, type SenderRow, type Writer, asksMore, asksToCc, countSender, mailOfSenders, writerOf, writers } from './senderMail';
 import {
   type EnqueuedFolderOp, type FolderOp, type FolderOpOutcome, type FolderOpState, type Folders, type QueuedFolderOp, type SealedOp, type UndoneMessages, type UserFolderView,
   type FolderPatch,
@@ -235,6 +236,8 @@ export class LocalStore {
   private hasher: TokenHasher;
   private closed = false;
   private queue: Promise<unknown> = Promise.resolve();
+  /** Who wrote mail, by the keyed hash of the address: read once in a session (P26.07). */
+  private readonly writers = new Map<string, Writer | null>();
   /** What `readFilters` read; null once a folder changed. */
   private filters: readonly FolderFilter[] | null = null;
   /** The server's operation for each deletion of this session, by its entry of the queue: what its undo names. */
@@ -1508,6 +1511,48 @@ export class LocalStore {
       const folders = foldersOfMessages(this.db, messageIds, since);
       return Object.fromEntries(read('SELECT message_id FROM messages WHERE message_id IN (SELECT value FROM json_each(?))')
         .map((id) => [id, { primary: primary.has(id), folders: folders.get(id) ?? [] }]));
+    });
+  }
+
+  /** The mail of some senders for the question after a move by hand (P26.07). */
+  senderMail(ask: SenderMailAsk): Promise<SenderMailAnswer> {
+    return this.serial(async () => {
+      const filters = ask.questions.map((q) => (q.definition === null ? null : readFilter(q.definition)?.definition ?? null));
+      const found = new Map<number, Writer>();
+      await Promise.all(writers(this.db).map(async ({ id, key, info }) => {
+        const writer = this.writers.get(key) ?? writerOf((await unsealJson<{ address: string }>(this.keys, `correspondents:${key}`, info)).address);
+        this.writers.set(key, writer);
+        if (writer !== null && ask.questions.some((q) => covers(q.sender, writer.sender))) found.set(id, writer);
+      }));
+      const { since } = await this.readScreener();
+      const all = mailOfSenders(this.db, [...found.keys()], ask.source, since);
+      const envelope = async (id: number, messageId: string): Promise<Pick<MessageEnvelope, 'sender' | 'subject'> | null> => {
+        const blob = asBytes(this.db.selectValue('SELECT envelope FROM messages WHERE id = ?', [id]));
+        return blob === null ? null : unsealJson<MessageEnvelope>(this.keys, `messages:${messageId}`, blob);
+      };
+      const more = filters.some(asksMore);
+      const toCc = filters.some(asksToCc);
+      const rows = await Promise.all(all.map(async ([writer, rid, mid, account, received, size, attachments, placed, folder, matches]): Promise<SenderRow> => {
+        const [id, messageId, own] = [Number(rid), String(mid), found.get(Number(writer)) as Writer];
+        const mail = more ? await envelope(id, messageId) : null;
+        // who wrote it is read once for all of their mail
+        const facts = { ...mailFacts({
+          accountId: String(account), receivedAt: String(received), size: Number(size), subject: mail?.subject,
+          hasAttachment: attachments === null ? undefined : Number(attachments) === 1, ...(toCc ? { toCc: await this.readAddresses(id, messageId, ['to', 'cc']) } : {}),
+        }), from: own.from };
+        return {
+          writer: own.sender, messageId, receivedAt: String(received), placed: Number(placed) === 1, folder: folder === null ? null : String(folder), inSource: Number(matches) === 1,
+          takes: (d) => evaluate(d, facts).in,
+        };
+      }));
+      const senders = await Promise.all(ask.questions.map(async (q) => {
+        const n = countSender(q, ask, rows);
+        return { ...n, latest: await Promise.all(n.latest.map(async (messageId) => {
+          const row = all.find((r) => r[2] === messageId);
+          return { messageId, subject: (await envelope(Number(row?.[1]), messageId))?.subject ?? '', receivedAt: String(row?.[4]) };
+        })) };
+      }));
+      return { senders, partial: mailArrives(this.db, false) };
     });
   }
 

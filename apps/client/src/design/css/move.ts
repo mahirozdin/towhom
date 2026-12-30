@@ -24,8 +24,48 @@ export const moveCss = `
 .move-question-faces:has(> .avatar + .avatar) + .move-question-about > span { white-space: normal; }
 .move-question-card > .btn { flex: none; min-block-size: 2.25rem; margin-inline-start: auto; padding-inline: 0.25rem; color: var(--color-accent-text); }
 /* What scrolls when the pane is too low for all of it. It gives way before the title does; MoveQuestion.tsx keeps three lines of it. */
-.move-question-middle { flex: 0 99999 auto; overflow: auto; font-size: var(--font-size-sm); }
+.move-question-middle { flex: 0 99999 auto; margin-inline: -0.5rem; padding-inline: 0.5rem; overflow: auto; font-size: var(--font-size-sm); }
 .move-question-also { color: var(--color-text-muted); overflow-wrap: anywhere; }
+.move-question-result:empty { margin-block-start: -0.75rem; }
+.move-question-result { display: grid; gap: 0.25rem; overflow: auto; overflow-wrap: anywhere; }
+.move-question-after { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.5rem; }
+.move-question-after > .btn-quiet { color: var(--color-accent-text); }
+.move-question-both { flex: none; font-size: var(--font-size-xs); color: var(--color-text-muted); }
+/* P26.07: the question. A choice hangs over the text on both sides, so that its ground has room around the words. */
+.move-question-also + .move-choices { margin-block-start: 0.75rem; }
+.move-choices > fieldset { min-inline-size: 0; margin: 0; padding: 0; border: 0; }
+.move-choices legend { padding: 0; margin-block-end: 0.5rem; font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); }
+.move-option { display: flex; align-items: center; gap: 0.75rem; min-block-size: 3.125rem; margin-inline: -0.5rem; padding: 0.375rem 0.5rem; border-radius: 0.5rem; cursor: pointer; }
+.move-option:hover { background: var(--color-hover); }
+.move-option:has(:checked) { background: var(--color-selected); }
+.move-option > span, .move-sender > span { display: grid; flex: 1; min-inline-size: 0; overflow-wrap: anywhere; }
+.move-option b { font-weight: var(--font-weight-medium); }
+.move-option:has(:checked) b { font-weight: var(--font-weight-semibold); }
+.move-choices small { font-size: var(--font-size-xs); color: var(--color-text-muted); }
+.move-option-note { display: flex; gap: 0.75rem; padding: 0.375rem 0; color: var(--color-text-muted); overflow-wrap: anywhere; }
+.move-option-note > .icon { flex: none; }
+.move-more { display: grid; gap: 0.75rem; margin-block-start: 0.875rem; padding-block-start: 0.875rem; border-block-start: 1px solid var(--color-border); overflow-wrap: anywhere; }
+.move-more > * { min-inline-size: 0; }
+.move-sender { display: flex; align-items: center; gap: 0.75rem; min-block-size: 2.75rem; margin-inline: -0.5rem; padding: 0.25rem 0.5rem; border-radius: 0.5rem; cursor: pointer; }
+.move-sender:hover { background: var(--color-hover); }
+.move-sender b { font-weight: var(--font-weight-medium); }
+.move-sender[data-off] b { color: var(--color-text-muted); }
+.move-sender small:not(.move-sender-count) { font-size: var(--font-size-sm); }
+.move-sender-count { flex: none; font-variant-numeric: tabular-nums; }
+.move-choices .check-row { cursor: pointer; }
+.move-earlier > ul { margin: 0.375rem 0 0; padding: 0; padding-inline-start: 2rem; list-style: none; font-size: var(--font-size-xs); }
+.move-earlier li { display: flex; align-items: center; gap: 0.75rem; min-block-size: 1.375rem; }
+.move-earlier li > span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.move-earlier time { flex: none; color: var(--color-text-muted); }
+.move-earlier > p { margin-block-start: 0.375rem; padding-inline-start: 2rem; color: var(--color-text-muted); }
+.move-also { display: grid; gap: 0.375rem; }
+.move-pin { display: flex; gap: 0.75rem; padding: 0.75rem; border-radius: var(--radius-md); background: var(--color-surface); }
+.move-pin > .icon { flex: none; }
+.move-pin > div { display: grid; gap: 0.5rem; min-inline-size: 0; }
+.move-pin .check-row { font-weight: var(--font-weight-semibold); }
+.move-apply { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 0.5rem 0.75rem; margin-block-start: 0.75rem; }
+.move-apply > p { flex: 1; color: var(--color-text-muted); }
+.move-apply > .btn { min-block-size: 2.5rem; max-inline-size: 100%; white-space: normal; }
 @media (max-width: 39.9375rem) {
   .move-question-head .btn-icon { inline-size: 2.75rem; block-size: 2.75rem; }
   .move-question-card > .btn { min-block-size: 2.75rem; }
