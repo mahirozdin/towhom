@@ -1229,6 +1229,35 @@ impl PgSyncStore {
         Ok(())
     }
 
+    /// Gives the row of `old` the key `new`, under which the same page names the message again (`Self::commit_changes`).
+    /// `false` when there is no such key or row, or when another live row has it.
+    async fn follow(
+        &self,
+        conn: &mut PgConnection,
+        old: &ProviderKey,
+        new: Option<&ProviderKey>,
+    ) -> Result<bool, StoreError> {
+        let Some(new) = new else {
+            return Ok(false);
+        };
+        if new.account() != self.lease.account
+            || self.stored_row(conn, &key_text(new)).await?.is_some()
+        {
+            return Ok(false);
+        }
+        let done = sqlx::query(
+            "UPDATE messages SET provider_key = $3
+              WHERE mailbox_account_id = $1::uuid AND provider_key = $2 AND deleted_at IS NULL",
+        )
+        .bind(self.lease.account.to_string())
+        .bind(key_text(old))
+        .bind(key_text(new))
+        .execute(&mut *conn)
+        .await
+        .map_err(unavailable)?;
+        Ok(done.rows_affected() == 1)
+    }
+
     async fn remove(
         &self,
         conn: &mut PgConnection,
@@ -1436,6 +1465,22 @@ impl PgSyncStore {
     }
 }
 
+/// The key a Gmail message gets later in the page that takes `old` away: another copy became the canonical one, because
+/// another program moved the message into or out of Trash or Spam. Gmail names the message itself (`X-GM-MSGID`), so it
+/// stays one row, and what hangs on the row stays too (ADR-0031, P25.04).
+fn successor<'c>(old: &ProviderKey, later: &'c [RemoteChange]) -> Option<&'c ProviderKey> {
+    let gmail = |key: &ProviderKey| match key {
+        ProviderKey::Imap(k) => k.gm_msgid,
+        ProviderKey::Jmap(_) => None,
+    };
+    let id = gmail(old)?;
+    later
+        .iter()
+        .find(|c| gmail(c.key()) == Some(id))
+        .filter(|c| matches!(c, RemoteChange::Upsert(_)) && c.key() != old)
+        .map(RemoteChange::key)
+}
+
 impl SyncStore for PgSyncStore {
     async fn checkpoint(&self, account: &AccountRef) -> Result<Option<Checkpoint>, StoreError> {
         if !self.covers(account) {
@@ -1513,12 +1558,17 @@ impl SyncStore for PgSyncStore {
             live: true,
         };
         let mut applied = Applied::default();
-        for change in changes {
+        for (i, change) in changes.iter().enumerate() {
             match change {
                 RemoteChange::Upsert(m) => {
                     self.upsert(&mut tx, &page, m, &mut applied).await?;
                 }
-                RemoteChange::Vanished(key) => self.remove(&mut tx, key, &mut applied).await?,
+                RemoteChange::Vanished(key) => {
+                    let new = successor(key, &changes[i + 1..]);
+                    if !self.follow(&mut tx, key, new).await? {
+                        self.remove(&mut tx, key, &mut applied).await?;
+                    }
+                }
             }
         }
         self.write_checkpoint(&mut tx, next).await?;

@@ -263,16 +263,7 @@ impl ApiFixture {
             .await
             .map_err(|e| e.to_string())?;
         login.close().await;
-        let vault = harness::login_pool(&admin, VAULT_ROLE)
-            .await
-            .map_err(|e| e.to_string())?;
-        let kek = FileKek::from_roots(&[(1, VAULT_ROOT)], 1).map_err(|e| e.to_string())?;
-        let service = Service::new(app.clone(), keyring(), config).with_accounts(AccountsConfig {
-            vault: Box::new(VaultWriter::new(vault, kek)),
-            field_roots: vec![(1, zeroize::Zeroizing::new(FIELD_ROOT.to_vec()))],
-            field_current: 1,
-            step_up_max_age_s: DEFAULT_STEP_UP_MAX_AGE_S,
-        });
+        let service = Self::service_over(&admin, app.clone(), config).await?;
         Ok(ApiFixture {
             _server: server,
             admin,
@@ -280,6 +271,30 @@ impl ApiFixture {
             backup_key: storage::backup::BackupKey::generate().map_err(|e| e.to_string())?,
             service,
         })
+    }
+
+    async fn service_over(
+        admin: &PgPool,
+        app: PgPool,
+        config: ServiceConfig,
+    ) -> Result<Service, String> {
+        let vault = harness::login_pool(admin, VAULT_ROLE)
+            .await
+            .map_err(|e| e.to_string())?;
+        let kek = FileKek::from_roots(&[(1, VAULT_ROOT)], 1).map_err(|e| e.to_string())?;
+        Ok(
+            Service::new(app, keyring(), config).with_accounts(AccountsConfig {
+                vault: Box::new(VaultWriter::new(vault, kek)),
+                field_roots: vec![(1, zeroize::Zeroizing::new(FIELD_ROOT.to_vec()))],
+                field_current: 1,
+                step_up_max_age_s: DEFAULT_STEP_UP_MAX_AGE_S,
+            }),
+        )
+    }
+
+    /// The fixture's service on another application pool, e.g. one whose connection breaks (P25.04).
+    pub async fn service_on(&self, app: PgPool) -> Result<Service, String> {
+        Self::service_over(&self.admin, app, ServiceConfig::default()).await
     }
 
     /// The fixture's service with BYOK configured (P12.11): the production vault path ([`ByokWriter`] on a login

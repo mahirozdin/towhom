@@ -9,18 +9,19 @@
 //!   another tenant's, a deleted and an unknown folder are the same `404`. A member without a live mailbox grant gets
 //!   `404` everywhere, as for boxes.
 //! * **One writer per user.** A write takes the user's advisory lock before it reads, so the limits, the order, the
-//!   pins and "name in use" hold without a retry. P25.04: user lock first, then accounts by ID.
+//!   pins and "name in use" hold without a retry.
 //! * **Repeats.** Creating, saving the filter and deleting are operations of the history and keep their
 //!   `Idempotency-Key` in its row; other changes keep it in `folder_requests`. The key is looked up first: a repeat
-//!   answers the folder as it is now and applies nothing, another request under the key is a conflict.
+//!   answers the folder as it is now and applies nothing, another request under the key is a conflict. How operations
+//!   apply, age and are undone: [`crate::folder_operations`]. Every write is announced on the account feeds.
 //! * **Secrets.** Names, filters and the history are field-encrypted; names are compared after decryption. `Debug`
 //!   shows none of them, and errors carry codes only.
 
 use std::fmt;
 
 use domain::folder::{
-    Change, Folder, FolderDefinition, FolderState, MAX_FOLDERS, MAX_PINNED, Operation, TenantScope,
-    apply, changes_from_json, changes_to_json, folder_name, name_key,
+    Change, FolderDefinition, MAX_FOLDERS, MAX_PINNED, TenantScope, changes_from_json,
+    changes_to_json, folder_name, name_key,
 };
 use domain::id::{MailboxAccountId, MessageId, OperationId, UserFolderId, Uuid};
 use sha2::{Digest, Sha256};
@@ -28,19 +29,21 @@ use storage::field::{FieldContext, FieldKeyring, HashPurpose};
 use tenancy::authz::{AuthContext, Authorized, Permission};
 
 use crate::aliases::first_party_only;
+use crate::folder_operations::{Who, Written, fold, lock_user};
 use crate::smart_boxes::some_grant;
 use crate::{Caller, Service, ServiceError, new_id};
 
-/// Days an operation can be undone (ADR-0037 [PROPOSED]).
+/// Days an operation can be undone when the operator sets nothing (ADR-0037 [PROPOSED]).
 pub const HISTORY_DAYS: u32 = 90;
 /// The icon of a folder that names none.
 pub const DEFAULT_ICON: &str = "folder";
 /// Colors: 0 is none, the others are the account colors.
 pub const MAX_COLOR: i64 = 6;
 
-const NAME: &str = "user_folders.name_enc";
-const DEFINITION: &str = "user_folders.definition_enc";
-const PAYLOAD: &str = "folder_operations.payload_enc";
+pub(crate) const NAME: &str = "user_folders.name_enc";
+pub(crate) const DEFINITION: &str = "user_folders.definition_enc";
+pub(crate) const BASE_DEFINITION: &str = "user_folders.base_definition_enc";
+pub(crate) const PAYLOAD: &str = "folder_operations.payload_enc";
 
 /// One folder of the caller.
 #[derive(Clone, PartialEq, Eq)]
@@ -163,11 +166,11 @@ impl fmt::Debug for FoldersExport {
     }
 }
 
-fn unreadable<E>(_: E) -> ServiceError {
+pub(crate) fn unreadable<E>(_: E) -> ServiceError {
     ServiceError::Internal("unreadable_folder")
 }
 
-fn invalid(code: &'static str) -> ServiceError {
+pub(crate) fn invalid(code: &'static str) -> ServiceError {
     ServiceError::InvalidFolder(code)
 }
 
@@ -211,9 +214,9 @@ fn move_to<T: PartialEq + Copy>(list: &mut Vec<T>, item: T, at: i64) -> Result<(
 }
 
 /// A request in unambiguous bytes: its kind and fields, each with its length; an absent field has its own mark.
-fn request(kind: &str, folder: UserFolderId, fields: &[Option<&str>]) -> Vec<u8> {
+pub(crate) fn request(kind: &str, target: &str, fields: &[Option<&str>]) -> Vec<u8> {
     let mut out = Vec::new();
-    for field in [Some(kind), Some(&folder.to_string())].iter().chain(fields) {
+    for field in [Some(kind), Some(target)].iter().chain(fields) {
         match field {
             None => out.push(0),
             Some(text) => {
@@ -224,6 +227,11 @@ fn request(kind: &str, folder: UserFolderId, fields: &[Option<&str>]) -> Vec<u8>
         }
     }
     out
+}
+
+/// An `Idempotency-Key` as it is stored.
+pub(crate) fn key_hash(key: &str) -> Vec<u8> {
+    Sha256::digest(key.as_bytes()).to_vec()
 }
 
 /// A live folder as the writer needs it: everything but the filter.
@@ -240,10 +248,13 @@ struct Row {
 }
 
 /// One request of the caller on their folders, in a transaction.
-struct Owner {
-    auth: Authorized,
-    keys: FieldKeyring,
-    accounts: Vec<MailboxAccountId>,
+pub(crate) struct Owner {
+    pub(crate) auth: Authorized,
+    pub(crate) who: Who,
+    /// The accounts the user can read now.
+    pub(crate) accounts: Vec<MailboxAccountId>,
+    /// Days of the history.
+    pub(crate) days: u32,
 }
 
 type StoredFolder = (
@@ -267,15 +278,13 @@ impl Owner {
         ids(&self.auth.context)
     }
 
-    /// Waits until no other write on this user's folders runs; held until the end of the transaction. The membership
+    /// Waits until no other write on this user's folders runs; held until the end of the transaction. What is older than
+    /// the history becomes the start. The membership
     /// is read again under a row lock: a removal that ran meanwhile deleted the folders, and this write must not
     /// leave a new one behind; a later removal waits for this write. (`FOR KEY SHARE` would answer the old row.)
-    async fn lock(&mut self) -> Result<(), ServiceError> {
+    pub(crate) async fn lock(&mut self) -> Result<(), ServiceError> {
         let (organization, user) = self.ids();
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
-            .bind(format!("towhom-folders:{organization}:{user}"))
-            .execute(&mut *self.auth.tx)
-            .await?;
+        lock_user(&mut self.auth.tx, &self.who).await?;
         sqlx::query(
             "SELECT 1 FROM memberships
               WHERE organization_id = $1::uuid AND user_id = $2::uuid AND status = 'active' AND deleted_at IS NULL
@@ -286,21 +295,40 @@ impl Owner {
         .fetch_optional(&mut *self.auth.tx)
         .await?
         .ok_or(ServiceError::NotFound)?;
-        Ok(())
+        fold(&mut self.auth.tx, &self.who, self.days).await
+    }
+
+    /// The IDs of the live folders.
+    pub(crate) async fn folder_ids(&mut self) -> Result<Vec<UserFolderId>, ServiceError> {
+        let (organization, user) = self.ids();
+        let ids: Vec<String> = sqlx::query_scalar(
+            "SELECT folder_id::text FROM user_folders
+              WHERE organization_id = $1::uuid AND user_id = $2::uuid AND deleted_at IS NULL",
+        )
+        .bind(organization)
+        .bind(user)
+        .fetch_all(&mut *self.auth.tx)
+        .await?;
+        ids.iter().map(|i| i.parse().map_err(unreadable)).collect()
     }
 
     fn text(&self, column: &str, id: Uuid, enc: &[u8]) -> Result<String, ServiceError> {
-        decrypt(&self.keys, column, id, enc)
+        decrypt(&self.who.keys, column, id, enc)
     }
 
     fn sealed(&self, column: &str, id: Uuid, text: &str) -> Result<Vec<u8>, ServiceError> {
-        self.keys
+        self.who
+            .keys
             .encrypt(&FieldContext::new(column, id), text.as_bytes())
             .map_err(|_| ServiceError::Internal("field_encrypt"))
     }
 
     /// Whether this request was applied before under `key`; another request under the key is a conflict.
-    async fn repeated(&mut self, key: &str, request: &[u8]) -> Result<bool, ServiceError> {
+    pub(crate) async fn repeated(
+        &mut self,
+        key: &str,
+        request: &[u8],
+    ) -> Result<bool, ServiceError> {
         let (organization, user) = self.ids();
         let earlier: Option<Vec<u8>> = sqlx::query_scalar(
             "SELECT request_digest FROM folder_operations
@@ -311,15 +339,16 @@ impl Owner {
         )
         .bind(organization)
         .bind(user)
-        .bind(Sha256::digest(key.as_bytes()).to_vec())
+        .bind(key_hash(key))
         .fetch_optional(&mut *self.auth.tx)
         .await?;
         let Some(earlier) = earlier else {
             return Ok(false);
         };
         // The key of the digest may have been rotated since.
-        let same = (1..=self.keys.current_version()).rev().any(|version| {
-            self.keys
+        let same = (1..=self.who.keys.current_version()).rev().any(|version| {
+            self.who
+                .keys
                 .digest_with(version, HashPurpose::FolderRequest, request)
                 .is_some_and(|h| h.digest.as_slice() == earlier)
         });
@@ -331,7 +360,11 @@ impl Owner {
     }
 
     /// Keeps the key of a change that is no operation.
-    async fn keep_request(&mut self, key: &str, request: &[u8]) -> Result<(), ServiceError> {
+    pub(crate) async fn keep_request(
+        &mut self,
+        key: &str,
+        request: &[u8],
+    ) -> Result<(), ServiceError> {
         let (organization, user) = self.ids();
         sqlx::query(
             "INSERT INTO folder_requests (id, organization_id, user_id, key_hash, request_digest)
@@ -340,7 +373,7 @@ impl Owner {
         .bind(new_id()?.to_string())
         .bind(organization)
         .bind(user)
-        .bind(Sha256::digest(key.as_bytes()).to_vec())
+        .bind(key_hash(key))
         .bind(self.digest(request))
         .execute(&mut *self.auth.tx)
         .await?;
@@ -348,12 +381,12 @@ impl Owner {
     }
 
     fn digest(&self, request: &[u8]) -> Vec<u8> {
-        let hash = self.keys.digest(HashPurpose::FolderRequest, request);
+        let hash = self.who.keys.digest(HashPurpose::FolderRequest, request);
         hash.digest.to_vec()
     }
 
     /// Appends an operation to the user's history.
-    async fn append(
+    pub(crate) async fn append(
         &mut self,
         id: Uuid,
         key: &str,
@@ -370,7 +403,7 @@ impl Owner {
         .bind(id.to_string())
         .bind(organization)
         .bind(user)
-        .bind(Sha256::digest(key.as_bytes()).to_vec())
+        .bind(key_hash(key))
         .bind(self.digest(request))
         .bind(payload)
         .execute(&mut *self.auth.tx)
@@ -424,19 +457,19 @@ impl Owner {
 
     /// The folder as it is now, else `404`.
     async fn view(&mut self, folder: UserFolderId) -> Result<FolderView, ServiceError> {
-        let mut found = stored(&mut self.auth, &self.keys, Some(folder), false).await?;
+        let mut found = stored(&mut self.auth, &self.who.keys, Some(folder), false).await?;
         found.pop().map(|f| f.view).ok_or(ServiceError::NotFound)
     }
 
     /// Writes the order and the pins of every folder but `except` where they changed, so that no other folder gets a
-    /// new revision.
+    /// new revision. Whether anything changed.
     async fn write_order(
         &mut self,
         rows: &[Row],
         order: &[UserFolderId],
         pins: &[UserFolderId],
         except: Option<UserFolderId>,
-    ) -> Result<(), ServiceError> {
+    ) -> Result<bool, ServiceError> {
         let changed: Vec<_> = rows
             .iter()
             .filter(|r| Some(r.folder) != except)
@@ -445,6 +478,7 @@ impl Owner {
                 position.is_some_and(|p| p != r.position) || pin.map(|p| p as i16) != r.pin
             })
             .collect();
+        let any = !changed.is_empty();
         for (row, position, pin) in changed {
             sqlx::query(
                 "UPDATE user_folders SET position = $2, pin_position = $3,
@@ -457,7 +491,7 @@ impl Owner {
             .execute(&mut *self.auth.tx)
             .await?;
         }
-        Ok(())
+        Ok(any)
     }
 
     fn scope(&self) -> TenantScope {
@@ -496,7 +530,7 @@ fn ids(context: &AuthContext) -> (String, String) {
     (context.organization.to_string(), context.user.to_string())
 }
 
-fn decrypt(
+pub(crate) fn decrypt(
     keys: &FieldKeyring,
     column: &str,
     id: Uuid,
@@ -509,7 +543,7 @@ fn decrypt(
 }
 
 /// The caller's folders in their order (`only` one of them), with the deleted ones last when asked for.
-async fn stored(
+pub(crate) async fn stored(
     auth: &mut Authorized,
     keys: &FieldKeyring,
     only: Option<UserFolderId>,
@@ -576,16 +610,22 @@ impl Service {
         self.accounts.is_some()
     }
 
-    async fn folder_owner(&self, caller: &Caller) -> Result<Owner, ServiceError> {
+    pub(crate) async fn folder_owner(&self, caller: &Caller) -> Result<Owner, ServiceError> {
         first_party_only()?;
         let mut auth = self.begin(caller, Permission::MailboxRead).await?;
         self.charge(&auth, None)?;
         let accounts = some_grant(&mut auth.tx, auth.context.membership).await?;
-        let keys = self.accounts_config()?.keyring(auth.context.organization)?;
+        let (organization, user) = ids(&auth.context);
+        let who = Who {
+            organization,
+            user,
+            keys: self.accounts_config()?.keyring(auth.context.organization)?,
+        };
         Ok(Owner {
             auth,
-            keys,
+            who,
             accounts,
+            days: self.folder_history_days(),
         })
     }
 
@@ -595,7 +635,7 @@ impl Service {
         caller: &Caller,
     ) -> Result<Vec<FolderView>, ServiceError> {
         let mut owner = self.folder_owner(caller).await?;
-        let found = stored(&mut owner.auth, &owner.keys, None, false).await?;
+        let found = stored(&mut owner.auth, &owner.who.keys, None, false).await?;
         Ok(found.into_iter().map(|f| f.view).collect())
     }
 
@@ -611,7 +651,7 @@ impl Service {
         let mut owner = self.folder_owner(caller).await?;
         let request = request(
             "create",
-            new.folder,
+            &new.folder.to_string(),
             &[
                 Some(&new.name),
                 new.icon.as_deref(),
@@ -681,6 +721,7 @@ impl Service {
             changes.push(Change::Pin { folder: new.folder });
         }
         owner.append(operation, key, &request, &changes).await?;
+        owner.announce(&Written::folders()).await?;
         let view = owner.view(new.folder).await?;
         owner.auth.tx.commit().await?;
         Ok(view)
@@ -700,7 +741,7 @@ impl Service {
         let switch = |b: Option<bool>| b.map(|b| b.to_string());
         let request = request(
             "update",
-            folder,
+            &folder.to_string(),
             &[
                 update.name.as_deref(),
                 update.icon.as_deref(),
@@ -772,9 +813,12 @@ impl Service {
             .execute(&mut *owner.auth.tx)
             .await?;
         }
-        owner
+        let others = owner
             .write_order(&rows, &order, &pins, Some(folder))
             .await?;
+        if !same || others {
+            owner.announce(&Written::folders()).await?;
+        }
         owner.keep_request(key, &request).await?;
         let view = owner.view(folder).await?;
         owner.auth.tx.commit().await?;
@@ -793,7 +837,7 @@ impl Service {
     ) -> Result<FolderView, ServiceError> {
         crate::actions::validate_key(key)?;
         let mut owner = self.folder_owner(caller).await?;
-        let request = request("filter", folder, &[Some(definition)]);
+        let request = request("filter", &folder.to_string(), &[Some(definition)]);
         owner.lock().await?;
         if owner.repeated(key, &request).await? {
             return owner.view(folder).await;
@@ -821,36 +865,12 @@ impl Service {
         if removed.is_empty() && added.is_empty() {
             owner.keep_request(key, &request).await?;
         } else {
-            let operation = Operation {
-                id: OperationId::from_uuid(new_id()?),
-                changes: vec![Change::Edit {
-                    folder,
-                    removed,
-                    added,
-                }],
-            };
-            let mut state = FolderState::default();
-            state.folders.insert(
+            let edit = Change::Edit {
                 folder,
-                Folder {
-                    definition: current,
-                    paused_at: None,
-                },
-            );
-            let applied = apply(&state, &operation).map_err(|r| invalid(r.code()))?;
-            let after = applied
-                .state
-                .folders
-                .get(&folder)
-                .ok_or(ServiceError::Internal("folder_operation"))?;
-            sqlx::query("UPDATE user_folders SET definition_enc = $2 WHERE id = $1::uuid")
-                .bind(id.to_string())
-                .bind(owner.sealed(DEFINITION, id, &after.definition.to_canonical_json())?)
-                .execute(&mut *owner.auth.tx)
-                .await?;
-            owner
-                .append(operation.id.uuid(), key, &request, &operation.changes)
-                .await?;
+                removed,
+                added,
+            };
+            owner.operate(key, &request, vec![edit]).await?;
         }
         let view = owner.view(folder).await?;
         owner.auth.tx.commit().await?;
@@ -858,53 +878,32 @@ impl Service {
     }
 
     /// `DELETE /v1/user-folders/{folder_id}` with `Idempotency-Key: key`: the folder and the placements in it go,
-    /// never a message.
+    /// never a message. Answers the operation, for its undo.
     pub async fn delete_user_folder(
         &self,
         caller: &Caller,
         folder: UserFolderId,
         key: &str,
-    ) -> Result<(), ServiceError> {
+    ) -> Result<OperationId, ServiceError> {
         crate::actions::validate_key(key)?;
         let mut owner = self.folder_owner(caller).await?;
-        let request = request("delete", folder, &[]);
+        let request = request("delete", &folder.to_string(), &[]);
         owner.lock().await?;
         if owner.repeated(key, &request).await? {
-            return Ok(());
+            return Ok(owner.operation_of(key).await?.id);
         }
-        let mut rows = owner.rows().await?;
-        let at = rows
+        let rows = owner.rows().await?;
+        let row = rows
             .iter()
-            .position(|r| r.folder == folder)
+            .find(|r| r.folder == folder)
             .ok_or(ServiceError::NotFound)?;
-        let gone = rows.remove(at);
-        let (organization, user) = owner.ids();
-        sqlx::query(
-            "UPDATE user_folders SET deleted_at = now(), pin_position = NULL, pinned_by = NULL WHERE id = $1::uuid",
-        )
-        .bind(gone.id.to_string())
-        .execute(&mut *owner.auth.tx)
-        .await?;
-        sqlx::query(
-            "UPDATE folder_placements SET place = 'none', folder_id = NULL
-              WHERE organization_id = $1::uuid AND user_id = $2::uuid AND folder_id = $3::uuid",
-        )
-        .bind(organization)
-        .bind(user)
-        .bind(folder.to_string())
-        .execute(&mut *owner.auth.tx)
-        .await?;
-        let order: Vec<_> = rows.iter().map(|r| r.folder).collect();
-        owner
-            .write_order(&rows, &order, &pinned(&rows), None)
-            .await?;
         let change = Change::Delete {
             folder,
-            pinned: gone.pin.is_some(),
+            pinned: row.pin.is_some(),
         };
-        owner.append(new_id()?, key, &request, &[change]).await?;
+        let operation = owner.operate(key, &request, vec![change]).await?;
         owner.auth.tx.commit().await?;
-        Ok(())
+        Ok(operation.id)
     }
 
     /// The caller's folders, placements of live messages and history, for the account export. Needs no mailbox grant.

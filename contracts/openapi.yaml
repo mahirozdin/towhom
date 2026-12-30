@@ -18,7 +18,7 @@
 # P8 review r1: the readable mailbox accounts (`GET /v1/accounts`) the client seeds its local store from.
 # P12.12: autodiscovery for the "Other" preset (`POST /v1/accounts/discovery`). P12.19: composer attachments (a
 # streamed `application/octet-stream` upload into a draft, the parts a draft keeps, forwarded original parts).
-# P25.03: the caller's own folders and filters (`/v1/user-folders`).
+# P25.03: the caller's own folders and filters (`/v1/user-folders`); P25.04: operations, history and undo.
 # Further endpoints of the map in
 # docs/api/rest.md are added here first, additively, by the task that builds them. `WS /v1/live` is not an
 # OpenAPI operation; its frames are specified in docs/architecture/sync.md#live-channel.
@@ -2247,6 +2247,142 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/UserFolder'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/InvalidPolicy'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ProviderUnavailable'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/folder-operations:
+    get:
+      operationId: listFolderOperations
+      summary: List what was done to one folder.
+      description: >-
+        P25.04. The operations of the caller that name the folder, newest first, 50 per page, as far back as the history
+        reaches (`history_days` of the folder list); undone ones too. Another user's, a deleted or an unknown folder is
+        not_found.
+      tags: [folders]
+      x-scope: folders:read
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/UserFolderIdQuery'
+        - $ref: '#/components/parameters/FolderHistoryCursor'
+      responses:
+        '200':
+          description: A page of the history.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FolderOperationPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ProviderUnavailable'
+        default:
+          $ref: '#/components/responses/Error'
+    post:
+      operationId: applyFolderOperation
+      summary: Move messages into folders and change filters in one step.
+      description: >-
+        P25.04 (ADR-0037). One gesture of the user: its changes apply in their order, all of them or none, to the state
+        on the server now. Nothing is sent to a provider. A time in the future becomes the time of the server, the same
+        in every change. A message that is gone or that the caller cannot read now is left out and named in `skipped`,
+        without a reason; so is a message of `release` that no longer lies in that folder. When a folder is gone the
+        operation is not_found with the message `folder_not_found`; when nothing is left to do, `messages_not_found`. A
+        filter over a limit is invalid_policy with the definition code; so are `too_many_messages` (1,000 in one
+        operation) and `too_many_changes` (100). A pin that finds no free place changes nothing and is named in
+        `not_pinned`. The same Idempotency-Key and request answers the operation as it is now.
+      tags: [folders]
+      x-scope: folders:write
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FolderOperationRequest'
+      responses:
+        '200':
+          description: The operation, the folders it names and the messages it placed.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FolderOperation'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/InvalidPolicy'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ProviderUnavailable'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/folder-operations/{operation_id}/undo:
+    post:
+      operationId: undoFolderOperation
+      summary: Take one operation on folders back.
+      description: >-
+        P25.04. The state becomes the one without this operation; everything that came later stays. Also creating and
+        deleting a folder and saving a filter are operations. A deleted folder comes back with its filter and its
+        messages; as "{name} (2)" when the name is used meanwhile, without a pin when all are used, and not at all over
+        the limit of folders (invalid_policy `too_many_folders`). An undo of an undone operation changes nothing and
+        answers the state. An operation of another user, an unknown one and one older than the history are not_found.
+      tags: [folders]
+      x-scope: folders:write
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/FolderOperationIdPath'
+      responses:
+        '200':
+          description: The undone operation, all folders of the caller and the messages that may have moved.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FolderOperation'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -5434,6 +5570,31 @@ components:
       schema:
         type: string
         maxLength: 64
+    UserFolderIdQuery:
+      name: folder_id
+      in: query
+      required: true
+      description: ID of one of the caller's own folders (UUID).
+      schema:
+        type: string
+        maxLength: 64
+    FolderHistoryCursor:
+      name: cursor
+      in: query
+      required: false
+      description: Opaque cursor of the next page (`next_cursor`); absent = the newest operations.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 128
+    FolderOperationIdPath:
+      name: operation_id
+      in: path
+      required: true
+      description: ID of an operation on the caller's folders (UUID).
+      schema:
+        type: string
+        maxLength: 64
     PolicyIdPath:
       name: policy_id
       in: path
@@ -8442,8 +8603,8 @@ components:
         changes:
           type: array
           description: >-
-            The changes this server accepts in an operation on folders. Empty while it offers no operations. A client
-            offers no other one.
+            The changes this server accepts in an operation on folders (`POST /v1/folder-operations`). A client offers no
+            other one.
           items:
             type: string
     UserFolderCreate:
@@ -8510,10 +8671,193 @@ components:
           description: JSON text of the new filter, at most 65,536 bytes.
     UserFolderDeleted:
       type: object
-      required: [folder_id]
+      required: [folder_id, operation_id]
       properties:
         folder_id:
           type: string
+        operation_id:
+          type: string
+          description: The deletion in the history, for its undo (P25.04).
+    FolderSender:
+      type: object
+      required: [kind, value]
+      properties:
+        kind:
+          type: string
+          enum: [address, domain]
+        value:
+          type: string
+          minLength: 1
+          description: A mail address, or a domain that also stands for its subdomains.
+    FolderPlaceChange:
+      type: object
+      description: The messages are there and nowhere else, whatever the filters say.
+      required: [messages, to]
+      properties:
+        messages:
+          type: array
+          description: At least one; at most 1,000 in the whole operation.
+          items:
+            type: string
+        to:
+          type: string
+          description: ID of a folder of the caller, or `primary`.
+    FolderAddChange:
+      type: object
+      description: The sender joins the sender list of the filter, and the same value leaves "Except".
+      required: [folder, sender]
+      properties:
+        folder:
+          type: string
+        sender:
+          $ref: '#/components/schemas/FolderSender'
+        after:
+          type: string
+          format: date-time
+          description: Only for mail received from this moment on; absent = also earlier mail.
+    FolderCloseChange:
+      type: object
+      description: The filter does not take the sender any more.
+      required: [folder, sender, release]
+      properties:
+        folder:
+          type: string
+        sender:
+          $ref: '#/components/schemas/FolderSender'
+        at:
+          type: string
+          format: date-time
+          description: Only for mail received from this moment on; absent = also earlier mail.
+        release:
+          type: array
+          description: Messages of the sender that lie in this folder by hand and shall not any more.
+          items:
+            type: string
+    FolderPauseChange:
+      type: object
+      required: [folder, at]
+      properties:
+        folder:
+          type: string
+        at:
+          type: string
+          format: date-time
+          description: The filter counts only mail received before this moment.
+    FolderOnlyChange:
+      type: object
+      required: [folder]
+      properties:
+        folder:
+          type: string
+    FolderChange:
+      type: object
+      description: One change; exactly one property is set.
+      properties:
+        place:
+          $ref: '#/components/schemas/FolderPlaceChange'
+        add:
+          $ref: '#/components/schemas/FolderAddChange'
+        close:
+          $ref: '#/components/schemas/FolderCloseChange'
+        pause:
+          $ref: '#/components/schemas/FolderPauseChange'
+        resume:
+          $ref: '#/components/schemas/FolderOnlyChange'
+        pin:
+          $ref: '#/components/schemas/FolderOnlyChange'
+    FolderOperationRequest:
+      type: object
+      required: [changes]
+      properties:
+        changes:
+          type: array
+          description: 1 to 100, applied in this order.
+          items:
+            $ref: '#/components/schemas/FolderChange'
+    FolderPlacement:
+      type: object
+      description: Where the caller put a message by hand (P25.04).
+      required: [message_id]
+      properties:
+        message_id:
+          type: string
+        placement:
+          type: string
+          description: ID of the folder, or `primary`; absent = nowhere, the filters decide.
+    FolderOperation:
+      type: object
+      description: An operation and the state it left, read now.
+      required: [operation_id, applied_at, folders, placements, skipped, not_pinned]
+      properties:
+        operation_id:
+          type: string
+        applied_at:
+          type: string
+          format: date-time
+        undone_at:
+          type: string
+          format: date-time
+          description: Set once the operation is undone.
+        folders:
+          type: array
+          description: After an operation the folders it names; after an undo all folders of the caller, in their order.
+          items:
+            $ref: '#/components/schemas/UserFolder'
+        placements:
+          type: array
+          description: >-
+            Where the messages of the operation lie now; after the undo of a creation or deletion also what was in that
+            folder. Live messages the caller can read only.
+          items:
+            $ref: '#/components/schemas/FolderPlacement'
+        skipped:
+          type: array
+          description: Messages of the request that were left out, without a reason.
+          items:
+            type: string
+        not_pinned:
+          type: array
+          description: Folders the operation wanted to pin that have no pin.
+          items:
+            type: string
+    FolderHistoryItem:
+      type: object
+      required: [operation_id, kind, changes, message_count, applied_at]
+      properties:
+        operation_id:
+          type: string
+        kind:
+          type: string
+          enum: [create, delete, edit, move, senders, pause, resume, pin]
+          description: >-
+            What it was above all: a new or deleted folder, a saved filter, messages moved (perhaps with a change to
+            filters), only senders of filters changed, a pause, its end, or only a pin.
+        changes:
+          type: string
+          description: >-
+            JSON text of its changes, in the shape of contracts/folder-schema/examples/scenarios.v1.json; the lists of
+            messages are empty.
+        message_count:
+          type: integer
+          description: How many live messages the caller can read the operation names.
+        applied_at:
+          type: string
+          format: date-time
+        undone_at:
+          type: string
+          format: date-time
+    FolderOperationPage:
+      type: object
+      required: [operations]
+      properties:
+        operations:
+          type: array
+          description: Newest first.
+          items:
+            $ref: '#/components/schemas/FolderHistoryItem'
+        next_cursor:
+          type: string
+          description: Cursor of the next page; absent on the last one.
     AutomationPolicyStatus:
       type: string
       description: >-

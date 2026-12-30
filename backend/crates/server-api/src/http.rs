@@ -46,6 +46,8 @@
 //!   (`service::backfill`).
 //! * **User folders** (P25.03) — `/v1/user-folders` keeps the caller's own folders, filters, order and pins
 //!   (`service::user_folders`); first party only, and nothing reaches the provider (I-07).
+//! * **Folder operations** (P25.04) — `/v1/folder-operations` applies one gesture on the caller's folders, lists what was
+//!   done to a folder and undoes one operation (`service::folder_operations`); first party only (I-07).
 //! * **Overrides** (P10.01) — `POST /v1/classifications/{message_id}/override` sets or clears one of the caller's
 //!   VIP / never-important / Screener / correction choices and answers their priority of the message
 //!   (`service::overrides`); provider state is never touched (I-07).
@@ -97,9 +99,11 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, patch, post, put};
 use domain::error::ApiErrorCode;
+use domain::folder::{Change, Place, Sender};
 use domain::id::{
     DraftId, FolderId, MailboxAccountId, MessageId, OperationId, OrganizationId, UserFolderId,
 };
+use domain::mail::Timestamp;
 use serde::Deserialize;
 use service::accounts::{ConnectNext, ConnectRequest, CredentialMethod, SecretBytes};
 use service::accounts::{ImapServer, JmapServer, ManualSettings, Security, SmtpServer};
@@ -110,6 +114,7 @@ use service::discovery::{Discovered, DiscoverySource};
 use service::draft_parts::{AttachmentRef, AttachmentSource, NewAttachment};
 use service::drafts::{DraftContent, DraftView, InlinePart, RichBody, parse_rfc3339_ms};
 use service::envelopes::EnvelopeStep;
+use service::folder_operations::OperationAnswer;
 use service::mailbox_oauth::{MailboxCallback, OAuthPurpose};
 use service::overrides::OverrideRequest;
 use service::search::SearchRequest;
@@ -4445,10 +4450,12 @@ async fn list_user_folders(
                 rows: limits::MAX_ROWS as i64,
                 values: limits::MAX_VALUES as i64,
             },
-            history_days: i64::from(service::user_folders::HISTORY_DAYS),
+            history_days: i64::from(state.service.folder_history_days()),
             fields: limits::FIELDS.iter().map(|f| (*f).to_owned()).collect(),
-            // P25.04 brings the endpoint that takes changes.
-            changes: Vec::new(),
+            changes: limits::OPERATION_CHANGES
+                .iter()
+                .map(|c| (*c).to_owned())
+                .collect(),
         })
     };
     run.await.map(Json).map_err(|e| fail(&rid, e))
@@ -4544,9 +4551,206 @@ async fn delete_user_folder(
         let c = caller(&state, &headers, None, None).await?;
         let key = idempotency_key(&headers)?;
         let id: UserFolderId = path_id(&id)?;
-        state.service.delete_user_folder(&c, id, &key).await?;
+        let operation = state.service.delete_user_folder(&c, id, &key).await?;
         Ok::<_, ServiceError>(wire::UserFolderDeleted {
             folder_id: id.to_string(),
+            operation_id: operation.to_string(),
+        })
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+/// One change of the request as the domain knows it.
+fn folder_change(change: wire::FolderChange) -> Result<Change, ServiceError> {
+    let bad = ServiceError::BadRequest;
+    let folder = |id: &str| id.parse().map_err(|_| bad("a folder is not a UUID"));
+    let messages = |ids: Vec<String>| {
+        ids.iter()
+            .map(|m| m.parse().map_err(|_| bad("a message is not a UUID")))
+            .collect::<Result<Vec<MessageId>, _>>()
+    };
+    let time = |text: &str| {
+        service::drafts::parse_rfc3339_ms(text)
+            .filter(|ms| *ms >= 0)
+            .map(Timestamp)
+            .ok_or(bad("a time is not RFC 3339"))
+    };
+    let sender = |s: wire::FolderSender| match s.kind {
+        wire::FolderSenderKind::Address => {
+            Sender::address(&s.value).ok_or(ServiceError::InvalidFolder("invalid_address"))
+        }
+        wire::FolderSenderKind::Domain => {
+            Sender::domain(&s.value).ok_or(ServiceError::InvalidFolder("invalid_domain"))
+        }
+    };
+    let wire::FolderChange {
+        place,
+        add,
+        close,
+        pause,
+        resume,
+        pin,
+    } = change;
+    let mut given = [
+        place.map(|c| {
+            Ok(Change::Place {
+                messages: messages(c.messages)?,
+                to: match c.to.as_str() {
+                    "primary" => Place::Primary,
+                    id => Place::Folder(folder(id)?),
+                },
+            })
+        }),
+        add.map(|c| {
+            Ok(Change::Add {
+                folder: folder(&c.folder)?,
+                sender: sender(c.sender)?,
+                after: c.after.as_deref().map(time).transpose()?,
+            })
+        }),
+        close.map(|c| {
+            Ok(Change::Close {
+                folder: folder(&c.folder)?,
+                sender: sender(c.sender)?,
+                at: c.at.as_deref().map(time).transpose()?,
+                release: messages(c.release)?,
+            })
+        }),
+        pause.map(|c| {
+            Ok(Change::Pause {
+                folder: folder(&c.folder)?,
+                at: time(&c.at)?,
+            })
+        }),
+        resume.map(|c| {
+            Ok(Change::Resume {
+                folder: folder(&c.folder)?,
+            })
+        }),
+        pin.map(|c| {
+            Ok(Change::Pin {
+                folder: folder(&c.folder)?,
+            })
+        }),
+    ]
+    .into_iter()
+    .flatten();
+    match (given.next(), given.next()) {
+        (Some(one), None) => one,
+        _ => Err(bad("a change has exactly one property")),
+    }
+}
+
+/// A place as the contract writes it: a folder ID or `primary`.
+fn placement(place: Place) -> String {
+    match place {
+        Place::Folder(f) => f.to_string(),
+        Place::Primary => "primary".to_owned(),
+    }
+}
+
+fn folder_placement((message, place): (MessageId, Option<Place>)) -> wire::FolderPlacement {
+    wire::FolderPlacement {
+        message_id: message.to_string(),
+        placement: place.map(placement),
+    }
+}
+
+fn folder_operation(a: OperationAnswer) -> wire::FolderOperation {
+    let rfc = service::streams::rfc3339_ms;
+    wire::FolderOperation {
+        operation_id: a.operation.to_string(),
+        applied_at: rfc(a.applied_at_ms),
+        undone_at: a.undone_at_ms.map(rfc),
+        folders: a.folders.into_iter().map(user_folder).collect(),
+        placements: a.placements.into_iter().map(folder_placement).collect(),
+        skipped: a.skipped.iter().map(ToString::to_string).collect(),
+        not_pinned: a.not_pinned.iter().map(ToString::to_string).collect(),
+    }
+}
+
+async fn apply_folder_operation(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    body: Result<Json<wire::FolderOperationRequest>, JsonRejection>,
+) -> Reply<Json<wire::FolderOperation>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let key = idempotency_key(&headers)?;
+        let Json(body) = body.map_err(|_| ServiceError::BadRequest("malformed JSON body"))?;
+        let changes = body
+            .changes
+            .into_iter()
+            .map(folder_change)
+            .collect::<Result<Vec<_>, _>>()?;
+        let answer = state
+            .service
+            .apply_folder_operation(&c, &key, &changes)
+            .await?;
+        Ok::<_, ServiceError>(folder_operation(answer))
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+async fn undo_folder_operation(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Reply<Json<wire::FolderOperation>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let key = idempotency_key(&headers)?;
+        let answer = state
+            .service
+            .undo_folder_operation(&c, path_id(&id)?, &key)
+            .await?;
+        Ok::<_, ServiceError>(folder_operation(answer))
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+#[derive(Deserialize)]
+struct FolderHistoryQuery {
+    folder_id: Option<String>,
+    cursor: Option<String>,
+}
+
+async fn list_folder_operations(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    query: Result<Query<FolderHistoryQuery>, QueryRejection>,
+) -> Reply<Json<wire::FolderOperationPage>> {
+    let run = async {
+        let Query(q) = query.map_err(|_| ServiceError::BadRequest("malformed query"))?;
+        let c = caller(&state, &headers, None, None).await?;
+        let folder = q
+            .folder_id
+            .as_deref()
+            .ok_or(ServiceError::BadRequest("folder_id is required"))?;
+        let page = state
+            .service
+            .list_folder_operations(&c, path_id(folder)?, q.cursor.as_deref())
+            .await?;
+        let rfc = service::streams::rfc3339_ms;
+        Ok::<_, ServiceError>(wire::FolderOperationPage {
+            operations: page
+                .operations
+                .into_iter()
+                .map(|o| {
+                    Ok(wire::FolderHistoryItem {
+                        operation_id: o.operation.to_string(),
+                        kind: wire_enum(o.kind.code())?,
+                        changes: o.changes,
+                        message_count: o.message_count,
+                        applied_at: rfc(o.applied_at_ms),
+                        undone_at: o.undone_at_ms.map(rfc),
+                    })
+                })
+                .collect::<Result<_, ServiceError>>()?,
+            next_cursor: page.next_cursor,
         })
     };
     run.await.map(Json).map_err(|e| fail(&rid, e))
@@ -5290,6 +5494,15 @@ pub fn router(service: Service, instance: InstanceConfig) -> Router {
         .route(
             "/v1/user-folders/{folder_id}/filter",
             put(save_user_folder_filter).layer(DefaultBodyLimit::max(MAX_FOLDER_BODY)),
+        )
+        .route(
+            "/v1/folder-operations",
+            get(list_folder_operations)
+                .merge(post(apply_folder_operation).layer(DefaultBodyLimit::max(MAX_FOLDER_BODY))),
+        )
+        .route(
+            "/v1/folder-operations/{operation_id}/undo",
+            post(undo_folder_operation),
         )
         .route(
             "/v1/automations",

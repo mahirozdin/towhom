@@ -205,6 +205,19 @@ pub const ROUTES: &[Declared] = &[
         id: "saveUserFolderFilter",
         access: Access::Member(Permission::MailboxRead),
     },
+    // P25.04: operations on these folders, their history and undo; as above.
+    Declared {
+        id: "listFolderOperations",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    Declared {
+        id: "applyFolderOperation",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    Declared {
+        id: "undoFolderOperation",
+        access: Access::Member(Permission::MailboxRead),
+    },
     // P14.10: automation policies are the caller's own configuration (draft-only, I-08); every member may keep them,
     // and the service requires a draft-capable grant on the policy's account to save or enable one.
     Declared {

@@ -8,7 +8,8 @@
 //! restarted with backoff); the task that tells the sync worker which accounts are open in an app
 //! ([`service::Service::run_live_watch`], P21.17); the webhook delivery loop when configured ([`crate::webhooks::deliver_until`]); the
 //! webhook retention loop ([`crate::webhooks::prune_until`], always); the account erase loop
-//! ([`crate::privacy::erase_until`], always, P17.03); and a
+//! ([`crate::privacy::erase_until`], always, P17.03); the sweep of the folder history
+//! ([`crate::privacy::sweep_folders_until`], always, P25.04); and a
 //! graceful shutdown on `SIGTERM`/`SIGINT` (stop accepting, drain in-flight requests
 //! for at most [`SHUTDOWN_GRACE`], stop the listener task, close the pool).
 //!
@@ -19,6 +20,7 @@
 //! | `DATABASE_URL` or `DATABASE_URL_FILE` | `postgres://…` of a login role that is a member of `towhom_app` (the pool acts as it with `SET ROLE`); the file form is a secret file. Unset → no composition root |
 //! | `TOWHOM_CURSOR_KEYS_FILE` | secret file of cursor signing keys, one `<id>:<64 hex>` per line; the first signs, the others still verify (rotation); `#` comments and blank lines ignored |
 //! | `TOWHOM_DB_MAX_CONNECTIONS` | request pool size (default [`DEFAULT_MAX_CONNECTIONS`]); the live listener has one more, dedicated connection |
+//! | `TOWHOM_FOLDER_HISTORY_DAYS` | days an operation on folders can be undone (P25.04, default 90, 1 to 3650) |
 //! | `TOWHOM_QUOTA_ORGANIZATION`, `_USER`, `_AGENT`, `_MAILBOX` | `<requests>/<seconds>` per subject; unset = unlimited (plan limits are an open item) |
 //! | `TOWHOM_BILLING` | `self_hosted` (default: the local entitlement provider, everything unlocked, no billing) or `official_cloud` (plan matrix, P15.07) |
 //! | `TOWHOM_ENTITLEMENT_MATRIX_FILE` | `official_cloud` only: the plan matrix JSON (default: the §2.1 proposal); refused on a self-hosted instance |
@@ -82,6 +84,8 @@ pub struct RootConfig {
     database_url: String,
     /// Pool size.
     pub max_connections: u32,
+    /// Days an operation on folders can be undone (P25.04).
+    pub folder_history_days: u32,
     keys: Vec<(u8, [u8; 32])>,
     /// Request quotas.
     pub quota: QuotaConfig,
@@ -268,6 +272,7 @@ impl std::fmt::Debug for RootConfig {
         f.debug_struct("RootConfig")
             .field("database_url", &"<redacted>")
             .field("max_connections", &self.max_connections)
+            .field("folder_history_days", &self.folder_history_days)
             .field("cursor_key_ids", &self.key_ids())
             .field("quota", &self.quota)
             .field("instance_name", &self.instance_name)
@@ -317,6 +322,15 @@ impl RootConfig {
                 .filter(|n| (1..=1000).contains(n))
                 .ok_or("TOWHOM_DB_MAX_CONNECTIONS must be an integer from 1 to 1000")?,
         };
+        let folder_history_days = match var("TOWHOM_FOLDER_HISTORY_DAYS") {
+            None => service::user_folders::HISTORY_DAYS,
+            Some(v) => v
+                .trim()
+                .parse::<u32>()
+                .ok()
+                .filter(|n| (1..=service::folder_operations::MAX_HISTORY_DAYS).contains(n))
+                .ok_or("TOWHOM_FOLDER_HISTORY_DAYS must be an integer from 1 to 3650")?,
+        };
         let limit = |name: &str| var(name).map(|v| parse_limit(&v, name)).transpose();
         let quota = QuotaConfig {
             organization: limit("TOWHOM_QUOTA_ORGANIZATION")?,
@@ -346,6 +360,7 @@ impl RootConfig {
         Ok(Some(RootConfig {
             database_url,
             max_connections,
+            folder_history_days,
             keys,
             quota,
             instance_name,
@@ -659,6 +674,7 @@ async fn wire(config: &RootConfig, provider: ProviderMode) -> Result<Wired, Root
     );
     service = service
         .with_entitlements(config.entitlements.clone())
+        .with_folder_history(config.folder_history_days)
         .with_observability(config.observability.clone());
     if !config.abuse.is_off() {
         // `parse_abuse` admits controls only on the official cloud; the local provider means self-hosted.
@@ -813,6 +829,11 @@ pub async fn run(
         stop_rx.clone(),
         crate::privacy::ERASE_EVERY,
     ));
+    let sweep_task = tokio::spawn(crate::privacy::sweep_folders_until(
+        service.clone(),
+        stop_rx.clone(),
+        crate::privacy::SWEEP_EVERY,
+    ));
     let mut drain = stop_rx;
     let mut server = tokio::spawn(server_api::http::serve_until(
         listener,
@@ -855,6 +876,7 @@ pub async fn run(
     }
     let _ = tokio::time::timeout(SHUTDOWN_GRACE, prune_task).await;
     let _ = tokio::time::timeout(SHUTDOWN_GRACE, erase_task).await;
+    let _ = tokio::time::timeout(SHUTDOWN_GRACE, sweep_task).await;
     let _ = tokio::time::timeout(SHUTDOWN_GRACE, listen_pool.close()).await;
     let _ = tokio::time::timeout(SHUTDOWN_GRACE, pool.close()).await;
     if let Some(vault) = vault_pool {

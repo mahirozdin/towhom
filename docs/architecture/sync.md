@@ -1,6 +1,6 @@
 # Sync and message operations
 
-> Last updated: 2026-12-29 — P24.05, P24.02, P23.18, P23.17, P22.45, P22.39, P23.06, P22.36, P22.34, P22.33, P22.32, P20.31, P20 root cause
+> Last updated: 2026-12-30 — P25.04, P24.05, P24.02, P23.18, P23.17, P22.45, P22.39, P23.06, P22.36, P22.34, P22.33, P22.32, P20.31, P20 root cause
 > Source: blueprint §8.1–§8.6 · Owner of: the two sync planes, initial and delta sync, jobs/idempotency, offline commands and conflicts, sending/scheduled send/snooze, local cache/search/threading/attachments
 
 Related decisions: [ADR-0006 canonical IDs, threading, draft and sync protocol](../adr/0006-canonical-ids-threading-sync-protocol.md) ·
@@ -138,12 +138,13 @@ A move gives an IMAP message a new key (folder, UIDVALIDITY, UID). For a move ma
 - **Left as it is:** the provider named no new key (no `COPYUID`), the new key already belongs to a live row, or its folder is not a live one. The operation is `applied` all the same, and the next delta replaces the row.
 - **During a snapshot** the row gets the generation being written, so the sweep keeps it although the listing was made without the new key.
 - **Beside a page:** page commits and action jobs of an account take turns (`MovedAway` in [`account.rs`](../../backend/bin/worker/src/account.rs)). A delta that saw both ends of a move cannot replace the row before the action wrote its key, and a page read before the move is stored without the message under its old key.
-- A move made in another client still gives a new row. `provider_drafts` keeps the key it had.
+- A move made in another client still gives a new row, except on Gmail (below). `provider_drafts` keeps the key it had.
 
 ### One Gmail message is one row (P20.11)
 
 - The IMAP adapter reports a Gmail message once, with all its folders ([identity rules](providers.md#imap--smtp-adapter)), so it is one row with several `message_locations`.
 - **Actions:** archive and a move to a label keep the key; `rekey_moved` then rewrites only the folders (out of INBOX, plus the target, without the label that the undo of a move takes away, P22.33), in the same transaction. In Trash or Spam the message is nowhere else. After a return from Trash the row takes the new All Mail key; labels that Gmail gives back come with the next delta.
+- **Moved by another program (P25.04):** into or out of Trash and Spam another copy becomes the canonical one, so the delta takes the old key away and names the message under a new one in the same page. The Gmail id is the same, so the row takes the new key and stays: one `message.updated`, no `message.deleted`. A new UIDVALIDITY still gives new rows, because the snapshot knows no old key.
 - **Scheduled sends:** a saved draft's key has no Gmail id, the vanished one has. `pause_changed_drafts` compares folder, UIDVALIDITY and UID, so a draft changed in Gmail pauses its send at once.
 - **Upgrade of an account synced before:** the next worker start takes a snapshot, and its sweep removes the rows of the extra copies, one `message.deleted` each. A snooze, correction or cached text that hung only on such a copy is lost (accepted in [ADR-0031](../adr/0031-gmail-one-message-one-row.md)). A server search before that sweep ends can find fewer messages and says it is not complete.
 

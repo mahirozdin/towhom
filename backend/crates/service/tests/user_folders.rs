@@ -102,7 +102,6 @@ async fn untouched(f: &ApiFixture) -> Vec<String> {
         "priorities",
         "user_overrides",
         "classifications",
-        "change_log",
     ] {
         out.extend(
             f.texts(&format!(

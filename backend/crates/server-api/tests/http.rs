@@ -201,6 +201,8 @@ struct Grants {
     /// P12.21: declared aliases of the owner's IMAP account [`ACCT_A3`]: one to remove, one already verified.
     alias_remove: String,
     alias_verify: String,
+    /// P25.04: an operation on the owner's folder [`FOLDER_KEEP`].
+    folder_operation: String,
 }
 
 /// P25.03: the owner's folders, one to change and one to delete, and the ID of a new one.
@@ -216,6 +218,19 @@ fn folder_create(id: &str, name: &str) -> wire::UserFolderCreate {
         color: None,
         definition: None,
         pinned: None,
+    }
+}
+
+fn folder_resume(id: &str) -> wire::FolderChange {
+    wire::FolderChange {
+        place: None,
+        add: None,
+        close: None,
+        pause: None,
+        resume: Some(wire::FolderOnlyChange {
+            folder: id.to_owned(),
+        }),
+        pin: None,
     }
 }
 
@@ -759,6 +774,21 @@ fn request_for(
                 definition: r#"{"version":1,"senders":[{"kind":"domain","value":"firma.example"}],"cards":[],"except":{"senders":[],"rows":[]}}"#.to_owned(),
             },
         ),
+        // P25.04: a change that needs no message, its history and the undo of what the sweep deleted before.
+        "listFolderOperations" => {
+            wire::list_folder_operations_request(FOLDER_KEEP, None, None, org)
+        }
+        "applyFolderOperation" => wire::apply_folder_operation_request(
+            key,
+            None,
+            org,
+            &wire::FolderOperationRequest {
+                changes: vec![folder_resume(FOLDER_KEEP)],
+            },
+        ),
+        "undoFolderOperation" => {
+            wire::undo_folder_operation_request(&grants.folder_operation, key, None, org)
+        }
         // P14.10: the owner's automation policies (a policy names its account in the definition; foreign callers see
         // nothing). The owner enables, then kills (contract order), then dry-runs the revoked policy.
         "listAutomations" => wire::list_automations_request(None, org),
@@ -1100,6 +1130,7 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
         automation: String::new(),
         alias_remove: String::new(),
         alias_verify: String::new(),
+        folder_operation: String::new(),
     };
     // P14.05: two endpoints of the owner; a dead delivery of the first to replay.
     for (key, slot) in [("seed-webhook", 0), ("seed-webhook-del", 1)] {
@@ -1304,6 +1335,24 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
         .await;
         assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
     }
+    let r = send(
+        &app,
+        wire::apply_folder_operation_request(
+            "seed-folder-operation",
+            None,
+            Some(ORG_A),
+            &wire::FolderOperationRequest {
+                changes: vec![folder_resume(FOLDER_KEEP)],
+            },
+        ),
+        Some(&owner),
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    grants.folder_operation = r
+        .decode_as(wire::apply_folder_operation_decode)
+        .expect("operation")
+        .operation_id;
     // P14.10: the owner's policy for the automation endpoints; the dry run needs the account's own address.
     f.store_email(ORG_A, ACCT_A, "owner@alpha.test").await;
     let r = send(

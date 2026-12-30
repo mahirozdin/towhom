@@ -139,6 +139,62 @@ pub enum Change {
     },
 }
 
+/// The changes a client may send as one operation, by their name in the contract. The others have endpoints of their
+/// own (create, edit, delete).
+pub const OPERATION_CHANGES: &[&str] = &["place", "add", "close", "pause", "resume", "pin"];
+/// Most messages one operation names, in all of its changes together.
+pub const MAX_OPERATION_MESSAGES: usize = 1_000;
+/// Most changes of one operation.
+pub const MAX_OPERATION_CHANGES: usize = 100;
+
+impl Change {
+    /// The folder it names; none for a place in Primary.
+    pub fn folder(&self) -> Option<UserFolderId> {
+        match self {
+            Self::Place { to, .. } => match to {
+                Place::Folder(f) => Some(*f),
+                Place::Primary => None,
+            },
+            Self::Add { folder, .. }
+            | Self::Close { folder, .. }
+            | Self::Create { folder, .. }
+            | Self::Delete { folder, .. }
+            | Self::Edit { folder, .. }
+            | Self::Pause { folder, .. }
+            | Self::Resume { folder }
+            | Self::Pin { folder } => Some(*folder),
+        }
+    }
+
+    /// The messages it names.
+    pub fn messages(&self) -> &[MessageId] {
+        match self {
+            Self::Place { messages, .. } => messages,
+            Self::Close { release, .. } => release,
+            _ => &[],
+        }
+    }
+
+    /// The same list, to change it.
+    pub fn messages_mut(&mut self) -> Option<&mut Vec<MessageId>> {
+        match self {
+            Self::Place { messages, .. } => Some(messages),
+            Self::Close { release, .. } => Some(release),
+            _ => None,
+        }
+    }
+
+    /// The moment it counts from, to change it.
+    pub fn time_mut(&mut self) -> Option<&mut Timestamp> {
+        match self {
+            Self::Add { after, .. } => after.as_mut(),
+            Self::Close { at, .. } => at.as_mut(),
+            Self::Pause { at, .. } => Some(at),
+            _ => None,
+        }
+    }
+}
+
 /// One gesture of the user: all of its changes or none.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Operation {

@@ -1187,7 +1187,7 @@ export interface UserFolderList {
   history_days: number;
   /** The fields of a filter row this server accepts. A client offers no other one. */
   fields: string[];
-  /** The changes this server accepts in an operation on folders. Empty while it offers no operations. A client offers no other one. */
+  /** The changes this server accepts in an operation on folders (`POST /v1/folder-operations`). A client offers no other one. */
   changes: string[];
 }
 
@@ -1228,6 +1228,107 @@ export interface UserFolderFilter {
 
 export interface UserFolderDeleted {
   folder_id: string;
+  /** The deletion in the history, for its undo (P25.04). */
+  operation_id: string;
+}
+
+export interface FolderSender {
+  kind: 'address' | 'domain';
+  /** A mail address, or a domain that also stands for its subdomains. */
+  value: string;
+}
+
+/** The messages are there and nowhere else, whatever the filters say. */
+export interface FolderPlaceChange {
+  /** At least one; at most 1,000 in the whole operation. */
+  messages: string[];
+  /** ID of a folder of the caller, or `primary`. */
+  to: string;
+}
+
+/** The sender joins the sender list of the filter, and the same value leaves "Except". */
+export interface FolderAddChange {
+  folder: string;
+  sender: FolderSender;
+  /** Only for mail received from this moment on; absent = also earlier mail. */
+  after?: string;
+}
+
+/** The filter does not take the sender any more. */
+export interface FolderCloseChange {
+  folder: string;
+  sender: FolderSender;
+  /** Only for mail received from this moment on; absent = also earlier mail. */
+  at?: string;
+  /** Messages of the sender that lie in this folder by hand and shall not any more. */
+  release: string[];
+}
+
+export interface FolderPauseChange {
+  folder: string;
+  /** The filter counts only mail received before this moment. */
+  at: string;
+}
+
+export interface FolderOnlyChange {
+  folder: string;
+}
+
+/** One change; exactly one property is set. */
+export interface FolderChange {
+  place?: FolderPlaceChange;
+  add?: FolderAddChange;
+  close?: FolderCloseChange;
+  pause?: FolderPauseChange;
+  resume?: FolderOnlyChange;
+  pin?: FolderOnlyChange;
+}
+
+export interface FolderOperationRequest {
+  /** 1 to 100, applied in this order. */
+  changes: FolderChange[];
+}
+
+/** Where the caller put a message by hand (P25.04). */
+export interface FolderPlacement {
+  message_id: string;
+  /** ID of the folder, or `primary`; absent = nowhere, the filters decide. */
+  placement?: string;
+}
+
+/** An operation and the state it left, read now. */
+export interface FolderOperation {
+  operation_id: string;
+  applied_at: string;
+  /** Set once the operation is undone. */
+  undone_at?: string;
+  /** After an operation the folders it names; after an undo all folders of the caller, in their order. */
+  folders: UserFolder[];
+  /** Where the messages of the operation lie now; after the undo of a creation or deletion also what was in that folder. Live messages the caller can read only. */
+  placements: FolderPlacement[];
+  /** Messages of the request that were left out, without a reason. */
+  skipped: string[];
+  /** Folders the operation wanted to pin that have no pin. */
+  not_pinned: string[];
+}
+
+export interface FolderHistoryItem {
+  operation_id: string;
+  /** What it was above all: a new or deleted folder, a saved filter, messages moved (perhaps with a change to filters), only senders of filters changed, a pause, its end, or only a pin. */
+  kind: 'create' | 'delete' | 'edit' | 'move' | 'senders' | 'pause' | 'resume' | 'pin';
+  /** JSON text of its changes, in the shape of contracts/folder-schema/examples/scenarios.v1.json; the lists of messages are empty. */
+  changes: string;
+  /** How many live messages the caller can read the operation names. */
+  message_count: number;
+  applied_at: string;
+  undone_at?: string;
+}
+
+export interface FolderOperationPage {
+  /** Newest first. */
+  operations: FolderHistoryItem[];
+  /** Cursor of the next page; absent on the last one. */
+  next_cursor?: string;
 }
 
 /** draft (saved, not live), enabled (live), paused, expired (past expires_at) or revoked (kill switch, final). */
@@ -2986,6 +3087,48 @@ export interface SaveUserFolderFilterOptions {
   signal?: AbortSignal;
 }
 
+/** Options of listFolderOperations. */
+export interface ListFolderOperationsOptions {
+  /** ID of one of the caller's own folders (UUID). */
+  folderId: string;
+  /** Opaque cursor of the next page (`next_cursor`); absent = the newest operations. */
+  cursor?: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of applyFolderOperation. */
+export interface ApplyFolderOperationOptions {
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** JSON request body. */
+  body: FolderOperationRequest;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of undoFolderOperation. */
+export interface UndoFolderOperationOptions {
+  /** ID of an operation on the caller's folders (UUID). */
+  operationId: string;
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
 /** Options of listAutomations. */
 export interface ListAutomationsOptions {
   /** Request correlation ID; the server generates one when absent and echoes it on every response. */
@@ -4095,6 +4238,12 @@ export interface ApiClient {
   deleteUserFolder(options: DeleteUserFolderOptions): Promise<UserFolderDeleted>;
   /** Save the filter of a folder. `PUT /v1/user-folders/{folder_id}/filter` · scope `folders:write`. */
   saveUserFolderFilter(options: SaveUserFolderFilterOptions): Promise<UserFolder>;
+  /** List what was done to one folder. `GET /v1/folder-operations` · scope `folders:read`. */
+  listFolderOperations(options: ListFolderOperationsOptions): Promise<FolderOperationPage>;
+  /** Move messages into folders and change filters in one step. `POST /v1/folder-operations` · scope `folders:write`. */
+  applyFolderOperation(options: ApplyFolderOperationOptions): Promise<FolderOperation>;
+  /** Take one operation on folders back. `POST /v1/folder-operations/{operation_id}/undo` · scope `folders:write`. */
+  undoFolderOperation(options: UndoFolderOperationOptions): Promise<FolderOperation>;
   /** List the caller's automation policies. `GET /v1/automations` · scope `automation:read`. */
   listAutomations(options?: ListAutomationsOptions): Promise<AutomationPolicyList>;
   /** Save a draft-only automation policy. `POST /v1/automations` · scope `automation:write`. */
@@ -4633,6 +4782,29 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
       if (opts.ifMatch !== undefined) headers[HEADERS.ifMatch] = opts.ifMatch;
       return call<UserFolder>(options, 'PUT', `/v1/user-folders/${encodeURIComponent(opts.folderId)}/filter`, headers, true, opts.signal, opts.body);
+    },
+    listFolderOperations(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<FolderOperationPage>(options, 'GET', `/v1/folder-operations` + query([['folder_id', opts.folderId], ['cursor', opts.cursor]]), headers, true, opts.signal, undefined);
+    },
+    applyFolderOperation(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<FolderOperation>(options, 'POST', `/v1/folder-operations`, headers, true, opts.signal, opts.body);
+    },
+    undoFolderOperation(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<FolderOperation>(options, 'POST', `/v1/folder-operations/${encodeURIComponent(opts.operationId)}/undo`, headers, true, opts.signal, undefined);
     },
     listAutomations(opts = {}) {
       const headers: Record<string, string> = {

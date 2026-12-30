@@ -59,6 +59,7 @@ pub mod draft_parts;
 pub mod drafts;
 pub mod entitlements;
 pub mod envelopes;
+pub mod folder_operations;
 #[cfg(feature = "harness")]
 pub mod harness;
 pub mod mail_read;
@@ -155,6 +156,9 @@ pub enum ServiceError {
     /// The folder changed since the revision in `If-Match`, or the ID of a new folder was used before (409 `conflict`,
     /// P25.03); the detail is the folder error code.
     FolderConflict(&'static str),
+    /// An operation on folders found nothing to work on (404 `not_found`, P25.04): its folder or all of its messages are
+    /// gone. The detail is the code; it is the same for a foreign, a deleted and an unknown one.
+    NothingThere(&'static str),
     /// The automation policy's state refuses the change: stale revision, revoked or expired (409 `conflict`).
     PolicyState(&'static str),
     /// AI is off, not configured, or no model can serve the request (403 `ai_unavailable`); the detail is static.
@@ -180,7 +184,7 @@ impl ServiceError {
             Self::BadRequest(_) => ApiErrorCode::BadRequest,
             Self::Unauthorized => ApiErrorCode::Unauthorized,
             Self::ScopeRequired => ApiErrorCode::ScopeRequired,
-            Self::NotFound => ApiErrorCode::NotFound,
+            Self::NotFound | Self::NothingThere(_) => ApiErrorCode::NotFound,
             Self::Conflict => ApiErrorCode::Conflict,
             Self::CursorExpired => ApiErrorCode::CursorExpired,
             Self::RateLimited { .. } => ApiErrorCode::RateLimited,
@@ -250,7 +254,8 @@ impl ServiceError {
             | Self::InvalidPolicy(code)
             | Self::PolicyState(code)
             | Self::InvalidFolder(code)
-            | Self::FolderConflict(code) => code,
+            | Self::FolderConflict(code)
+            | Self::NothingThere(code) => code,
             Self::AiUnavailable(detail) => detail,
             Self::ConsentRequired => "AI processing needs the user's consent",
             Self::InsufficientCredits => "Not enough AI credits for this request",
@@ -345,6 +350,7 @@ pub struct Service {
     entitlements: Arc<billing::entitlements::EntitlementMatrix>,
     abuse: Arc<billing::abuse::AbuseGuard>,
     observability: Arc<observability::Observability>,
+    folder_history_days: u32,
 }
 
 impl std::fmt::Debug for Service {
@@ -412,6 +418,7 @@ impl Service {
                 observability::Observability::unconfigured()
                     .unwrap_or_else(|e| panic!("observability: {e}")),
             ),
+            folder_history_days: user_folders::HISTORY_DAYS,
         }
     }
 

@@ -21,8 +21,8 @@ mod payload;
 pub use crate::strict_json::TenantScope;
 pub use evaluate::{Decider, Facts, Verdict, evaluate};
 pub use operations::{
-    Applied, Change, Entry, Folder, FolderState, Operation, Pin, Place, Refusal, apply, replay,
-    undo,
+    Applied, Change, Entry, Folder, FolderState, MAX_OPERATION_CHANGES, MAX_OPERATION_MESSAGES,
+    OPERATION_CHANGES, Operation, Pin, Place, Refusal, apply, replay, undo,
 };
 pub use payload::{changes_from_json, changes_to_json};
 

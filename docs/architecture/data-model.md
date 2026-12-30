@@ -1,6 +1,6 @@
 # Data model and retention
 
-> Last updated: 2026-12-30 — P25.03, P25.01, P24.02, P23.18, P22.39, P22.34, P22.33, P22.32, P20.26, P22.16, P21.17, P21.15, P20.20, P20.17, P21.12, P21.09, P21.08, P21.07, P21.06, P21.05, P20.15
+> Last updated: 2026-12-30 — P25.04, P25.03, P25.01, P24.02, P23.18, P22.39, P22.34, P22.33, P22.32, P20.26, P22.16, P21.17, P21.15, P20.20, P20.17, P21.12, P21.09, P21.08, P21.07, P21.06, P21.05, P20.15
 > Source: blueprint §9.1–§9.5 · Owner of: what data lives where (provider/backend/client), retention defaults, the tenancy model, the PostgreSQL logical schema and the client SQLite schema
 
 Related decisions: [ADR-0005 server-side sync, no body persistence, credential vault](../adr/0005-server-side-sync-and-credential-vault.md) ·
@@ -42,6 +42,7 @@ Limits of RAM-only processing: swap, core dumps, APM and request tracing of bodi
 |---|---|
 | Event replay | 7–30 days (webhook outbox: 30 days, `towhom_webhook_prune`, P14.22) |
 | Redacted logs | 7–30 days |
+| Changes to a user's own folders | 90 days (`TOWHOM_FOLDER_HISTORY_DAYS`, 1–3650, P25.04) |
 | Audit | 90 days (longer for organizations by policy) |
 | Backups | 30 days |
 | Deletion | completed within 30 days subject to legal exceptions |
@@ -333,6 +334,10 @@ Implemented by [`backend/migrations/20261209000012_send_state.up.sql`](../../bac
   - Name, filter and history payload are field-encrypted, each bound to its column and row. No hash of a name exists: "name in use" is decided by decrypting the at most 200 names. `request_digest` is keyed (`folder-request`), because a plain hash of a short name could be guessed.
   - One writer per user: every write takes the transaction advisory lock `towhom-folders:<organization>:<user>` first. The eight pins also hold without the service: `CHECK (pin_position BETWEEN 1 AND 8)` and a unique (user, pin_position) that is checked at commit, so that a swap may pass through.
   - A placement goes with its mailbox and message row (cascade); a deleted message keeps its row, so every reader joins live messages. A deleted folder keeps a tombstone, which row conventions never revive.
+- P25.04 (`service::folder_operations`, [`20261230010000_folder_history.up.sql`](../../backend/migrations/20261230010000_folder_history.up.sql)): the state of a user's folders is the start (`base_*` columns) plus the operations that are not undone, in `seq` order. An operation, its row and the rows it changes commit together.
+  - **Undo** makes the state again from the start without that operation and writes what differs. The undo of a deletion replaces the tombstone by a new row (new `id`, same `folder_id`, encrypted again).
+  - **History.** Operations older than `TOWHOM_FOLDER_HISTORY_DAYS` are applied to the start and deleted: at the user's next write, else by the hourly sweep of the API process. The row is replaced under the same `id` and `revision`, because a new start is no change of the folder and must not make an open editor stale.
+  - **The sweep** also deletes request keys of that age, tombstones that no operation can bring back, and placements of messages deleted that long ago. `towhom_folder_history_due` (SECURITY DEFINER, owner `towhom_job_scheduler`, column `SELECT` only) names the users to visit, as (organization, user) pairs; the work runs as `towhom_app` inside each tenant under the user's lock. A user whose rows cannot be read is skipped, never the others.
 - P8.10 ([`20261209000013_scheduled_send.up.sql`](../../backend/migrations/20261209000013_scheduled_send.up.sql)): `scheduled_for` (the time the user chose; NULL for an immediate send; only sends carry it and `scheduled` requires it) stays through pause and retry so downgrade/revocation/disconnect cancels exactly the scheduled sends; the due index also covers `scheduled`.
 
 ### Audit trail and operator access

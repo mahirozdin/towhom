@@ -139,6 +139,8 @@ def main():
             (['TOWHOM_HTTP_PORT=0'], 'TOWHOM_HTTP_PORT', 'port 0'),
             (['TOWHOM_DB_MAX_CONNECTIONS=0'], 'TOWHOM_DB_MAX_CONNECTIONS', 'pool size 0'),
             (['TOWHOM_DB_MAX_CONNECTIONS=1001'], 'TOWHOM_DB_MAX_CONNECTIONS', 'pool size 1001'),
+            (['TOWHOM_FOLDER_HISTORY_DAYS=0'], 'TOWHOM_FOLDER_HISTORY_DAYS', 'folder history 0'),
+            (['TOWHOM_FOLDER_HISTORY_DAYS=3651'], 'TOWHOM_FOLDER_HISTORY_DAYS', 'folder history 3651'),
             (['TOWHOM_QUOTA_USER=600'], 'TOWHOM_QUOTA_USER', 'quota without window'),
             (['TOWHOM_QUOTA_AGENT=10/0'], 'TOWHOM_QUOTA_AGENT', 'quota window 0'),
             ([f'TOWHOM_BACKEND_IMAGE=Registry/{MARK} x'], 'TOWHOM_BACKEND_IMAGE', 'malformed image reference'),

@@ -64,6 +64,7 @@ fn api_command(envs: &[(&str, String)]) -> Command {
         "DATABASE_URL_FILE",
         "TOWHOM_CURSOR_KEYS_FILE",
         "TOWHOM_DB_MAX_CONNECTIONS",
+        "TOWHOM_FOLDER_HISTORY_DAYS",
         "TOWHOM_QUOTA_ORGANIZATION",
         "TOWHOM_QUOTA_USER",
         "TOWHOM_QUOTA_AGENT",
@@ -1163,6 +1164,42 @@ fn configuration_parsing() {
     // A key error never echoes the key material.
     let err = parse_cursor_keys(&format!("1:{}zz\n", hex_key(0xab))).unwrap_err();
     assert!(!err.contains("abab"), "{err}");
+
+    // P25.04: the history of folder operations, 90 days when nothing is set.
+    let dir = temp_dir("folder-history");
+    let keys_file = dir.join("cursor_keys");
+    std::fs::write(&keys_file, KEYS).expect("write keys");
+    let keys_file = keys_file.display().to_string();
+    for (value, want) in [
+        ("", Some(90)),
+        ("1", Some(1)),
+        (" 3650 ", Some(3650)),
+        ("0", None),
+        ("3651", None),
+        ("-1", None),
+        ("90 days", None),
+    ] {
+        let got = RootConfig::from_env(|k: &str| {
+            match k {
+                "DATABASE_URL" => Some("postgres://x"),
+                "TOWHOM_CURSOR_KEYS_FILE" => Some(keys_file.as_str()),
+                "TOWHOM_FOLDER_HISTORY_DAYS" => Some(value),
+                _ => None,
+            }
+            .map(str::to_owned)
+        });
+        match want {
+            Some(days) => assert_eq!(
+                got.expect(value).expect("configured").folder_history_days,
+                days
+            ),
+            None => assert!(
+                got.err()
+                    .is_some_and(|e| e.contains("TOWHOM_FOLDER_HISTORY_DAYS")),
+                "{value:?}"
+            ),
+        }
+    }
 
     // Product sign-in (P6 review r1): unset → none; set → the whole configuration; partial → an error that names
     // the variable, never a value.

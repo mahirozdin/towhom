@@ -58,6 +58,7 @@ What Gmail did, observed on messages created for the test (single observations, 
   provider key and location in the transaction that settles the action, behind the lease fence. On Gmail the adapter
   returns the canonical key after the move; it looks it up again after a return from Trash, because the All Mail UID
   changes. If the new key already belongs to a live row, or the server returned no mapping, nothing is rewritten.
+  On Gmail a move by another program keeps the row too, when one delta page names the old and the new key of one `X-GM-MSGID` (P25.04).
 - **[DECISION] The UI says "undone" only for messages that were restored or cancelled.** Others are listed as not undone,
   with the folder they are in.
 - **[DECISION] A folder that could not be read is not an empty folder.** Its rows survive the snapshot sweep and its

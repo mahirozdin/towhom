@@ -2785,7 +2785,7 @@ pub struct UserFolderList {
     pub history_days: i64,
     /// The fields of a filter row this server accepts. A client offers no other one.
     pub fields: Vec<String>,
-    /// The changes this server accepts in an operation on folders. Empty while it offers no operations. A client offers no other one.
+    /// The changes this server accepts in an operation on folders (`POST /v1/folder-operations`). A client offers no other one.
     pub changes: Vec<String>,
 }
 
@@ -2851,6 +2851,156 @@ pub struct UserFolderFilter {
 pub struct UserFolderDeleted {
     /// `folder_id`
     pub folder_id: String,
+    /// The deletion in the history, for its undo (P25.04).
+    pub operation_id: String,
+}
+
+/// `FolderSender` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FolderSender {
+    /// `kind`
+    pub kind: FolderSenderKind,
+    /// A mail address, or a domain that also stands for its subdomains.
+    pub value: String,
+}
+
+/// The messages are there and nowhere else, whatever the filters say.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FolderPlaceChange {
+    /// At least one; at most 1,000 in the whole operation.
+    pub messages: Vec<String>,
+    /// ID of a folder of the caller, or `primary`.
+    pub to: String,
+}
+
+/// The sender joins the sender list of the filter, and the same value leaves "Except".
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FolderAddChange {
+    /// `folder`
+    pub folder: String,
+    /// `sender`
+    pub sender: FolderSender,
+    /// Only for mail received from this moment on; absent = also earlier mail.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<String>,
+}
+
+/// The filter does not take the sender any more.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FolderCloseChange {
+    /// `folder`
+    pub folder: String,
+    /// `sender`
+    pub sender: FolderSender,
+    /// Only for mail received from this moment on; absent = also earlier mail.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<String>,
+    /// Messages of the sender that lie in this folder by hand and shall not any more.
+    pub release: Vec<String>,
+}
+
+/// `FolderPauseChange` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FolderPauseChange {
+    /// `folder`
+    pub folder: String,
+    /// The filter counts only mail received before this moment.
+    pub at: String,
+}
+
+/// `FolderOnlyChange` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FolderOnlyChange {
+    /// `folder`
+    pub folder: String,
+}
+
+/// One change; exactly one property is set.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FolderChange {
+    /// `place`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<FolderPlaceChange>,
+    /// `add`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub add: Option<FolderAddChange>,
+    /// `close`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub close: Option<FolderCloseChange>,
+    /// `pause`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pause: Option<FolderPauseChange>,
+    /// `resume`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume: Option<FolderOnlyChange>,
+    /// `pin`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pin: Option<FolderOnlyChange>,
+}
+
+/// `FolderOperationRequest` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FolderOperationRequest {
+    /// 1 to 100, applied in this order.
+    pub changes: Vec<FolderChange>,
+}
+
+/// Where the caller put a message by hand (P25.04).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FolderPlacement {
+    /// `message_id`
+    pub message_id: String,
+    /// ID of the folder, or `primary`; absent = nowhere, the filters decide.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placement: Option<String>,
+}
+
+/// An operation and the state it left, read now.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FolderOperation {
+    /// `operation_id`
+    pub operation_id: String,
+    /// `applied_at`
+    pub applied_at: String,
+    /// Set once the operation is undone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub undone_at: Option<String>,
+    /// After an operation the folders it names; after an undo all folders of the caller, in their order.
+    pub folders: Vec<UserFolder>,
+    /// Where the messages of the operation lie now; after the undo of a creation or deletion also what was in that folder. Live messages the caller can read only.
+    pub placements: Vec<FolderPlacement>,
+    /// Messages of the request that were left out, without a reason.
+    pub skipped: Vec<String>,
+    /// Folders the operation wanted to pin that have no pin.
+    pub not_pinned: Vec<String>,
+}
+
+/// `FolderHistoryItem` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FolderHistoryItem {
+    /// `operation_id`
+    pub operation_id: String,
+    /// What it was above all: a new or deleted folder, a saved filter, messages moved (perhaps with a change to filters), only senders of filters changed, a pause, its end, or only a pin.
+    pub kind: FolderHistoryItemKind,
+    /// JSON text of its changes, in the shape of contracts/folder-schema/examples/scenarios.v1.json; the lists of messages are empty.
+    pub changes: String,
+    /// How many live messages the caller can read the operation names.
+    pub message_count: i64,
+    /// `applied_at`
+    pub applied_at: String,
+    /// `undone_at`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub undone_at: Option<String>,
+}
+
+/// `FolderOperationPage` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FolderOperationPage {
+    /// Newest first.
+    pub operations: Vec<FolderHistoryItem>,
+    /// Cursor of the next page; absent on the last one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
 }
 
 /// draft (saved, not live), enabled (live), paused, expired (past expires_at) or revoked (kill switch, final).
@@ -5061,6 +5211,72 @@ impl MessagePriorityScreener {
     }
 }
 
+/// `FolderSenderKind` enumeration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum FolderSenderKind {
+    /// `address`
+    #[serde(rename = "address")]
+    Address,
+    /// `domain`
+    #[serde(rename = "domain")]
+    Domain,
+}
+
+impl FolderSenderKind {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            FolderSenderKind::Address => "address",
+            FolderSenderKind::Domain => "domain",
+        }
+    }
+}
+
+/// What it was above all: a new or deleted folder, a saved filter, messages moved (perhaps with a change to filters), only senders of filters changed, a pause, its end, or only a pin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum FolderHistoryItemKind {
+    /// `create`
+    #[serde(rename = "create")]
+    Create,
+    /// `delete`
+    #[serde(rename = "delete")]
+    Delete,
+    /// `edit`
+    #[serde(rename = "edit")]
+    Edit,
+    /// `move`
+    #[serde(rename = "move")]
+    Move,
+    /// `senders`
+    #[serde(rename = "senders")]
+    Senders,
+    /// `pause`
+    #[serde(rename = "pause")]
+    Pause,
+    /// `resume`
+    #[serde(rename = "resume")]
+    Resume,
+    /// `pin`
+    #[serde(rename = "pin")]
+    Pin,
+}
+
+impl FolderHistoryItemKind {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            FolderHistoryItemKind::Create => "create",
+            FolderHistoryItemKind::Delete => "delete",
+            FolderHistoryItemKind::Edit => "edit",
+            FolderHistoryItemKind::Move => "move",
+            FolderHistoryItemKind::Senders => "senders",
+            FolderHistoryItemKind::Pause => "pause",
+            FolderHistoryItemKind::Resume => "resume",
+            FolderHistoryItemKind::Pin => "pin",
+        }
+    }
+}
+
 /// `TelemetryEventSurface` enumeration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum TelemetryEventSurface {
@@ -5818,6 +6034,27 @@ pub const OPERATIONS: &[OperationSpec] = &[
         id: "saveUserFolderFilter",
         method: "PUT",
         path: "/v1/user-folders/{folder_id}/filter",
+        scope: "folders:write",
+        public: false,
+    },
+    OperationSpec {
+        id: "listFolderOperations",
+        method: "GET",
+        path: "/v1/folder-operations",
+        scope: "folders:read",
+        public: false,
+    },
+    OperationSpec {
+        id: "applyFolderOperation",
+        method: "POST",
+        path: "/v1/folder-operations",
+        scope: "folders:write",
+        public: false,
+    },
+    OperationSpec {
+        id: "undoFolderOperation",
+        method: "POST",
+        path: "/v1/folder-operations/{operation_id}/undo",
         scope: "folders:write",
         public: false,
     },
@@ -7969,6 +8206,108 @@ pub fn save_user_folder_filter_request(
 
 /// Decodes the response of [`save_user_folder_filter_request`].
 pub fn save_user_folder_filter_decode(response: &Response<'_>) -> Result<UserFolder, ClientError> {
+    decode(response)
+}
+
+/// List what was done to one folder. `GET /v1/folder-operations` · scope `folders:read`.
+pub fn list_folder_operations_request(
+    folder_id: &str,
+    cursor: Option<&str>,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> = Vec::new();
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    let mut q: Vec<(&'static str, String)> = vec![("folder_id", folder_id.to_string())];
+    if let Some(v) = cursor {
+        q.push(("cursor", v.to_string()));
+    }
+    Request {
+        method: "GET",
+        path: format!("/v1/folder-operations{}", query_string(&q)),
+        headers: hdrs,
+        body: None,
+        bytes: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`list_folder_operations_request`].
+pub fn list_folder_operations_decode(
+    response: &Response<'_>,
+) -> Result<FolderOperationPage, ClientError> {
+    decode(response)
+}
+
+/// Move messages into folders and change filters in one step. `POST /v1/folder-operations` · scope `folders:write`.
+pub fn apply_folder_operation_request(
+    idempotency_key: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+    body: &FolderOperationRequest,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> =
+        vec![(headers::IDEMPOTENCY_KEY, idempotency_key.to_string())];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "POST",
+        path: "/v1/folder-operations".to_string(),
+        headers: hdrs,
+        body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        bytes: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`apply_folder_operation_request`].
+pub fn apply_folder_operation_decode(
+    response: &Response<'_>,
+) -> Result<FolderOperation, ClientError> {
+    decode(response)
+}
+
+/// Take one operation on folders back. `POST /v1/folder-operations/{operation_id}/undo` · scope `folders:write`.
+pub fn undo_folder_operation_request(
+    operation_id: &str,
+    idempotency_key: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> =
+        vec![(headers::IDEMPOTENCY_KEY, idempotency_key.to_string())];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "POST",
+        path: format!(
+            "/v1/folder-operations/{}/undo",
+            encode_component(operation_id)
+        ),
+        headers: hdrs,
+        body: None,
+        bytes: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`undo_folder_operation_request`].
+pub fn undo_folder_operation_decode(
+    response: &Response<'_>,
+) -> Result<FolderOperation, ClientError> {
     decode(response)
 }
 
