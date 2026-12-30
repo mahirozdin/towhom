@@ -287,6 +287,27 @@ describe('sync engine (P6.04)', () => {
     expect(m.message_id).toBeTruthy();
   });
 
+  // P25.04, row 13: this client does not know folders of the user yet, as the previous release.
+  it('ignores what the user did with their own folders, in a change page and in a snapshot, without a resync', async () => {
+    const { b, inbox } = seeded();
+    const m = b.createMessage(T0, [inbox.folder_id]);
+    const { real, store } = await crashable();
+    const engine = new SyncEngine({ api: b, store });
+    await engine.sync(ACC);
+
+    const folder = '01900000-0000-7000-8000-0000000f2501';
+    b.emit('user_folders.updated', ACC, 1, []);
+    b.emit('placements.updated', ACC, 1, []).placements = [{ message_id: m.message_id, placement: folder }, { message_id: 'm-never-seen' }];
+    b.setFlags(m.message_id, { seen: true });
+    expect(await engine.sync(ACC)).toMatchObject({ snapshots: 0, applied: 1, skipped: 2 });
+    expect((await store.getSyncState(ACC))?.phase).toBe('live');
+    expect(localProjection(real)).toEqual(serverProjection(b));
+
+    m.placement = folder;
+    await engine.reset(ACC);
+    expect(localProjection(real)).toEqual(serverProjection(b));
+  });
+
   it('decodes received_at_ms in the snapshot format and remembers a bounded number of event IDs', async () => {
     expect(receivedAtFromMs(T0)).toBe('2026-12-01T00:00:00Z');
     expect(receivedAtFromMs(T0 + 5)).toBe('2026-12-01T00:00:00.005Z');

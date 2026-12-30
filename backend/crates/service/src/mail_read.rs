@@ -236,6 +236,7 @@ async fn read_messages(
                 .map(|f| parse_id(f))
                 .collect::<Result<_, _>>()?,
             classification: None,
+            placement: None,
         });
     }
     let ids: Vec<MessageId> = out.iter().map(|m| m.message).collect();

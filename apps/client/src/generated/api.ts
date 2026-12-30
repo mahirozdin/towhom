@@ -203,6 +203,8 @@ export interface MessageMeta {
   revision: number;
   folder_ids: string[];
   classification?: MessageClassification;
+  /** Where the caller put the message by hand (P25.04): the ID of one of their own folders, or `primary`; absent = nowhere. In the snapshot only, and only for the caller's own session, never for an agent. */
+  placement?: string;
 }
 
 /** The caller's classification of one message after overrides, as sync delivers it (P10.10): labels and short codes only, never text (I-06). Per caller: another member never receives it. */
@@ -251,12 +253,14 @@ export interface Change {
   seq: number;
   /** Stable event ID; clients ignore duplicates. */
   event_id: string;
-  /** Kind code, e.g. message.created, message.flags, folder.deleted, priority.updated (the caller's classification of the message `entity_id` moved; it carries `classification`). Clients ignore unknown kinds. */
+  /** Kind code, e.g. message.created, message.flags, folder.deleted, priority.updated (the caller's classification of the message `entity_id` moved; it carries `classification`), placements.updated (the caller put messages into own folders or took them out; it carries `placements`), user_folders.updated (the caller's own folders changed; read them again). The last two reach the caller's own sessions only. Clients ignore unknown kinds. */
   kind: string;
   entity_id: string;
   entity_revision: number;
   fields: ChangeField[];
   classification?: MessageClassification;
+  /** Only for placements.updated; where these messages are now. A deleted message is left out. */
+  placements?: FolderPlacement[];
 }
 
 /** The user's offline-scope choice for one account. */

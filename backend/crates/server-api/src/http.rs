@@ -1799,6 +1799,7 @@ fn message_meta(m: service::sync::MessageMeta) -> Result<wire::MessageMeta, Serv
         revision: m.revision,
         folder_ids: m.folders.iter().map(ToString::to_string).collect(),
         classification: m.classification.map(classification).transpose()?,
+        placement: m.placement.map(placement),
     })
 }
 
@@ -2028,7 +2029,6 @@ async fn changes(
                     Ok(wire::Change {
                         seq: ch.seq,
                         event_id: ch.event_id.to_string(),
-                        kind: ch.kind,
                         entity_id: ch.entity_id.to_string(),
                         entity_revision: ch.entity_revision,
                         fields: ch
@@ -2046,6 +2046,9 @@ async fn changes(
                             })
                             .collect(),
                         classification: ch.classification.map(classification).transpose()?,
+                        placements: (ch.kind == service::folder_operations::PLACEMENTS_UPDATED)
+                            .then(|| ch.placements.into_iter().map(folder_placement).collect()),
+                        kind: ch.kind,
                     })
                 })
                 .collect::<Result<_, ServiceError>>()?,

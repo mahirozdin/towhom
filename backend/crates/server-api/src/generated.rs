@@ -667,6 +667,9 @@ pub struct MessageMeta {
     /// `classification`
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub classification: Option<MessageClassification>,
+    /// Where the caller put the message by hand (P25.04): the ID of one of their own folders, or `primary`; absent = nowhere. In the snapshot only, and only for the caller's own session, never for an agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placement: Option<String>,
 }
 
 /// The caller's classification of one message after overrides, as sync delivers it (P10.10): labels and short codes only, never text (I-06). Per caller: another member never receives it.
@@ -760,7 +763,7 @@ pub struct Change {
     pub seq: i64,
     /// Stable event ID; clients ignore duplicates.
     pub event_id: String,
-    /// Kind code, e.g. message.created, message.flags, folder.deleted, priority.updated (the caller's classification of the message `entity_id` moved; it carries `classification`). Clients ignore unknown kinds.
+    /// Kind code, e.g. message.created, message.flags, folder.deleted, priority.updated (the caller's classification of the message `entity_id` moved; it carries `classification`), placements.updated (the caller put messages into own folders or took them out; it carries `placements`), user_folders.updated (the caller's own folders changed; read them again). The last two reach the caller's own sessions only. Clients ignore unknown kinds.
     pub kind: String,
     /// `entity_id`
     pub entity_id: String,
@@ -771,6 +774,9 @@ pub struct Change {
     /// `classification`
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub classification: Option<MessageClassification>,
+    /// Only for placements.updated; where these messages are now. A deleted message is left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placements: Option<Vec<FolderPlacement>>,
 }
 
 /// The user's offline-scope choice for one account.

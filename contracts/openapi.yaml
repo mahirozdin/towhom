@@ -6571,6 +6571,11 @@ components:
             format: uuid
         classification:
           $ref: '#/components/schemas/MessageClassification'
+        placement:
+          type: string
+          description: >-
+            Where the caller put the message by hand (P25.04): the ID of one of their own folders, or `primary`; absent =
+            nowhere. In the snapshot only, and only for the caller's own session, never for an agent.
     MessageClassification:
       type: object
       description: >-
@@ -6676,7 +6681,10 @@ components:
           type: string
           description: >-
             Kind code, e.g. message.created, message.flags, folder.deleted, priority.updated (the caller's
-            classification of the message `entity_id` moved; it carries `classification`). Clients ignore unknown kinds.
+            classification of the message `entity_id` moved; it carries `classification`), placements.updated (the caller
+            put messages into own folders or took them out; it carries `placements`), user_folders.updated (the caller's
+            own folders changed; read them again). The last two reach the caller's own sessions only. Clients ignore
+            unknown kinds.
         entity_id:
           type: string
           format: uuid
@@ -6690,6 +6698,11 @@ components:
             $ref: '#/components/schemas/ChangeField'
         classification:
           $ref: '#/components/schemas/MessageClassification'
+        placements:
+          type: array
+          description: Only for placements.updated; where these messages are now. A deleted message is left out.
+          items:
+            $ref: '#/components/schemas/FolderPlacement'
     BackfillPlanRequest:
       type: object
       description: The user's offline-scope choice for one account.

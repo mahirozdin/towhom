@@ -17,18 +17,25 @@
 //!   user whose row moved: another member's change is left out of the caller's page (the cursor still moves past it),
 //!   the caller's own change carries the caller's classification as it is when the page is served. Codes only (I-06);
 //!   one user's decisions never reach another member (I-09).
+//! * **The user's own folders** (P25.04, [`crate::folder_operations`]): `placements.updated` and `user_folders.updated`
+//!   name only the user and message IDs. They are left out for every other member and for an agent, also one of this
+//!   user. The page adds where the caller's messages are when it is served; a snapshot message carries its placement.
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use std::collections::HashMap;
 
 use decision_engine::{PRIORITY_CHANGED, PRIORITY_USER_KEY};
+use domain::folder::Place;
 use domain::id::{FolderId, MailboxAccountId, MessageId, ThreadId, UserId, Uuid};
 use sqlx::Row;
 use sqlx::postgres::PgConnection;
 use storage::changes::{self, ChangeError};
 use tenancy::authz::Permission;
 
+use crate::folder_operations::{
+    MESSAGE_KEY, PLACEMENTS_UPDATED, USER_FOLDERS_UPDATED, USER_KEY, places,
+};
 use crate::{Caller, Service, ServiceError, require_read};
 
 /// Default snapshot page size.
@@ -119,6 +126,8 @@ pub struct MessageMeta {
     pub folders: Vec<FolderId>,
     /// The caller's classification, once the caller has a priority row for the message.
     pub classification: Option<Classification>,
+    /// Where the caller put it by hand (P25.04); the snapshot fills it, for the caller's own session only.
+    pub placement: Option<Place>,
 }
 
 /// The caller's Screener choice for a message's From sender.
@@ -212,6 +221,8 @@ pub struct Change {
     pub fields: Vec<ChangeField>,
     /// `priority.updated`: the caller's classification of the message now.
     pub classification: Option<Classification>,
+    /// `placements.updated`: where the caller's messages are now; `None`: nowhere, the filters decide (P25.04).
+    pub placements: Vec<(MessageId, Option<Place>)>,
 }
 
 /// One change page.
@@ -495,10 +506,15 @@ fn category_list(json: Option<&str>) -> Option<Vec<String>> {
     Some(out)
 }
 
-/// The user a stored `priority.updated` payload names, if any.
-fn priority_user(payload_json: &str) -> Option<UserId> {
+/// The user a stored payload names under `key`, if any.
+fn user_of(payload_json: &str, key: &str) -> Option<UserId> {
     let value: serde_json::Value = serde_json::from_str(payload_json).ok()?;
-    value.get(PRIORITY_USER_KEY)?.as_str()?.parse().ok()
+    value.get(key)?.as_str()?.parse().ok()
+}
+
+/// Whether the user's own session asks, not an agent: the user's folders are no agent's business (P25.04).
+fn own_session() -> bool {
+    crate::agents::current_agent().is_none()
 }
 
 impl Service {
@@ -610,12 +626,20 @@ impl Service {
                     .map(|f| parse_id(f))
                     .collect::<Result<_, _>>()?,
                 classification: None,
+                placement: None,
             });
         }
         let ids: Vec<MessageId> = messages.iter().map(|m| m.message).collect();
         let mut found = classifications_of(&mut auth.tx, auth.context.user, &ids).await?;
         for m in &mut messages {
             m.classification = found.remove(&m.message);
+        }
+        if own_session() {
+            let (organization, user) = (organization, auth.context.user);
+            let put = places(&mut auth.tx, organization, user, &[account], &ids).await?;
+            for m in &mut messages {
+                m.placement = put.get(&m.message).copied().flatten();
+            }
         }
         let next_page_token = match (more, messages.last()) {
             (true, Some(last)) => Some(
@@ -665,30 +689,55 @@ impl Service {
         let user = auth.context.user;
         let mut changes = Vec::with_capacity(page.changes.len());
         let mut wanted = Vec::new();
+        let mut placed = Vec::new();
         for c in page.changes {
             let priority = c.kind == PRIORITY_CHANGED;
             if priority {
-                if priority_user(&c.payload_json) != Some(user) {
+                if user_of(&c.payload_json, PRIORITY_USER_KEY) != Some(user) {
                     continue;
                 }
                 wanted.push(MessageId::from_uuid(c.entity_id));
             }
+            let placements = c.kind == PLACEMENTS_UPDATED;
+            let personal = placements || c.kind == USER_FOLDERS_UPDATED;
+            if personal && (!own_session() || user_of(&c.payload_json, USER_KEY) != Some(user)) {
+                continue;
+            }
+            let moved: Vec<MessageId> = if placements {
+                fields(&c.payload_json)?
+                    .iter()
+                    .filter(|f| f.key == MESSAGE_KEY)
+                    .map(|f| parse_id(&f.value))
+                    .collect::<Result<_, _>>()?
+            } else {
+                Vec::new()
+            };
+            placed.extend(&moved);
             changes.push(Change {
                 seq: c.seq,
                 event_id: c.event_id,
                 kind: c.kind,
                 entity_id: c.entity_id,
                 entity_revision: c.entity_revision,
-                fields: if priority {
+                fields: if priority || personal {
                     Vec::new()
                 } else {
                     fields(&c.payload_json)?
                 },
                 classification: None,
+                placements: moved.into_iter().map(|m| (m, None)).collect(),
             });
         }
         let found = classifications_of(&mut auth.tx, user, &wanted).await?;
+        placed.sort_unstable();
+        placed.dedup();
+        let put = places(&mut auth.tx, organization, user, &[account], &placed).await?;
         for c in &mut changes {
+            c.placements.retain_mut(|(m, place)| {
+                let now = put.get(m);
+                *place = now.copied().flatten();
+                now.is_some()
+            });
             if c.kind == PRIORITY_CHANGED {
                 c.classification = found.get(&MessageId::from_uuid(c.entity_id)).cloned();
             }

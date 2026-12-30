@@ -1,6 +1,6 @@
 # P25 — Folders and filters: task specifications
 
-> Last updated: 2026-12-30 — P25.03, P25.02, P25.01, P24.00
+> Last updated: 2026-12-30 — P25.04, P25.03, P25.02, P25.01, P24.00
 > Source: owner-approved plan of 2026-12-29 (stage 2); [ADR-0037](../../adr/0037-user-folders-and-filters.md); [folders](../../product/folders.md); code reading at `5ab2953c` · Owner of: the task specifications P25.01–P25.09, the order and shape of their code, and the measures of the folder list, the filter editor and the folder page
 
 P25 lets a user create a folder, write its filter and open it. The meaning, the [scenarios](../../product/folders.md#scenarios) and the [texts](../../product/folders.md#texts)
@@ -331,6 +331,12 @@ addresses).
   Never name them `folder.*` or `message.*`: shipped clients answer an unknown `folder.*` with a full resync (`applyChange`, `C/store/syncApply.ts`).
 - **b.** `Service::changes` leaves both kinds out for another member **and for an agent** (it can hold `sync:read`). `Service::snapshot` adds `placement` to `MessageMeta` for the user's own session only.
   No webhook event.
+
+- **As built:** migration `20261230010000_folder_history` (who is due for the sweep). `DELETE /v1/user-folders/{folder_id}` answers its `operation_id`, for the undo in the notice; those of a creation and a saved filter are in the history.
+  An answer writes a place as `placement`: a folder ID or `primary`, absent = nowhere. An undo needs an `Idempotency-Key` too and answers all folders. [DESIGN] At most 100 changes per operation; a history entry holds `kind`,
+  `changes` (JSON text without message IDs) and `message_count`; the history of a deleted folder is `404`. `create` is no change of `POST /v1/folder-operations`; P27 needs it for the Gmail tabs.
+- **Row 11b needed a change in the sync store.** On Gmail a move by another program into or out of Trash changes the canonical key, and until now the row was replaced. It keeps the row now ([ADR-0031](../../adr/0031-gmail-one-message-one-row.md)).
+  A new UIDVALIDITY gives new rows on every account, so the placement is lost there and the filters decide.
 
 **Out of scope.** Provider moves, `/v1/actions`, any user interface. Undo of a rename or of the order: plain settings.
 

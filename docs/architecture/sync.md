@@ -231,6 +231,21 @@ The user's classification and Screener choices reach every device of that user t
 - **Client:** `syncApply.ts` stores the result like `applyClassifications` (an older message revision never replaces a newer result; a result it cannot validate as codes, or of an unknown message, is skipped without failing the page) and records the Screener state for the sender like `recordScreenerChoice` (`none` clears). The state is kept on the local result (`classifications.screener`, store v10), so a choice whose sender is not known yet applies when the envelope arrives. A choice recorded locally can be cleared by an older envelope-time state until the backend's own `priority.updated` for that message arrives (it always follows the override). View state only: nothing is queued at the provider (I-07).
 - **Tests:** `backend/crates/service/tests/classification_sync.rs` (per-caller delivery, another member left out, Screener allow/deny/none, content-free stored change), `apps/client/tests/classification-sync.test.ts` (snapshot and change pages into Important, review and Screener views; late sender; stale, invalid and unknown results).
 
+### The user's own folders in sync (P25.04)
+
+What a user does with their [own folders](../adr/0037-user-folders-and-filters.md) reaches their other sessions through the same feed and snapshot, never another member of the mailbox and never an agent, also not one of this user ([`service::folder_operations`](../../backend/crates/service/src/folder_operations.rs), I-09).
+
+- **Feed events**, appended in the transaction of the write, on the feeds of the accounts the user can read (user lock first, then feeds by account ID). The stored payload holds `user_id` and, for placements, message IDs; no name, folder ID or filter.
+
+  | Kind | When | What the page adds for the user |
+  |---|---|---|
+  | `placements.updated` | Messages got another place; at most 256 per event, more are more events | `placements`: where these messages are now; one without `placement` is in no folder by hand; a deleted one is left out |
+  | `user_folders.updated` | Any change of the folders; one per account | Nothing: the client reads `GET /v1/user-folders` again |
+
+- **Snapshot:** `MessageMeta.placement` (a folder ID or `primary`), in the snapshot only.
+- **Older clients** ignore both kinds. They are not named `folder.*` or `message.*`, because a client answers an unknown `folder.*` with a full resync.
+- **Tests:** `backend/crates/service/tests/folder_sync.rs`, `apps/client/tests/sync-engine.test.ts`.
+
 ### Reconciliation
 
 - Periodic and on-reconnect reconciliation.
