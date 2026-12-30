@@ -21,6 +21,8 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, type Page } from '@playwright/test';
 import { palettes } from '../src/design/tokens';
+import en from '../src/i18n/locales/en.json' with { type: 'json' };
+import tr from '../src/i18n/locales/tr.json' with { type: 'json' };
 import { ProductBackend } from './journeys-support';
 import { ridesOutNetworkChange, test } from './network-change';
 import { SessionBackend } from './session-support';
@@ -146,6 +148,48 @@ for (const [query, width] of [['', 1280], ['&locale=tr&theme=dark', 1280], ['&lo
     await page.locator('[data-user-folder="uf-3"]').click();
     await expect(page.locator('.folder-empty')).toBeVisible();
     expect(await serious(page), 'empty').toEqual([]);
+    expect(errors).toEqual([]);
+  });
+}
+
+// P25.09: the other states of a folder's page. A state without its own look is still another text and another control.
+for (const [query, width] of [['', 1280], ['&locale=tr&theme=dark', 1280], ['&locale=tr', 390], ['&theme=dark', 390]] as const) {
+  test(`axe: every state of a folder's page${query} at ${width}px (P25.09)`, async ({ page }) => {
+    test.setTimeout(90_000);
+    await page.setViewportSize({ width, height: 800 });
+    const errors: string[] = [];
+    const open = async (state: string) => {
+      if (width < 640) await page.locator('[data-action="boxes"]').click();
+      await page.locator(`[data-user-folder="uf-${state}"]`).click();
+      await expect(page.locator(`[data-selection="user-folder:uf-${state}"] .folder-filter`)).toBeVisible();
+    };
+    // what only this state draws, so that no other page is looked at by mistake
+    const STATES = [
+      ['paused', '.filter-line[data-tone="warning"] [data-action="folder-resume"]'],
+      ['nothing', '.folder-empty[data-inbox="empty"]'],
+      ['scanning', '.folder-empty[data-inbox="scanning"]'],
+      ['partly', '.folder-scan'],
+      ['newer', '.filter-line[data-static]'],
+      ['waits', '.filter-line[data-tone="warning"] [data-action="open-filter"]'],
+    ] as const;
+    errors.push(...await harness(page, 'workspace', `?folders=states${query}`));
+    for (const [state, own] of STATES) {
+      await open(state);
+      await expect(page.locator(own)).toBeVisible();
+      expect(await serious(page), state).toEqual([]);
+    }
+    await page.locator('[data-action="folder-page-more"]').click();
+    await page.locator('[data-menu-item="changes"]').click();
+    await expect(page.locator('.folder-changes [data-action="changes-again"]')).toBeVisible();
+    expect(await serious(page), 'changes without a connection').toEqual([]);
+    // a public computer: the same scan with its reason, in the empty page and over a list
+    errors.push(...await harness(page, 'workspace', `?folders=public${query}`));
+    const reason = (query.includes('locale=tr') ? tr : en)['folders.temporary'];
+    for (const [state, own] of [['scanning', '.folder-empty'], ['partly', '.folder-scan']] as const) {
+      await open(state);
+      await expect(page.locator(own)).toContainText(reason);
+      expect(await serious(page), `public computer, ${state}`).toEqual([]);
+    }
     expect(errors).toEqual([]);
   });
 }

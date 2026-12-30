@@ -9,7 +9,8 @@
 // followed message, two scheduled sends); P21.08 adds `long=1` (200 more messages in Projeler/2026;
 // `deliver(n)` puts n newer ones on top, as a sync does), and `density(name)` switches the density in place; P24.07 adds `labels=1` (40 folders
 // more, some with awkward names, and the third mailbox) and `textScale(n)`; P25.07 adds `folders=1` (three folders of the user, one of them with a
-// filter, and the offline source over them); P17.07 adds `commands=1` (the command layer: shortcuts, palette) for the keyboard-only journey of e2e/a11y.spec.ts.
+// filter, and the offline source over them); P25.09 adds `folders=states` (one folder more for each state of its page) and `folders=public` (the
+// same on a public computer); P17.07 adds `commands=1` (the command layer: shortcuts, palette) for the keyboard-only journey of e2e/a11y.spec.ts.
 import { StrictMode, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { MailWorkspace } from '../../src/features/mail/MailWorkspace';
@@ -21,7 +22,7 @@ import { applyAppearance, buildLayoutStylesheet, buildStylesheet, saveAppearance
 import type { AccountSummary, FolderMeta, MessageMeta } from '../../src/generated/api';
 import { startLocalStoreWorker } from '../../src/store/client';
 import type { ClassificationInput, ImportanceDecision } from '../../src/store/importance';
-import { unavailableBodySource } from '../../src/store/mailbox';
+import { UnansweredError, unavailableBodySource } from '../../src/store/mailbox';
 import type { WorkspaceReminders } from '../../src/features/reminders/Reminders';
 import type { ReminderKind, ReminderView, ScheduledSendView, WorkingHoursView } from '../../src/sync/reminders';
 import { FolderScanner } from '../../src/sync/folderScan';
@@ -147,7 +148,9 @@ const REMINDERS: WorkspaceReminders = { pushAvailable: false, source: {
   workingHours: async () => noHours,
   setWorkingHours: async () => noHours,
 } };
-const withFolders = new URLSearchParams(globalThis.location.search).get('folders') === '1';
+const folderMode = new URLSearchParams(globalThis.location.search).get('folders');
+const withFolders = folderMode !== null;
+const withStates = folderMode === 'states' || folderMode === 'public';
 async function seedFolders(): Promise<void> {
   const own = (position: number, name: string, color: number, senders: string[] = []) => ({
     folder_id: `uf-${position}`, name, icon: 'folder', color, position, notify: false, revision: 1,
@@ -155,7 +158,33 @@ async function seedFolders(): Promise<void> {
   });
   await store.call('applyUserFolders', [own(1, 'Faturalar', 4, ['can@example.org', 'mehmet@example.com.tr']), own(2, 'Projeler/2026', 1), own(3, 'Sonra', 0)]);
   await store.call('setSetting', 'user_folders.offer', { fields: ['from', 'to_cc', 'subject', 'has_attachment', 'size', 'account'], changes: ['place', 'add', 'close', 'pause', 'resume', 'pin'], limits: {}, history_days: 90 });
+  if (withStates) await seedStates();
   while ((await store.call('scanFolderChunk', 500)).more);
+}
+/** A folder for each state of its page: paused, no match, scanning with and without a match, of a newer app, a filter that waits for an answer. */
+async function seedStates(): Promise<void> {
+  const from = (value: string) => ({ version: 1, senders: [{ kind: 'address', value }], cards: [] as object[], except: { senders: [], rows: [] } });
+  const subject = (value: string) => JSON.stringify({ ...from(''), senders: [], cards: [{ id: '0193d3c2-7a10-7000-8000-00000000c001', rows: [{ field: 'subject', any: [value] }] }] });
+  const newer = { ...from('can@example.org'), cards: [{ id: '0193d3c2-7a10-7000-8000-00000000c001', rows: [{ field: 'newsletter', is: true }] }] };
+  const states = (waits: string) => ([
+    ['paused', JSON.stringify(from('can@example.org'))], ['nothing', JSON.stringify(from('kimse@example.org'))], ['scanning', JSON.stringify(from('kimse@example.org'))],
+    ['partly', JSON.stringify(from('can@example.org'))], ['newer', JSON.stringify(newer)], ['waits', waits],
+  ] as const).map(([state, definition], i) => ({
+    folder_id: `uf-${state}`, name: `Durum ${state}`, icon: 'folder', color: i, position: 4 + i, notify: false, revision: 1, definition,
+    ...(state === 'paused' ? { paused_at: '2026-12-28T09:00:00Z' } : {}),
+  }));
+  await store.call('applyUserFolders', states(subject('fatura')));
+  // saved here while another device saved something else for the same condition
+  await store.call('enqueueFolderOp', { kind: 'filter', folder: 'uf-waits', base: subject('fatura'), definition: subject('makbuz') });
+  await store.call('applyUserFolders', states(subject('dekont')));
+  await store.call('claimFolderOp', new Date().toISOString());
+  // two scans that never end; the others are done, although no mailbox here ever took its snapshot
+  const call = store.call.bind(store) as (...args: unknown[]) => Promise<unknown>;
+  Object.assign(store, { call: async (...args: unknown[]) => {
+    const answer = await call(...args);
+    return args[0] !== 'folderScanProgress' ? answer
+      : (answer as { folderId: string }[]).map((p) => ({ ...p, total: 20_000, ...(['uf-scanning', 'uf-partly'].includes(p.folderId) ? { done: 6400, complete: false } : { done: 20_000, complete: true }) }));
+  } });
 }
 // no server answers here; the filters run over the mail as in the app
 const scanner = new FolderScanner({ store, onChange: () => synced() });
@@ -167,7 +196,11 @@ const HISTORY = [
   { operation_id: 'op-1', kind: 'create' as const, changes: '{"version":1,"changes":[{"create":{"folder":"uf-1"}}]}', message_count: 0, applied_at: '2026-12-25T10:00:00Z' },
 ];
 const FOLDERS = createUserFolderSource(store, () => void scanner.run(), {
-  history: async (id) => ({ operations: id === 'uf-1' ? HISTORY : [] }),
+  history: async (id) => {
+    if (withStates) throw new UnansweredError();
+    return { operations: id === 'uf-1' ? HISTORY : [] };
+  },
+  temporary: folderMode === 'public',
 });
 const withDrafts = new URLSearchParams(globalThis.location.search).get('drafts') === '1';
 const seeded = seed().then(() => (withDrafts ? seedDrafts() : withSends ? seedSends() : withLong ? addLong(LONG) : withFolders ? seedFolders() : undefined));

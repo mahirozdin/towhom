@@ -91,6 +91,8 @@ async function start(o: SignInOptions & { has?: FolderOp[]; mails?: Mail[]; seco
     changes: () => all('.change-row').map((x) => x.querySelector('.change-what')?.textContent),
     said: () => q('.change-said')?.textContent,
     at: () => document.activeElement as HTMLElement | null,
+    /** Mail actions sent or waiting to be sent: a folder, its filter and an undo make none (I-07, E09). */
+    mailActions: async () => [...b.seen.filter((r) => r.path.startsWith('/v1/actions')).map((r) => r.body), ...await a.call('listActions')],
     filters: () => server.requests.filter((r) => r.what.startsWith('filter')),
   };
   await a.shown(window.innerWidth < 640 ? '.mail-list' : '[data-section="folders"]');
@@ -122,7 +124,7 @@ describe('the filter on the page', () => {
     await a.sees('sent', () => a.filters().length === 1);
     await a.settle();
     expect(a.server.requests.map((r) => r.what)).toEqual(['filter F']);
-    expect(a.seen.some((s) => s.path.startsWith('/v1/actions'))).toBe(false); // I-07
+    expect(await a.mailActions()).toEqual([]); // I-07
   }, TIMEOUT);
 
   it('2: "Widen" and back: the same draft, what is still typed, and the focus on the same field; nothing is asked', async () => {
@@ -253,6 +255,8 @@ describe('states', () => {
     expect([a.line(), a.at()?.dataset['action']]).toEqual([`From ${S}. Edit`, 'filter-line']);
     await a.sees('sent', () => a.server.requests.length === 2);
     expect(a.server.requests.map((r) => Object.keys((r.body as { changes: object[] }).changes[0] ?? {}))).toEqual([['pause'], ['resume']]);
+    await a.settle();
+    expect(await a.mailActions()).toEqual([]); // I-07: nor for a pause
   }, TIMEOUT);
 
   it('10: a public computer says that it scans again; a newer filter has no way to edit it; offline the list of changes says what it needs', async () => {
@@ -341,10 +345,12 @@ describe('the list of changes', () => {
     expect([server.folder('F')?.paused_at, server.state.placements.get('m3'), server.state.placements.has('m2')]).toEqual(['2026-12-30T09:00:00Z', 'C', false]);
     expect(a.all('.folder-changes [role="status"]').map((x) => x.textContent)).toEqual([a.said()]); // announced once
     expect(a.q('[data-notice="folder"]')).toBeNull();
+    await a.settle();
+    expect(await a.mailActions()).toEqual([]); // I-07: the undo moved m2 back in ToWhom only
   }, TIMEOUT);
 
   it('7: undone on two devices: one undo and no error; an entry that left the history says that it cannot be undone', async () => {
-    const a = await start({ has: [create('F', 'Firma'), operation(add('F', S)), operation(add('F', M))] });
+    const a = await start({ has: [create('F', 'Firma'), operation(add('F', S)), operation(add('F', M))], mails: [mail('m1', 1)] });
     await a.open('F');
     await a.menu('changes');
     await a.sees('three', () => a.changes().length === 3);
@@ -359,6 +365,8 @@ describe('the list of changes', () => {
     expect(a.said()).toBe("The change to the folder Firma was not undone. Older changes can't be undone.");
     expect(sendersOf((await a.call('listUserFolders'))[0]?.definition)).toEqual([S]);
     expect(await a.call('listFolderOps')).toEqual([]);
+    await a.settle();
+    expect(await a.mailActions()).toEqual([]); // I-07: nor for an undo that was too late or refused
   }, TIMEOUT);
 
   it('an undo while the connection goes away waits in the queue, is sent once, and is told when the list is closed by then', async () => {
@@ -378,6 +386,8 @@ describe('the list of changes', () => {
     expect(a.q('[data-notice="folder"] .mail-notice-text')?.textContent).toBe('Undone. 1 message is back where it was.');
     expect([a.server.requests.map((r) => r.what), a.q('[data-notice="folder"] [data-action="undo"]')]).toEqual([['undo op-1'], null]);
     await a.lists();
+    await a.settle();
+    expect(await a.mailActions()).toEqual([]); // I-07: nor for an undo that waited
   }, TIMEOUT);
 
   it('60 changes come in pages of 50; the creation is taken back by the question of a deletion', async () => {
@@ -433,6 +443,8 @@ describe('the folder and its rows', () => {
     await a.sees('both', () => a.list().length === 2);
     expect(a.all('[data-user-folder]').map((x) => x.dataset['userFolder'])).toEqual(['F', 'G']);
     expect(a.line()).toBe(`From ${S}. Edit`);
+    await a.settle();
+    expect(await a.mailActions()).toEqual([]); // I-07: nor for a deletion and its undo
   }, TIMEOUT);
 
   it('9: a message in four folders names two and counts the rest, in the row and in its accessible name; every text is plain and the row keeps its height', async () => {
@@ -464,6 +476,7 @@ describe('the folder and its rows', () => {
     await a.onOpen('archive');
     await a.settle();
     expect([a.list(), a.q('.reader-message')?.dataset['messageId']]).toEqual([['m4', 'm3', 'm2', 'm1'], 'm4']);
+    expect(await a.mailActions()).not.toEqual([]); // what the other tests count is seen here
     await a.onOpen('trash');
     await a.lists('m3', 'm2', 'm1');
     await a.shown('.reader-message[data-message-id="m3"]');
