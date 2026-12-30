@@ -235,6 +235,9 @@ class RuntimeKick {
   /** Every mailbox, or the one a mail action was queued for (P21.02). */
   readonly kick = (accountId?: string): void => void this.current?.kick(accountId);
 
+  /** The user's own folders (P25.05). */
+  readonly kickFolders = (): void => this.current?.kickFolders();
+
   /** P20.08: the messages on screen now. */
   readonly showing = (messageIds: readonly string[]): void => this.current?.showing(messageIds);
 
@@ -694,9 +697,15 @@ export function App({
   const [mailArrived, setMailArrived] = useState(false);
   /** The server does not sort mail, as its latest handshake said. */
   const announces = useRef(false);
+  /** The server keeps the user's own folders (P25.05), as its latest handshake said. */
+  const keepsFolders = useRef(false);
   const kickMail = useCallback((accountId?: string) => {
     runner.kick(accountId);
     openDrafts.changed(); // work was queued: on a public computer it exists only here until it left
+  }, [runner, openDrafts]);
+  const kickFolders = useCallback(() => {
+    runner.kickFolders();
+    openDrafts.changed();
   }, [runner, openDrafts]);
   useEffect(() => {
     void loadRuntimes().catch(() => undefined); // fetch the chunk while the user signs in
@@ -747,6 +756,7 @@ export function App({
           openDrafts,
           onChange: () => setMailRefresh((k) => k + 1),
           onHint: mailHints.tell,
+          userFolders: () => keepsFolders.current,
           ...(signedIn.organizationId === undefined ? {} : { organizationId: signedIn.organizationId }),
           onRuntimes: (all) => {
             if (!ended) setMailRuntimes(all);
@@ -935,7 +945,9 @@ export function App({
     : checkedServer?.instanceId === signedIn.server.instanceId && signedIn.restored ? checkedServer : signedIn.server;
   useEffect(() => {
     announces.current = server !== null && announcesNewMail(server);
-  }, [server]);
+    keepsFolders.current = server !== null && offers(server, 'user_folders');
+    if (keepsFolders.current) runner.kickFolders();
+  }, [server, runner]);
   useEffect(() => {
     if (!notifyAnswer || !mailStore) return;
     const { store: kept } = mailStore;
@@ -1019,7 +1031,7 @@ export function App({
   }, [server, api, surface, publicComputer, locale]);
   const notifyAsk = useMemo(() => (mailArrived ? { enable: enableNotifications } : undefined), [mailArrived, enableNotifications]);
   const mail = api && mailStore ? (shell: Shell): ReactNode => (
-      <MailArea shell={shell} api={api} organizationId={mailStore.organizationId} store={mailStore.store} features={server?.features ?? NO_FEATURES} refreshKey={mailRefresh} hints={mailHints} kick={kickMail} onVisible={runner.showing} arrivals={arrivals} {...(notifyAsk ? { notifyAsk } : {})} health={mailHealth} surface={surface} publicComputer={publicComputer}
+      <MailArea shell={shell} api={api} organizationId={mailStore.organizationId} store={mailStore.store} features={server?.features ?? NO_FEATURES} refreshKey={mailRefresh} hints={mailHints} kick={kickMail} kickFolders={kickFolders} onVisible={runner.showing} arrivals={arrivals} {...(notifyAsk ? { notifyAsk } : {})} health={mailHealth} surface={surface} publicComputer={publicComputer}
         {...(server ? { push: { server, publicComputer } } : {})}
         {...(settings ? { settings } : {})} onSwitchServer={switchServer} onAccountDeleted={accountDeleted} />
   ) : undefined;

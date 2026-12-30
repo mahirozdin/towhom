@@ -1,0 +1,345 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// P25.05 acceptance, the queue (docs/development/folders/p25-folders-and-filters.md, rows 2–5, 11–15; cases 10a, 10b, 10d of
+// docs/product/folders.md): what the user did offline is sent once and in order, a refusal takes back only what it must, and a
+// saved filter is merged with what other devices wrote.
+import { describe, expect, it } from 'vitest';
+import { startMailRuntimes, onlyInThisPage, unsentWork, type MailRuntimeApi, type MailRuntimeStore } from '../src/app/mailRuntimes';
+import { API_VERSION } from '../src/generated/api';
+import { type ServerIdentity } from '../src/session/handshake';
+import type { FolderOp } from '../src/store/userFolders';
+import { MAX_MERGES, createUserFolderSource } from '../src/sync/userFolders';
+import { idleTurns } from './act-support';
+import { ACC, ORG, SERVER, connectivity, storeDevice } from './app-support';
+import { EMPTY, FakeFolderServer, add, apiError, callerOf, device, filterOf, operation, place, sendersOf } from './folder-support';
+import { account, folder, message } from './store-support';
+import { FakeBackend } from './sync-support';
+
+const create = (id: string, name = id): FolderOp => ({ kind: 'create', folder: id, name });
+const save = (id: string, definition: string, base = EMPTY): FolderOp => ({ kind: 'filter', folder: id, base, definition });
+const rename = (id: string, name: string): FolderOp => ({ kind: 'setting', folder: id, set: { name } });
+
+/** Two devices of one user, their server with folders A and B, and the messages m1 and m2 on the first. */
+async function world() {
+  const server = new FakeFolderServer();
+  server.other(create('A'));
+  server.other(create('B'));
+  const d = await device(server);
+  await d.store.upsertAccount(account(ACC));
+  await d.store.upsertFolders(ACC, [folder('inbox', 'INBOX', 'inbox')]);
+  await d.store.upsertMessages(ACC, ['m1', 'm2'].map((id) => message(id, '2026-12-01T10:00:00Z', ['inbox'])));
+  await d.dispatcher.run();
+  expect(await d.names()).toEqual(['A', 'B']);
+  return { server, d };
+}
+const what = (server: FakeFolderServer) => server.requests.map((r) => r.what);
+
+describe('the queue of the user\'s folders', () => {
+  it('2: work without a connection survives a restart and is sent once, in order; the list stays the same', async () => {
+    const { server, d } = await world();
+    server.online = false;
+    await d.does(create('F', 'Faturalar'));
+    await d.does(save('F', filterOf('a@a.example')));
+    await d.does({ kind: 'delete', folder: 'B' });
+    await d.dispatcher.run();
+    const before = await d.store.listUserFolders();
+    expect(before.map((f) => f.name)).toEqual(['A', 'Faturalar']);
+    expect(server.requests).toEqual([]);
+
+    await d.restart();
+    server.online = true;
+    await d.dispatcher.wake();
+    expect(what(server)).toEqual(['create', 'filter F', 'delete B']);
+    expect(await d.store.listFolderOps()).toEqual([]);
+    const after = await d.store.listUserFolders();
+    expect(after.map(({ revision: _r, ...f }) => { void _r; return f; })).toEqual(before.map(({ revision: _r, ...f }) => { void _r; return f; }));
+    expect(server.folder('F')).toMatchObject({ name: 'Faturalar', definition: filterOf('a@a.example') });
+    expect(server.folder('B')).toBeUndefined();
+    expect(d.results.map((r) => [r.type, r.op.kind])).toEqual([['done', 'create'], ['done', 'filter'], ['done', 'delete']]);
+    expect(d.results[2]).toMatchObject({ operationId: expect.any(String) });
+  });
+
+  it('3: an answer that was lost: the same request again under its key, one folder', async () => {
+    const { server, d } = await world();
+    await d.does(create('F', 'Faturalar'));
+    server.loseAnswers = 1;
+    await d.dispatcher.run();
+    expect(await d.names()).toEqual(['A', 'B', 'Faturalar']);
+    await d.dispatcher.run(); // the backoff holds
+    expect(server.requests).toHaveLength(1);
+    await d.dispatcher.wake();
+    expect(server.requests).toHaveLength(2);
+    expect(server.requests[1]).toEqual(server.requests[0]);
+    expect(await d.names()).toEqual(['A', 'B', 'Faturalar']);
+    expect(await d.store.listFolderOps()).toEqual([]);
+  });
+
+  it('3: the same for a saved filter, also when the list was read in between and another device went on', async () => {
+    const { server, d } = await world();
+    await d.does(save('A', filterOf('a@a.example')));
+    server.loseAnswers = 1;
+    await d.dispatcher.run();
+    server.other(operation(add('A', 'b@b.example')));
+    await d.dispatcher.wake();
+    expect(server.requests).toHaveLength(2);
+    expect(server.requests[1]).toEqual(server.requests[0]);
+    expect(sendersOf(server.folder('A')?.definition)).toEqual(['a@a.example', 'b@b.example']);
+    expect(sendersOf((await d.folder('A'))?.definition)).toEqual(['a@a.example', 'b@b.example']);
+  });
+
+  it('4 (case 10d): a move into a folder deleted elsewhere is refused whole; the next operation leaves', async () => {
+    const { server, d } = await world();
+    server.online = false;
+    await d.does(operation(place('B', 'm1'), add('B', 'a@a.example'), add('A', 'a@a.example')));
+    await d.does(rename('A', 'Yeni'));
+    expect(d.places()).toEqual({ m1: 'B' });
+    server.other({ kind: 'delete', folder: 'B' });
+    server.online = true;
+    await d.dispatcher.wake();
+    expect(what(server)).toEqual(['operation', 'update A']);
+    expect(d.results).toMatchObject([{ type: 'refused', code: 'folder_not_found', dropped: [] }, { type: 'done' }]);
+    expect(d.places()).toEqual({});
+    expect(await d.store.listUserFolders()).toMatchObject([{ name: 'Yeni', definition: EMPTY }]);
+  });
+
+  it('a folder another device deleted too needs no refusal', async () => {
+    const { server, d } = await world();
+    await d.does({ kind: 'delete', folder: 'B' });
+    server.other({ kind: 'delete', folder: 'B' });
+    server.failWith = [apiError(404, 'not_found', 'Not found')];
+    await d.dispatcher.run();
+    expect(d.results).toMatchObject([{ type: 'done' }]);
+    expect(await d.names()).toEqual(['A']);
+  });
+
+  it('5 (case 10a): two devices add different entries: both end with both', async () => {
+    const { server, d } = await world();
+    const e = await device(server);
+    await e.dispatcher.run();
+    await d.does(operation(place('B', 'm1'), add('B', 'a@a.example')));
+    await e.does(operation(add('B', 'b@b.example')));
+    await Promise.all([d.dispatcher.run(), e.dispatcher.run()]);
+    await Promise.all([d.dispatcher.refresh(), e.dispatcher.refresh()]);
+    for (const x of [d, e]) expect(sendersOf((await x.folder('B'))?.definition).sort()).toEqual(['a@a.example', 'b@b.example']);
+    expect(d.places()).toEqual({ m1: 'B' });
+  });
+
+  it('12: a rename, then a saved filter: the second carries the revision after the first', async () => {
+    const { server, d } = await world();
+    const { revision } = server.folder('A') ?? { revision: 0 };
+    await d.does(rename('A', 'Yeni'));
+    await d.does(save('A', filterOf('a@a.example')));
+    await d.dispatcher.run();
+    expect(server.requests.map((r) => [r.what, r.ifMatch])).toEqual([['update A', undefined], ['filter A', `"${revision + 1}"`]]);
+    expect(server.folder('A')).toMatchObject({ name: 'Yeni', definition: filterOf('a@a.example') });
+  });
+
+  it('13: two saves of one filter, a permanent move, a save: everything is in the filter, nothing is asked', async () => {
+    const { server, d } = await world();
+    const now = async () => (await d.folder('A'))?.definition ?? '';
+    await d.does(save('A', filterOf('a@a.example')));
+    await d.does(save('A', filterOf('a@a.example', 'b@b.example'), await now()));
+    await d.does(operation(place('A', 'm1'), add('A', 'c@c.example')));
+    await d.does(save('A', filterOf('a@a.example', 'c@c.example', 'd@d.example'), await now())); // takes b out
+    await d.dispatcher.run();
+    expect(server.requests).toHaveLength(4);
+    expect(sendersOf(server.folder('A')?.definition)).toEqual(['a@a.example', 'c@c.example', 'd@d.example']);
+    expect(await now()).toBe(server.folder('A')?.definition);
+    expect((await d.folder('A'))?.conflicts).toEqual([]);
+  });
+
+  describe('14: a filter saved offline while another device changed the folder', () => {
+    it.each<[string, FolderOp, string[]]>([
+      ['its name', rename('A', 'Yeni'), ['a@a.example']],
+      ['another entry', operation(add('A', 'b@b.example')), ['b@b.example', 'a@a.example']],
+    ])('%s: merged without a question', async (_, theirs, senders) => {
+      const { server, d } = await world();
+      await d.does(save('A', filterOf('a@a.example')));
+      let first = true;
+      server.before = (r) => {
+        if (first && r.what === 'filter A') server.other(theirs);
+        first = false;
+      };
+      await d.dispatcher.run();
+      expect(what(server)).toEqual(['filter A', 'filter A']);
+      expect(server.requests[1]?.key).not.toBe(server.requests[0]?.key);
+      expect(sendersOf(server.folder('A')?.definition)).toEqual(senders);
+      expect(await d.folder('A')).toMatchObject({ name: server.folder('A')?.name, definition: server.folder('A')?.definition, conflicts: [] });
+    });
+
+    it('another entry, and the list was read first: the newer entry is never written over', async () => {
+      const { server, d } = await world();
+      await d.does(save('A', filterOf('a@a.example')));
+      server.other(operation(add('A', 'b@b.example')));
+      await d.dispatcher.refresh();
+      expect(sendersOf(server.folder('A')?.definition)).toEqual(['b@b.example', 'a@a.example']);
+      expect(server.requests).toHaveLength(1);
+    });
+
+    it('the same entry: the edit waits for an answer, also after a restart; the server\'s filter counts and a later move leaves', async () => {
+      const { server, d } = await world();
+      const dated = (after: string) => JSON.stringify({ version: 1, senders: [{ kind: 'address', value: 'a@a.example', after }], cards: [], except: { senders: [], rows: [] } });
+      server.other(operation(add('A', 'a@a.example')));
+      await d.dispatcher.refresh();
+      const { id } = await d.does(save('A', dated('2026-12-01T00:00:00Z'), filterOf('a@a.example')));
+      await d.does(operation(place('A', 'm2')));
+      server.other(save('A', dated('2026-11-01T00:00:00Z'), filterOf('a@a.example')));
+      const changes = d.changes;
+      await d.dispatcher.refresh();
+      expect(d.changes).toBeGreaterThan(changes);
+      expect(what(server)).toEqual(['operation']);
+      await d.restart();
+      await d.dispatcher.run();
+      expect(what(server)).toEqual(['operation']);
+      expect(await d.folder('A')).toMatchObject({ definition: dated('2026-11-01T00:00:00Z'), conflicts: [id] });
+      expect(await d.store.listFolderOps()).toMatchObject([{ id, conflict: true, op: { definition: dated('2026-12-01T00:00:00Z') } }]);
+      expect(d.places()).toEqual({ m2: 'A' });
+      // it ends with its folder
+      server.other({ kind: 'delete', folder: 'A' });
+      await d.dispatcher.refresh();
+      expect(await d.store.listFolderOps()).toEqual([]);
+    });
+
+    it('again and again: at most three tries in one run, then later', async () => {
+      const { server, d } = await world();
+      await d.does(save('A', filterOf('a@a.example')));
+      let n = 0;
+      server.before = (r) => {
+        if (r.what === 'filter A' && n < 4) server.other(operation(add('A', `x${++n}@x.example`)));
+      };
+      await d.dispatcher.run();
+      expect(server.requests).toHaveLength(MAX_MERGES);
+      expect(sendersOf((await d.folder('A'))?.definition)).toEqual(['x1@x.example', 'x2@x.example', 'x3@x.example', 'a@a.example']);
+      await d.dispatcher.run();
+      expect(server.requests).toHaveLength(MAX_MERGES);
+      d.clock.now += 60_000;
+      await d.dispatcher.run();
+      expect(server.requests).toHaveLength(MAX_MERGES + 2);
+      expect(sendersOf(server.folder('A')?.definition)).toEqual(['x1@x.example', 'x2@x.example', 'x3@x.example', 'x4@x.example', 'a@a.example']);
+    });
+  });
+
+  it('15: the creation is refused for its name: the move into the folder goes with it, one result with one reason', async () => {
+    const { server, d } = await world();
+    server.online = false;
+    const { id } = await d.does(create('F', 'Faturalar'));
+    await d.does(operation(place('F', 'm1'), add('F', 'a@a.example')));
+    await d.does(operation(place('A', 'm2')));
+    expect(d.places()).toEqual({ m1: 'F', m2: 'A' });
+    server.other(create('G', 'FATURALAR'));
+    server.online = true;
+    await d.dispatcher.wake();
+    expect(d.results.filter((r) => r.type === 'refused')).toEqual([
+      { type: 'refused', id, op: create('F', 'Faturalar'), code: 'name_in_use', dropped: [operation(place('F', 'm1'), add('F', 'a@a.example'))] },
+    ]);
+    expect(what(server)).toEqual(['create', 'operation']);
+    expect(await d.names()).toEqual(['A', 'B', 'FATURALAR']);
+    expect(d.places()).toEqual({ m2: 'A' });
+  });
+
+  it('waits as the outbox does: a pause of the server outlives a connection that is back, eight failures end it', async () => {
+    const { server, d } = await world();
+    await d.does(rename('A', 'Yeni'));
+    server.failWith = [apiError(429, 'rate_limited', 'Try again later', { retryable: true, retryAfterSeconds: 60 })];
+    await d.dispatcher.run();
+    await d.dispatcher.wake();
+    expect(server.requests).toHaveLength(1);
+    d.clock.now += 61_000;
+    server.failWith = Array.from({ length: 8 }, () => apiError(500, 'internal', 'Internal error', { retryable: true }));
+    for (let i = 0; i < 9; i++) await d.dispatcher.wake();
+    expect(server.requests).toHaveLength(9);
+    expect(new Set(server.requests.map((r) => r.key)).size).toBe(1);
+    expect(d.results).toMatchObject([{ type: 'refused', code: 'retries_exhausted' }]);
+    expect(await d.names()).toEqual(['A', 'B']);
+  });
+
+  it('a newer value while the older one is on its way: both arrive, the newer one last', async () => {
+    const { server, d } = await world();
+    await d.does(rename('A', 'Bir'));
+    let once = true;
+    const real = server.updateUserFolder;
+    server.updateUserFolder = async (o) => {
+      const answer = await real(o);
+      if (once) await d.does(rename('A', 'İki'));
+      once = false;
+      return answer;
+    };
+    await d.dispatcher.run();
+    expect(server.requests.map((r) => r.body)).toEqual([{ name: 'Bir' }, { name: 'İki' }]);
+    expect(await d.names()).toEqual(['İki', 'B']);
+    expect(await d.store.listFolderOps()).toEqual([]);
+  });
+
+  it('the source shows at once, asks to send, and keeps what the server offers', async () => {
+    const { server, d } = await world();
+    let asked = 0;
+    const source = createUserFolderSource(callerOf(d.store), () => { asked++; });
+    server.online = false;
+    expect(await source.change(create('F', 'Faturalar'))).toMatchObject({ notPinned: [] });
+    expect(await source.change(create('G', 'faturalar'))).toEqual({ refused: 'name_in_use' });
+    expect(asked).toBe(1);
+    expect((await source.list()).map((f) => f.name)).toEqual(['A', 'B', 'Faturalar']);
+    expect(await source.offer()).toMatchObject({ fields: ['from'], changes: ['place'], history_days: 90, limits: { pinned: 8 } });
+  });
+});
+
+// ── In the session ─────────────────────────────────────────────────────────────────────────────────────────────────
+
+describe('the runtimes of the session', () => {
+  async function session(features: readonly string[]) {
+    const server = new FakeFolderServer();
+    server.other(create('A'));
+    const mail = new FakeBackend(ACC);
+    const inbox = mail.addFolder('INBOX', 'inbox');
+    const m = mail.createMessage(Date.UTC(2026, 11, 1), [inbox.folder_id]);
+    const identity = { instanceId: SERVER, name: 'x', official: false, apiVersion: API_VERSION, features, webPush: false, mobilePush: 'none' } as unknown as ServerIdentity;
+    const store = await storeDevice();
+    const api = {
+      ...server,
+      getMe: async () => ({ organization_id: ORG }), listAccounts: async () => ({ accounts: [mail.account] }),
+      getAccountSnapshot: mail.getAccountSnapshot.bind(mail), getAccountChanges: mail.getAccountChanges.bind(mail),
+      createAction: mail.createAction.bind(mail), getOperation: mail.getOperation.bind(mail),
+    } as unknown as MailRuntimeApi;
+    const c = connectivity();
+    const runtimes = startMailRuntimes({ api, store, server: identity, publicComputer: true, connectivity: c.events });
+    await runtimes.ready;
+    await idleTurns(40);
+    const names = async () => ((await (store as unknown as ReturnType<typeof callerOf>).call('listUserFolders'))).map((f) => f.name);
+    return { server, mail, m, store: store as unknown as ReturnType<typeof callerOf> & MailRuntimeStore, c, runtimes, names };
+  }
+
+  it('sends after something was queued, reads the list when the feed says so, and counts what waits as unsent', async () => {
+    const s = await session(['user_folders']);
+    expect(await s.names()).toEqual(['A']);
+    s.server.online = false;
+    await s.store.call('enqueueFolderOp', create('F', 'Faturalar'));
+    s.runtimes.kickFolders();
+    await idleTurns(40);
+    expect(await unsentWork(s.store)).toMatchObject({ drafts: 0, sends: 0, actions: 1 });
+    expect(await onlyInThisPage(s.store)).toBe(true);
+    s.server.online = true;
+    s.c.online();
+    await idleTurns(40);
+    expect(what(s.server)).toEqual(['create']);
+    expect(await onlyInThisPage(s.store)).toBe(false);
+
+    s.server.other(rename('A', 'Başka cihaz'));
+    s.mail.emit('user_folders.updated', ACC, 1, []);
+    await s.runtimes.kick(ACC);
+    await idleTurns(40);
+    expect(await s.names()).toEqual(['Başka cihaz', 'Faturalar']);
+    s.runtimes.stop();
+    await s.runtimes.closed;
+  });
+
+  it('11: a server without folders gets no folder request', async () => {
+    const s = await session([]);
+    await s.store.call('enqueueFolderOp', create('F'));
+    s.runtimes.kickFolders();
+    s.c.online();
+    await s.runtimes.kick();
+    await idleTurns(40);
+    expect([s.server.lists, s.server.requests.length]).toEqual([0, 0]);
+    s.runtimes.stop();
+    await s.runtimes.closed;
+  });
+});

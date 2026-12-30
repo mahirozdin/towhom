@@ -38,7 +38,7 @@
 | P22 | IN_PROGRESS | Live MVP: design, direction B | P22.27 |
 | P23 | IN_PROGRESS | Live MVP: live acceptance | P23.08 |
 | P24 | IN_PROGRESS | Folders: shared boxes, sidebar | P24.09 |
-| P25 | IN_PROGRESS | Folders: folders and filters | P25.05 |
+| P25 | IN_PROGRESS | Folders: folders and filters | P25.06 |
 | P26 | NOT_STARTED | Folders: Primary, strip, moving | P26.01 |
 | P27 | NOT_STARTED | Folders: extras, Gmail tabs | P27.01 (⏸M25) |
 
@@ -733,7 +733,7 @@ Full specification per task: [p25-folders-and-filters.md](docs/development/folde
 - [x] ⛓P25.01 **P25.02 — The same meaning on the client.** The client passes the same example file; an unknown field is kept and turns editing off. [Spec](docs/development/folders/p25-folders-and-filters.md#p2502--the-same-meaning-on-the-client).
 - [x] ⛓P25.01 **P25.03 — Folders on the server.** Encrypted per user, at most 8 pins also from two devices at once, invisible to others and agents. [Spec](docs/development/folders/p25-folders-and-filters.md#p2503--folders-on-the-server). Kritik yol.
 - [x] ⛓P25.03 **P25.04 — Operations, history, undo, sync.** A permanent move is whole or absent; undo keeps what came later. Parts a, b. [Spec](docs/development/folders/p25-folders-and-filters.md#p2504--operations-history-undo-sync). Kritik yol.
-- [ ] ⛓P25.02,P25.04 **P25.05 — Folders in the local store.** Folders open offline; one queue sends operations and settings in order. [Spec](docs/development/folders/p25-folders-and-filters.md#p2505--folders-in-the-local-store). Kritik yol.
+- [x] ⛓P25.02,P25.04 **P25.05 — Folders in the local store.** Folders open offline; one queue sends operations and settings in order. [Spec](docs/development/folders/p25-folders-and-filters.md#p2505--folders-in-the-local-store). Kritik yol.
 - [ ] ⛓P25.05 **P25.06 — Membership, scan, counts.** Index walk, scan in chunks, progress and "at least"; speed and a new device are measured. Parts a, b. [Spec](docs/development/folders/p25-folders-and-filters.md#p2506--membership-scan-counts). Kritik yol.
 - [ ] ⛓P25.06 **P25.07 — Folders in the sidebar.** "+" makes a folder, with a suggestion from its name; rename, colour, order, delete with Undo. [Spec](docs/development/folders/p25-folders-and-filters.md#p2507--folders-in-the-sidebar).
 - [ ] ⛓P25.07 **P25.08 — Filter editor with live preview.** A readable sentence; what comes in and goes out is seen before saving. Parts a, b. [Spec](docs/development/folders/p25-folders-and-filters.md#p2508--filter-editor-with-live-preview).

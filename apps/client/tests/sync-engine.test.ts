@@ -287,24 +287,29 @@ describe('sync engine (P6.04)', () => {
     expect(m.message_id).toBeTruthy();
   });
 
-  // P25.04, row 13: this client does not know folders of the user yet, as the previous release.
-  it('ignores what the user did with their own folders, in a change page and in a snapshot, without a resync', async () => {
+  // P25.04, row 13 (the release before this one ignored both kinds) and P25.05: places are written, the mail is as it was.
+  it('takes what the user did with their own folders, from a change page and from a snapshot, without a resync', async () => {
     const { b, inbox } = seeded();
     const m = b.createMessage(T0, [inbox.folder_id]);
     const { real, store } = await crashable();
-    const engine = new SyncEngine({ api: b, store });
+    let told = 0;
+    const engine = new SyncEngine({ api: b, store, onFolders: () => { told++; } });
+    const placed = () => real.selectArrays('SELECT folder_id FROM folder_placements WHERE placed = 1');
     await engine.sync(ACC);
+    expect(told).toBe(1); // the snapshot took the place of the events before it
 
     const folder = '01900000-0000-7000-8000-0000000f2501';
     b.emit('user_folders.updated', ACC, 1, []);
     b.emit('placements.updated', ACC, 1, []).placements = [{ message_id: m.message_id, placement: folder }, { message_id: 'm-never-seen' }];
     b.setFlags(m.message_id, { seen: true });
-    expect(await engine.sync(ACC)).toMatchObject({ snapshots: 0, applied: 1, skipped: 2 });
+    expect(await engine.sync(ACC)).toMatchObject({ snapshots: 0, applied: 2, skipped: 1 });
     expect((await store.getSyncState(ACC))?.phase).toBe('live');
     expect(localProjection(real)).toEqual(serverProjection(b));
+    expect([told, placed()]).toEqual([2, [[folder]]]);
 
-    m.placement = folder;
+    m.placement = 'primary';
     await engine.reset(ACC);
+    expect([told, placed()]).toEqual([3, [[null]]]);
     expect(localProjection(real)).toEqual(serverProjection(b));
   });
 

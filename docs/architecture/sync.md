@@ -1,6 +1,6 @@
 # Sync and message operations
 
-> Last updated: 2026-12-30 — P25.04, P24.05, P24.02, P23.18, P23.17, P22.45, P22.39, P23.06, P22.36, P22.34, P22.33, P22.32, P20.31, P20 root cause
+> Last updated: 2026-12-30 — P25.05, P25.04, P24.05, P24.02, P23.18, P23.17, P22.45, P22.39, P23.06, P22.36, P22.34, P22.33, P22.32, P20.31, P20 root cause
 > Source: blueprint §8.1–§8.6 · Owner of: the two sync planes, initial and delta sync, jobs/idempotency, offline commands and conflicts, sending/scheduled send/snooze, local cache/search/threading/attachments
 
 Related decisions: [ADR-0006 canonical IDs, threading, draft and sync protocol](../adr/0006-canonical-ids-threading-sync-protocol.md) ·
@@ -243,8 +243,27 @@ What a user does with their [own folders](../adr/0037-user-folders-and-filters.m
   | `user_folders.updated` | Any change of the folders; one per account | Nothing: the client reads `GET /v1/user-folders` again |
 
 - **Snapshot:** `MessageMeta.placement` (a folder ID or `primary`), in the snapshot only.
+- **This client (P25.05)** writes the places in the transaction of the page and, for `user_folders.updated` and at the end of a snapshot, reads the list again. A place of a message
+  that is not on the device is ignored without a resync: its `message.created` always came first, so it was deleted since.
 - **Older clients** ignore both kinds. They are not named `folder.*` or `message.*`, because a client answers an unknown `folder.*` with a full resync.
 - **Tests:** `backend/crates/service/tests/folder_sync.rs`, `apps/client/tests/sync-engine.test.ts`.
+
+#### The queue of the client (P25.05)
+
+What the user does with folders waits in `pending_folder_ops`, the one queue for them, beside the outbox and never in it (I-07). It belongs to the user, not to a mailbox
+([`store/userFolders.ts`](../../apps/client/src/store/userFolders.ts), [`sync/userFolders.ts`](../../apps/client/src/sync/userFolders.ts)).
+
+- **Two parts, one view.** The server's answer replaces the server part, never the queue; every write makes what the user sees anew in its transaction. A message of the queue that is not on
+  the device yet waits in its operation.
+- **Entries:** a new folder, its deletion, a saved filter with the one the user started from, one plain setting, or the changes of one gesture. A later setting takes the place of a waiting one of
+  the same folder and kind; both stay only when the result would differ without the older one (names, places and pins of other folders can build on it).
+- **Sending:** one request at a time, in order, at the start, with every pass, on `online`, after something was queued and when the feed says so. The list is read in the same lane. A repeat has the same
+  key and body. Waiting is that of the outbox: no answer waits as long as it takes, `online` ends the backoff but no `Retry-After`, eight answered failures end the operation.
+- **Refusal:** the operation goes whole, and with a creation the later operations that name its folder; one result with one reason (`onFolderResult`). The list is read again. A `404` to a deletion is success.
+- **`409` on a saved filter:** the list is read, `mergeDefinition` puts the change on top of it, and it goes under a new key; at most three tries in one run. The same merge runs before the first
+  try, so an entry that another device added is never written over. Where both changed one entry (case 10b), `conflict` is set: the edit stays sealed, the server's filter counts, the operations
+  behind it go on. It ends with the user's answer or with the folder.
+- **Tests:** `apps/client/tests/folder-store.test.ts` (with the operations of the contract's scenarios), `apps/client/tests/folder-sync.test.ts`.
 
 ### Reconciliation
 

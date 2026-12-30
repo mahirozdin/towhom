@@ -1,6 +1,6 @@
 # P25 — Folders and filters: task specifications
 
-> Last updated: 2026-12-30 — P25.04, P25.03, P25.02, P25.01, P24.00
+> Last updated: 2026-12-30 — P25.05, P25.04, P25.03, P25.02, P25.01, P24.00
 > Source: owner-approved plan of 2026-12-29 (stage 2); [ADR-0037](../../adr/0037-user-folders-and-filters.md); [folders](../../product/folders.md); code reading at `5ab2953c` · Owner of: the task specifications P25.01–P25.09, the order and shape of their code, and the measures of the folder list, the filter editor and the folder page
 
 P25 lets a user create a folder, write its filter and open it. The meaning, the [scenarios](../../product/folders.md#scenarios) and the [texts](../../product/folders.md#texts)
@@ -402,6 +402,13 @@ addresses).
   go on, and the editor asks when it is opened (P25.08b). It ends only with the user's answer or the deletion of the folder.
 - This is the only queue for folders; P26.05 adds the held move and the undo to it.
 - `mailArea.tsx` builds the source in its `useMemo`; `SignedInMail` passes it on; the capability gets its probe in `T/app-workspace-capabilities.test.tsx` when P25.07 shows it.
+
+- **As built:** migration 25; `pending_folder_ops` also has `pause_until`, as `pending_actions`; `folder_placements` has `placed` (only rows with 1 count, for the lists of P25.06 too) and `user_folders`
+  has `shown`. The server's folder is one sealed column, `server_body`. The upgrade asks every mailbox for one snapshot, because an older app ignored the places in the feed. `claimFolderOp`
+  gives the dispatcher the next operation and merges a saved filter with the server's **before** the first try: the list may have brought a newer revision meanwhile, and a full filter with that revision would
+  erase the other device's entry without a `409`. A later setting replaces a waiting one unless the result would differ without the older one. [DESIGN] What cannot count on this device is refused by
+  `enqueueFolderOp` at once. The queue counts as unsent work at sign-out. `createUserFolderSource` takes the store, because the screen never asks the server itself; `SignedInMail` takes `folders`, and P25.07 hands it to
+  the workspace. What became of an operation is `FolderOpResult` (`onFolderResult` of the runtimes), for the notice of P25.07 and P26.
 
 **Out of scope.** Which message matches (P25.06). The notice after a refused move (P26); here the refusal is a result the interface can read.
 

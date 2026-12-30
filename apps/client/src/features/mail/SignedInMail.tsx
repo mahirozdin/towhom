@@ -23,6 +23,7 @@ import { OpenDraftsContext } from '../../composer/openDrafts';
 import type { WorkspaceCommands } from '../commands/useWorkspaceCommands';
 import type { BodySource, MailStoreCaller } from '../../store/mailbox';
 import type { SmartBoxSource } from '../../sync/smartBoxes';
+import type { UserFolderSource } from '../../sync/userFolders';
 import { RemainingBoxes, useRemainingBoxes } from '../boxes/RemainingBoxes';
 import { SmartBoxes } from '../boxes/SmartBoxes';
 import type { WorkspaceReminders } from '../reminders/Reminders';
@@ -78,6 +79,8 @@ export interface SignedInMailProps {
   actionViews?: WorkspaceActionViews;
   /** Custom boxes (`createSmartBoxSource`). */
   smartBoxes: SmartBoxSource;
+  /** P25.05: the user's own folders (`createUserFolderSource`), for the sidebar (P25.07); omitted = the server keeps none. */
+  folders?: UserFolderSource;
   /** P12.10: snooze, follow-up, scheduled sends and working hours (`createRemindersSource`); omitted = none. */
   reminders?: WorkspaceReminders;
   /** P12.21: the composer's From choices (`createSenderAliasSource`); omitted = From is the account's own address. */

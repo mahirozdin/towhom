@@ -21,6 +21,10 @@
 // once the sender becomes known here (`applySyncedScreenerTx`, when the envelope arrives). A result the client cannot
 // validate is skipped, never applied; a `priority.updated` change of an unknown message is ignored. View state only:
 // nothing is moved, deleted or flagged at the provider (I-07).
+//
+// The user's own folders (P25.05): a snapshot message and a `placements.updated` change say where the user put messages; one
+// this device does not have is ignored, for it was deleted since. `user_folders.updated` only says that the list of folders is
+// to be read again (`ChangePageResult.folders`). The caller applies the queue of the user's own operations on top.
 import type {
   AccountSummary, Change, ChangePage, ConnectionState, FolderMeta, MessageClassification, MessageMeta, Snapshot,
 } from '../generated/api';
@@ -28,6 +32,7 @@ import { checkClassification, ClassificationError, type ClassificationInput } fr
 import { isScreenerChoice, type ScreenerChoice } from './screener';
 import { KEY_MAX_SECOND, KEY_SLOTS } from './search';
 import { run, type SqlDb, type SqlValue } from './sql';
+import { writePlacementTx } from './userFolders';
 
 export type SyncPhase = 'live' | 'snapshot' | 'resync';
 
@@ -48,6 +53,8 @@ export interface ChangePageResult {
   skipped: number;
   /** The account needs a snapshot before it is current again. */
   resync: boolean;
+  /** The user's own folders changed (P25.05): their list is read again. */
+  folders?: true;
   /** New mail (P21.09): inserted by this page, received since the mailbox was first complete here, unread, in an inbox. */
   arrived?: string[];
 }
@@ -173,7 +180,7 @@ export function timeKey(db: SqlDb, receivedAt: string): number | null {
 /** Every client table holding a `message` column that points at `messages.id` (migrations.ts). */
 const MESSAGE_CHILDREN = [
   'message_locations', 'participants', 'body_cache', 'attachment_cache', 'classifications', 'user_overrides',
-  'message_overlay', 'overlay_locations', 'attachments', 'message_correspondents',
+  'message_overlay', 'overlay_locations', 'attachments', 'message_correspondents', 'folder_placements',
 ] as const;
 
 /**
@@ -334,6 +341,7 @@ export function applySnapshotPageTx(
   }
   for (const m of page.messages) {
     writeMessage(db, accountId, m, gen);
+    placeMessage(db, accountId, m.message_id, m.placement);
     if (m.classification) applyClassificationTx(db, accountId, m.message_id, m.classification, updatedAt);
   }
   if (token !== null) return { done: false };
@@ -435,9 +443,25 @@ function applyMessageChange(db: SqlDb, accountId: string, c: Change, f: Fields, 
   return 'applied';
 }
 
+/** Change kinds of the user's own folders (the backend's `service::folder_operations`). */
+const PLACEMENTS_UPDATED = 'placements.updated';
+const USER_FOLDERS_UPDATED = 'user_folders.updated';
+
+/** Writes where the user put a message of `accountId`; false when it is not here. */
+function placeMessage(db: SqlDb, accountId: string, messageId: string, place: string | undefined): boolean {
+  const id = db.selectValue('SELECT id FROM messages WHERE message_id = ? AND account_id = ?', [messageId, accountId]);
+  if (typeof id !== 'number' && typeof id !== 'bigint') return false;
+  writePlacementTx(db, Number(id), place ?? null);
+  return true;
+}
+
 function applyChange(db: SqlDb, accountId: string, c: Change, deletedLater: ReadonlySet<string>, now: string): Outcome {
   if (c.kind === PRIORITY_CHANGED) {
     return c.classification && applyClassificationTx(db, accountId, c.entity_id, c.classification, now) ? 'applied' : 'ignored';
+  }
+  if (c.kind === PLACEMENTS_UPDATED) {
+    const placed = (c.placements ?? []).filter((p) => placeMessage(db, accountId, p.message_id, p.placement));
+    return placed.length > 0 ? 'applied' : 'ignored';
   }
   const f = decodeFields(c);
   if (c.kind === 'message.deleted') {
@@ -499,6 +523,7 @@ export function applyChangePageTx(db: SqlDb, accountId: string, page: ChangePage
   let resync = st.phase === 'resync';
   let applied = 0;
   let skipped = 0;
+  let folders: true | undefined;
   const inserted: string[] = [];
   const sorted = [...page.changes].sort((a, b) => a.seq - b.seq);
   const deletedLater = new Set(sorted.filter((c) => c.kind === 'message.deleted').map((c) => c.entity_id));
@@ -512,6 +537,7 @@ export function applyChangePageTx(db: SqlDb, accountId: string, page: ChangePage
     if (outcome === 'applied' || outcome === 'inserted') applied++;
     else skipped++;
     if (outcome === 'resync') resync = true;
+    if (c.kind === USER_FOLDERS_UPDATED) folders = true;
     run(db, 'INSERT OR IGNORE INTO sync_events (account_id, event_id, seq) VALUES (?, ?, ?)', [accountId, c.event_id, c.seq]);
     lastSeq = lastSeq === null ? c.seq : Math.max(lastSeq, c.seq);
   }
@@ -520,5 +546,5 @@ export function applyChangePageTx(db: SqlDb, accountId: string, page: ChangePage
   run(db, `DELETE FROM sync_events WHERE account_id = ? AND seq <= (
     SELECT seq FROM sync_events WHERE account_id = ? ORDER BY seq DESC LIMIT 1 OFFSET ?)`, [accountId, accountId, EVENT_MEMORY]);
   const arrived = newMail(db, accountId, inserted);
-  return { applied, skipped, resync, ...(arrived.length > 0 ? { arrived } : {}) };
+  return { applied, skipped, resync, ...(folders ? { folders } : {}), ...(arrived.length > 0 ? { arrived } : {}) };
 }

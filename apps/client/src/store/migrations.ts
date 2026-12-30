@@ -440,12 +440,55 @@ CREATE TABLE draft_saves (
 ALTER TABLE folders ADD COLUMN path BLOB;
 UPDATE sync_cursors SET snapshot_token = NULL, phase = CASE phase WHEN 'snapshot' THEN 'snapshot' ELSE 'resync' END;`,
   },
+  {
+    version: 25,
+    name: 'the folders of the user (P25.05)',
+    // ADR-0037, userFolders.ts. The plain columns hold what the user sees, the server's state with the queue on top, because
+    // the lists read them in SQL; the server's own state stands beside it. user_folders: shown = 0 is a folder that a waiting
+    // operation deleted; body = name and filter, server_body = the folder as the server gave it (NULL = it has none), both
+    // sealed. folder_placements: folder_id NULL = Primary; placed = 0 is a message that a waiting operation gave back to the
+    // filters. No foreign key to user_folders: a place can arrive before its folder. pending_folder_ops: op is sealed;
+    // pause_until as in pending_actions. An older app ignored the places in the feed: every mailbox takes one new snapshot.
+    sql: `
+CREATE TABLE user_folders (
+  folder_id TEXT PRIMARY KEY,
+  shown INTEGER NOT NULL,
+  body BLOB NOT NULL,
+  icon TEXT NOT NULL,
+  color INTEGER NOT NULL,
+  position INTEGER NOT NULL,
+  pin_position INTEGER,
+  paused_at TEXT,
+  notify INTEGER NOT NULL,
+  revision INTEGER NOT NULL,
+  server_body BLOB
+) WITHOUT ROWID;
+CREATE TABLE folder_placements (
+  message INTEGER PRIMARY KEY REFERENCES messages (id) ON DELETE CASCADE,
+  folder_id TEXT,
+  placed INTEGER NOT NULL,
+  server_folder_id TEXT,
+  server_placed INTEGER NOT NULL
+);
+CREATE INDEX folder_placements_folder_idx ON folder_placements (folder_id, message) WHERE placed = 1;
+CREATE TABLE pending_folder_ops (
+  seq INTEGER PRIMARY KEY,
+  op_key TEXT NOT NULL UNIQUE,
+  op BLOB NOT NULL,
+  conflict INTEGER NOT NULL,
+  attempts INTEGER NOT NULL,
+  not_before TEXT,
+  pause_until TEXT
+);
+UPDATE sync_cursors SET snapshot_token = NULL, phase = CASE phase WHEN 'snapshot' THEN 'snapshot' ELSE 'resync' END;`,
+  },
 ];
 
 /** Every table of the client schema, in an order that deletes children before parents. */
 export const DATA_TABLES = [
   'fts_messages', 'body_cache', 'attachment_cache', 'attachments', 'message_correspondents', 'correspondents',
   'classifications', 'user_overrides', 'participants',
+  'folder_placements', 'user_folders', 'pending_folder_ops',
   'overlay_locations', 'message_overlay', 'message_locations', 'messages', 'threads', 'pending_action_messages', 'pending_actions', 'send_holds', 'draft_saves', 'local_drafts', 'sync_events', 'sync_cursors', 'smart_boxes', 'offline_scopes', 'sync_health', 'screener_senders',
   'folders', 'accounts', 'settings',
 ] as const;

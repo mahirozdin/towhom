@@ -221,6 +221,7 @@ const REGISTRY: Record<Capability | ReaderCapability | AreaCapability, Entry> = 
     await tap(app, '[data-library="boxes"]');
     await sent(app, 'GET', /^\/v1\/smart-boxes$/);
   } },
+  folders: { notWired: 'the sidebar shows the user\'s folders', until: 'P25.07' },
   senders: { async probe(app) {
     await tap(app, '[data-action="compose"]');
     await sent(app, 'GET', new RegExp(`^/v1/accounts/${ACC}/sender-addresses$`));

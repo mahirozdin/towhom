@@ -16,6 +16,7 @@
 import { act } from 'react';
 import { describe, expect, it } from 'vitest';
 import { ACC, ACC2, ORG, connectivity, openApp, signedIn, storeDevice, cleanUpApps, type Seen } from './app-support';
+import type { MailStoreCaller } from '../src/store/mailbox';
 
 cleanUpApps();
 
@@ -173,5 +174,32 @@ describe('the mail tree follows the account list by itself (P20.05b)', () => {
     expect(b.el.querySelector('.outgoing [data-send="held"]')).not.toBeNull();
     expect(b.el.querySelector('.composer')).toBeNull();
     expect(b.seen.some((s) => s.path.startsWith(`/v1/accounts/${ACC}/`))).toBe(true);
+  });
+});
+
+describe('the user\'s own folders (P25.05)', () => {
+  const folders = { folders: [{ folder_id: 'F', name: 'Faturalar', icon: 'folder', color: 0, definition: '{}', position: 1, notify: false, revision: 1 }], limits: {}, history_days: 90, fields: [], changes: [] };
+  const route = { method: 'GET', path: '/v1/user-folders', answer: () => folders };
+  const stored = (b: { store: unknown }) => (b.store as MailStoreCaller).call('listUserFolders');
+
+  it('a server that keeps them is asked at the start, and what waited is sent when the connection is back', async () => {
+    const b = await openApp({ online: true, accounts: [ACC], features: ['user_folders'], routes: [route, { method: 'DELETE', path: '/v1/user-folders/F', answer: () => ({ folder_id: 'F', operation_id: 'op' }) }] });
+    await b.until(() => b.seen.some((s) => s.path === '/v1/user-folders'));
+    await b.settle();
+    expect(await stored(b)).toMatchObject([{ name: 'Faturalar' }]);
+    await (b.store as unknown as MailStoreCaller).call('enqueueFolderOp', { kind: 'delete', folder: 'F' });
+    folders.folders = [];
+    await act(async () => b.c.online());
+    await b.until(() => b.seen.some((s) => s.method === 'DELETE'));
+    await b.settle();
+    expect(b.seen.filter((s) => s.path.startsWith('/v1/user-folders')).every((s) => s.org === ORG)).toBe(true);
+    expect(await stored(b)).toEqual([]);
+  });
+
+  it('a server that does not name them gets no request', async () => {
+    const b = await openApp({ online: true, accounts: [ACC], routes: [route] });
+    await act(async () => b.c.online());
+    await b.settle();
+    expect(b.seen.some((s) => s.path.includes('folder'))).toBe(false);
   });
 });

@@ -125,6 +125,8 @@ export interface MailRuntimeOptions {
   onHint?(hint: MailHint): void;
   /** New mail one run brought into the inbox (P21.09); called when the run ended, also when it stopped early. */
   onArrived?(messageIds: readonly string[]): void;
+  /** P25.05: the user's own folders may have changed on another device. */
+  onFolders?(): void;
   /** P21.05: the page's open composers; with it a run also saves the drafts nobody has open to the provider's Drafts. */
   openDrafts?: OpenDrafts;
   /** Connectivity hints: an `online` event starts a run at once. */
@@ -187,7 +189,7 @@ export class MailRuntime {
 
   constructor(private readonly opts: MailRuntimeOptions) {
     const org = opts.organizationId === undefined ? {} : { organizationId: opts.organizationId };
-    this.engine = new SyncEngine({ api: opts.api, store: storeClientSyncStore(opts.store), ...org, onArrived: (ids) => this.arrived.push(...ids) });
+    this.engine = new SyncEngine({ api: opts.api, store: storeClientSyncStore(opts.store), ...org, onArrived: (ids) => this.arrived.push(...ids), onFolders: () => { if (!this.stopped) opts.onFolders?.(); } });
     this.outbox = new OutboxDispatcher({ ...opts.outbox, api: opts.api, store: storeClientOutboxStore(opts.store), ...org });
     this.drafts = opts.openDrafts
       ? new DraftSaver({ api: opts.api, store: opts.store, open: opts.openDrafts, accountId: opts.accountId, ...org, now: () => this.now() })

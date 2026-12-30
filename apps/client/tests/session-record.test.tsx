@@ -326,7 +326,7 @@ describe('the organization of the record (P20.03a)', () => {
     const backend = new Backend();
     backend.online = false;
     const address = parseServerAddress(SERVER);
-    const server = { instanceId: SERVER, address, endpoint: endpointFor(address, PAGE) } as unknown as ServerIdentity;
+    const server = { instanceId: SERVER, address, endpoint: endpointFor(address, PAGE), features: [] } as unknown as ServerIdentity;
     const running = startMailRuntimes({
       api: createBackendClient(server.endpoint, { fetch: backend.fetch }), store: device.storeClient() as never,
       server, publicComputer: false, organizationId: ORG, timers: { setInterval: () => 1, clearInterval: () => undefined },

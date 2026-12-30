@@ -20,6 +20,7 @@ export const STORE_METHODS = [
   'setOfflineScopeDefault', 'listOfflineScopes', 'previewOfflineScope', 'setOfflineScope', 'enforceOfflineScopes',
   'recordSyncResult', 'listSyncHealth',
   'getScreener', 'setScreener', 'recordScreenerChoice', 'recordPriority',
+  'applyUserFolders', 'listUserFolders', 'enqueueFolderOp', 'listFolderOps', 'claimFolderOp', 'settleFolderOp',
 ] as const;
 export type StoreMethod = (typeof STORE_METHODS)[number];
 export type StoreApi = Pick<LocalStore, StoreMethod>;
@@ -64,7 +65,8 @@ const td = new TextDecoder();
 
 /**
  * Whether an unrecorded profile database must stay on the device at an offline sign-out. It stays when it holds work
- * that exists only here — a draft or queued send (`local_drafts`) or an outbox action (`pending_actions`) — and its
+ * that exists only here — a draft or queued send (`local_drafts`), an outbox action (`pending_actions`) or a waiting
+ * operation on the user's own folders (`pending_folder_ops`, P25.05; a file from before it has no such table) — and its
  * server stamp names another server (P8 review r1: that work exists nowhere else). Read from plaintext rows, so no key
  * is needed. P8.38: a profile stamped with the signing-out server is wiped whatever it holds (ADR-0002 sign-out
  * default), and so is one from before the stamp, which cannot be tied to any server (owner decision KR45: the sign-out
@@ -73,7 +75,9 @@ const td = new TextDecoder();
 async function mustKeep(deps: HostDeps, file: string, stamp: string | null): Promise<boolean> {
   const db = await deps.openDb(file, true);
   try {
-    const n = Number(db.selectValue('SELECT (SELECT count(*) FROM local_drafts) + (SELECT count(*) FROM pending_actions)'));
+    const tables = ['local_drafts', 'pending_actions'];
+    if (db.selectValue("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'pending_folder_ops'")) tables.push('pending_folder_ops');
+    const n = Number(db.selectValue(`SELECT ${tables.map((t) => `(SELECT count(*) FROM ${t})`).join(' + ')}`));
     if (!Number.isFinite(n)) return true;
     if (n === 0) return false;
     const v = asBytes(db.selectValue('SELECT v FROM settings WHERE k = ?', [SERVER_STAMP_SETTING]));

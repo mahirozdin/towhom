@@ -1,6 +1,6 @@
 # Client architecture — one codebase, six surfaces
 
-> Last updated: 2026-12-29 — P25.02, P24.07, P24.04, P24.03, P24.01, P23.17, P22.43, P22.41, P22.37, P22.35, P22.32, P22.31, P22.30, P22.29, P22.25, P22.19, P22.17, P22.13, P22.12, P22.08, P22.07, P22.06, P22.04, P22.03, P22.02, P22.01, P21.18, P21.14, P20.18, P21.12, P21.10, P21.09, P21.03, P21.08, P21.05
+> Last updated: 2026-12-30 — P25.05, P25.02, P24.07, P24.04, P24.03, P24.01, P23.17, P22.43, P22.41, P22.37, P22.35, P22.32, P22.31, P22.30, P22.29, P22.25, P22.19, P22.17, P22.13, P22.12, P22.08, P22.07, P22.06, P22.04, P22.03, P22.02, P22.01, P21.18, P21.14, P20.18, P21.12, P21.10, P21.09, P21.03, P21.08, P21.05
 > Source: blueprint §6.1–§6.6 · Owner of: ToWhom's single TypeScript/React client, its shells, surface matrix, client rules, local storage/offline, HTML mail rendering and notifications.
 
 Related: [system overview](overview.md) · [sync](sync.md) · [data model (client SQLite schema)](data-model.md) · [threat model](../security/threat-model.md) · [performance budget](../benchmarks/performance-budget.md)
@@ -378,13 +378,19 @@ ADR: [ADR-0002 Local store: SQLite WASM/OPFS, FTS tokenizer, encryption per surf
 ## Folders
 
 ADR: [ADR-0037 A folder is a definition plus a filter that lives in ToWhom](../adr/0037-user-folders-and-filters.md) · meaning: [folders](../product/folders.md).
-**Built so far: the meaning only (P25.02).** No table, scan or screen uses it yet.
+**Built so far: the meaning (P25.02), the store and the queue (P25.05).** Nothing says yet which mail matches (P25.06), and no screen shows a folder (P25.07).
 
 - **`src/store/folderFilter.ts`** reads a definition of [`folder-definition.v1`](../../contracts/folder-schema/folder-definition.v1.schema.json), says whether it lets a
   message in and by which entry (`evaluate` over `mailFacts`), and whether it can take a sender (`takesSender`). `parseDefinition` reads what the server stored;
   `validateDefinition` gives the code and path with which the server would refuse it.
 - **`src/store/folderOperations.ts`** has `apply`, `replay` and `undo` for operations, `diffDefinition`, and the three-way `mergeDefinition`: a card, an "Except" row or a sender
   with all its times is one thing; only a thing both sides changed differently is a conflict, and the result then holds the other side's version.
+- **`src/store/userFolders.ts`** (P25.05) holds what the user sees: the server's state with the queue of the user's own operations on top. `LocalStore` keeps both in one
+  transaction per write (`applyUserFolders`, `listUserFolders`, `enqueueFolderOp`, `listFolderOps`, `claimFolderOp`, `settleFolderOp`), so a folder opens and changes offline. An operation that
+  cannot count on what this device knows (a name in use, a folder that is gone) is refused at once and queued nowhere.
+- **`src/sync/userFolders.ts`**: `createUserFolderSource` is what a screen gets (`mailArea.tsx` → `SignedInMail` `folders`); `FolderOpDispatcher` sends the queue and reads the list. One per open
+  profile, run by `src/app/mailRuntimes.ts`; without `user_folders` in the features of the server it asks nothing. Rules: [sync](sync.md#the-queue-of-the-client-p2505).
+- **What waits is unsent work:** a sign-out and the closing of a public computer's page ask first, and an offline sign-out keeps the profile of another server that holds some.
 - **`src/store/mailDomains.ts`** answers `registrableDomain`, `isPublicMailDomain` and `isSharedEnding`. It is a module of its own because its list has 95 KB.
 - **Both sides run the same example files** (`contracts/folder-schema/examples/`): `apps/client/tests/folder-filter.test.ts` and `backend/crates/domain/tests/folder_definition.rs`.
   `verify:task -- contracts` runs both.
