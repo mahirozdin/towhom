@@ -97,7 +97,11 @@ export class NewMailNotifier {
     if (wanted.length > MAX_SINGLE) {
       // only what is announced counts, so all of them are waited for
       const places = await Promise.all(wanted.map((w) => w.place));
-      wanted = wanted.filter((_, i) => places[i] !== null);
+      const now = host.watching(); // the user may have come to the list that holds them while the last one was waited for
+      wanted = wanted.filter((_, i) => {
+        const place = places[i] ?? null;
+        return place !== null && !holds(now, accountId, place);
+      });
       const [first] = wanted;
       if (first === undefined) return;
       if (wanted.length > MAX_SINGLE) {

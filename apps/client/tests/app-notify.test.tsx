@@ -14,6 +14,8 @@ import { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MailStoreCaller } from '../src/store/mailbox';
 import type { PlatformAdapter } from '../src/platform/adapter';
+import { NewMailNotifier, type NewMailStore } from '../src/app/newMail';
+import type { ListOnScreen } from '../src/features/mail/MailWorkspace';
 import { ACC, ACC2, cleanUpApps, connectivity, mailbox, notifications, openApp, signedIn, unmount, type Mail, type Net, type SignInOptions } from './app-support';
 import type { FolderOp } from '../src/store/userFolders';
 import { FakeFolderServer, filterOf, folderRoutes } from './folder-support';
@@ -342,6 +344,40 @@ describe('by the place of the message (P26.02)', () => {
     expect(app.titles()).toEqual(['New mail', 'New mail']);
     expect(app.tags().sort()).toEqual(['m-3', 'm-5']);
   }, TIMEOUT);
+
+  // Five in one run; the headers of the last are late, and the user comes to a list while they are waited for.
+  it.each<[string, ListOnScreen | null, string[]]>([
+    ['nowhere: one that says how many', null, ['5 new messages']],
+    ['Primary, which holds them: none', { list: 'primary', accountId: null }, []],
+    ['All Inbox, which holds them: none', { list: 'all', accountId: ACC }, []],
+    ['Primary of another account: one that says how many', { list: 'primary', accountId: ACC2 }, ['5 new messages']],
+    ['a folder that holds two of them: the other three', { list: { folderId: 'A' }, accountId: null }, ['p-3', 'p-4', 'p-5']],
+  ])('a summary is checked against the list on screen when it is shown: %s', async (_name, then, expected) => {
+    let on: ListOnScreen | null = null;
+    let late = false;
+    const shown: string[] = [];
+    const call = async (method: string, id: string) => {
+      if (method === 'getSetting') return true;
+      if (method === 'getMessage') return { flags: { seen: false } };
+      return { primary: true, folders: ['p-1', 'p-2'].includes(id) ? [{ folderId: 'A', notify: false }] : [], settled: id !== 'p-5' || late };
+    };
+    const notifier = new NewMailNotifier({
+      host: {
+        active: () => true, watching: () => on, open: () => undefined,
+        notify: async (o) => { shown.push(o.title === 'New mail' ? o.tag ?? '' : o.title); return true; },
+        text: (key, params) => (key === 'notify.newMailCount' ? `${params?.count} new messages` : 'New mail'),
+      },
+      store: { call } as unknown as NewMailStore, api: {}, organizationId: 'o-1', setting: 'notify.new_mail',
+    });
+    const run = notifier.arrived(ACC, ['p-1', 'p-2', 'p-3', 'p-4', 'p-5']);
+    await new Promise((res) => setTimeout(res, 20)); // the first four are known now
+    expect(shown).toEqual([]);
+    on = then;
+    late = true;
+    notifier.changed();
+    await run;
+    expect(shown).toEqual(expected);
+  });
 
   it('a place that cannot be read counts as Primary: a message is never dropped because the question failed', async () => {
     const app = await placed(own(false), ALL, { store: (s) => {
