@@ -9,6 +9,7 @@
 //   * a mailbox whose sign-in was refused says so, in the tree and over the list, with the way to renew it;
 //   * started offline the tree comes from the device; a mailbox without a folder has its row, and nothing keeps loading;
 //   * counts of mail are unread messages, a count of 0 is not shown, and each number has its text;
+//   * Primary stands before All Inbox; the account filter narrows its list and no number (P26.01);
 //   * above 99 a count is "99+", in its text the exact number (P24.06);
 //   * the sections stand in the order of the specification, those of a decision model only with one;
 //   * the foot says how the sync stands; over the list there is a notice only while something is wrong.
@@ -374,8 +375,23 @@ describe('sections and counts of the tree (P22.03b)', () => {
     // the settings left the sidebar
     expect(app.q('.workspace-sidebar input, .workspace-sidebar select')).toBeNull();
     const entries = [...app.el.querySelectorAll<HTMLElement>('[data-section="views"] .tree-item')];
-    expect(entries.map((x) => x.dataset['view'] ?? x.dataset['library'])).toEqual(['all', 'starred', 'snoozed', 'drafts', 'sent', 'scheduled', 'archive', 'junk', 'trash']);
+    expect(entries.map((x) => x.dataset['view'] ?? x.dataset['library'])).toEqual(['primary', 'all', 'starred', 'snoozed', 'drafts', 'sent', 'scheduled', 'archive', 'junk', 'trash']);
     for (const quiet of ['starred', 'sent', 'archive', 'junk', 'trash']) expect(app.q(`[data-view="${quiet}"] .tree-count`)).toBeNull();
+  }, TIMEOUT);
+
+  it('Primary first, then All Inbox; the account filter narrows the list, never the numbers (P26.01, row 13)', async () => {
+    const app = await start();
+    const numbers = () => app.texts('[data-view="primary"] .tree-count, [data-view="all"] .tree-count');
+    expect(app.texts('[data-section="views"] .tree-name').slice(0, 2)).toEqual(['Primary', 'All Inbox']);
+    expect(['primary', 'all'].map((v) => app.q(`[data-view="${v}"] .icon`)?.innerHTML).filter((x, i, all) => all.indexOf(x) === i)).toHaveLength(2);
+    expect(numbers()).toEqual(['3', '3']);
+    await app.press('[data-view="primary"]');
+    await app.lists('m-a', 'n-a', 'n-b', 'n-c');
+    expect([app.selection(), app.title()]).toEqual(['view:primary', 'Primary']);
+    await app.filter(ACC);
+    await app.lists('m-a');
+    await app.settle();
+    expect([app.selection(), ...numbers()]).toEqual(['view:primary', '3', '3']);
   }, TIMEOUT);
 
   it('a count above 99 is "99+" in every row and says the exact number (P24.06)', async () => {
@@ -389,6 +405,7 @@ describe('sections and counts of the tree (P22.03b)', () => {
     const h = hands(app);
     const says = (selector: string) => [h.q(`${selector} .tree-count`)?.textContent, h.q(`${selector} .tree-count + .visually-hidden`)?.textContent];
     await app.until(() => says('[data-view="all"]')[1] === '101 unread');
+    expect(says('[data-view="primary"]')).toEqual(['99+', '101 unread']); // P26.01: without a folder both hold the same
     expect(says('[data-view="all"]')).toEqual(['99+', '101 unread']);
     expect(says('[data-view="junk"]')).toEqual(['99+', '100 unread']);
     expect(says('[data-folder-id="g-user"]')).toEqual(['99+', '100 unread']);

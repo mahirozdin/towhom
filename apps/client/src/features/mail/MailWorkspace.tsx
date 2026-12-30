@@ -122,6 +122,7 @@ import { NothingFound } from './listStates';
 import { folderIcon } from './MoveMenu';
 import { WhyImportant, mailboxLabels } from './ImportantInbox';
 import { InboxList, type ListPlace } from './InboxList';
+import type { FolderTag } from './InboxRow';
 import { rowMarks } from './markMatches';
 import { CountReads } from './countReads';
 import { ENTRY_TITLE, type LibraryEntry, type ListEntry, MailboxTree, type MailboxSelection, VIEW_ICON, VIEW_TITLE, buildMailboxTree, needsModel } from './MailboxTree';
@@ -548,6 +549,10 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
   /** The names of the user's other folders, by ID and in their order: a new map only when one of them changed. */
   const otherFolders = JSON.stringify(selection.kind === 'user-folder' ? (own.list ?? []).filter((f) => f.folderId !== selection.folderId).map((f) => [f.folderId, f.name]) : []);
   const folderNames = useMemo(() => new Map(JSON.parse(otherFolders) as [string, string][]), [otherFolders]);
+  // P26.01: what the rows of Primary name, and what decides which mail is in it
+  const unpinned = JSON.stringify(selection.kind === 'view' && selection.view === 'primary' ? (own.list ?? []).filter((f) => f.pinPosition === null).map(({ folderId, name, icon, color }) => [folderId, { name, icon, color }]) : []);
+  const folderTags = useMemo(() => new Map(JSON.parse(unpinned) as [string, FolderTag][]), [unpinned]);
+  const pinKey = own.list === null ? null : JSON.stringify(own.list.map((f) => [f.folderId, f.pinPosition !== null]).sort());
   const libraryEntries = library?.entries;
   const tree = useMemo(() => buildMailboxTree(accounts ?? [], folders, counts, labels, classification, actionViews !== undefined, libraryEntries ?? [], { ...roleNames(t), drafts: t('mail.tree.providerDrafts') }, own.items),
     [accounts, folders, counts, labels, classification, actionViews, libraryEntries, own.items, t]);
@@ -578,10 +583,12 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
 
   const windowed = current.kind === 'view' && (isActionView(current.view) || current.view === 'possibly_missed') ? current.view : null;
   const since = windowed ? dateWindow.since : undefined;
-  /** What the live snoozes hide: the store leaves it out of a folder's list and number, so that a page stays full. */
+  /** What the live snoozes hide: the store leaves it out of the list and number of Primary and of a folder, so that a page stays full. */
   const hiddenMail = useRef<HiddenMail>(NOTHING_HIDDEN);
   const pager = useMemo(() => current.kind === 'user-folder'
     ? new MessagePager(store, { userFolder: { folderId: current.folderId, ...(active === null ? {} : { accountId: active }), get snoozed() { return hiddenMail.current; } } })
+    : current.kind === 'view' && current.view === 'primary'
+    ? new MessagePager(store, { inbox: { view: current.view, ...(active === null ? {} : { accountId: active }), get snoozed() { return hiddenMail.current; } } })
     : current.kind === 'view'
     ? new MessagePager(store, {
       inbox: { view: current.view, ...(active === null ? {} : { accountId: active }), ...(since === undefined ? {} : { since }) },
@@ -701,7 +708,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     const reads = new CountReads(() => {
       const turn = ++asked;
       // P10.11: every Focus and Smart count from one store read
-      Promise.all([store.call('listAccounts'), store.call('listMailboxFolders'), store.call('boxCounts'), readOwn(hiddenMail.current)]).then(([a, f, c, showOwn]) => {
+      Promise.all([store.call('listAccounts'), store.call('listMailboxFolders'), store.call('boxCounts', undefined, undefined, hiddenMail.current), readOwn(hiddenMail.current)]).then(([a, f, c, showOwn]) => {
         if (!live || turn < shown) return;
         shown = turn;
         setAccounts(a);
@@ -722,16 +729,23 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     countReads.current?.changed(countedMeta.current !== metaKey);
     countedMeta.current = metaKey;
   }, [store, filling, readOwn, refreshKey, metaKey]);
-  // P25.07: a snooze that is new, over or undone changes a folder's number, and the rows that fill its page
+  // P25.07, P26.01: a snooze that is new, over or undone changes the number of Primary and of a folder, and the rows that fill their page
   const countedHidden = useRef(hiddenKey);
-  const isOwn = ownFolder !== null;
+  const inPrimary = current.kind === 'view' && current.view === 'primary';
+  const refills = ownFolder !== null || inPrimary;
   useEffect(() => {
     if (countedHidden.current === hiddenKey) return;
     countedHidden.current = hiddenKey;
-    if (!userFolders) return;
     countReads.current?.changed(true);
-    if (isOwn) void pager.refresh();
-  }, [hiddenKey, userFolders, isOwn, pager]);
+    if (refills) void pager.refresh();
+  }, [hiddenKey, refills, pager]);
+  // a pin that came or went, or a folder: other mail is in Primary, also without a connection
+  const listedPins = useRef(pinKey);
+  useEffect(() => {
+    const before = listedPins.current;
+    listedPins.current = pinKey;
+    if (inPrimary && before !== null && before !== pinKey) void pager.refresh();
+  }, [pinKey, inPrimary, pager]);
 
   useEffect(() => {
     if (!actions) return undefined;
@@ -1954,7 +1968,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
             <DraftList drafts={draftList} currentId={composedId} onOpen={(id) => openDraft(id)} onDelete={(d) => void deleteDraft(d)} {...listAccount} />
           ) : searchOpen && !searching ? <p className="search-scope">{t('mail.search.scope')}</p> : editing ? null : (
           <InboxList key={searching ? 'search' : 'list'} state={state} {...(searching ? { start: foundPlace, ...(marks ? { marks } : {}) } : { start: place })} selectedId={open?.messageId ?? null} onLoadMore={loadMore} {...(onVisible ? { onVisible: showRows } : {})}
-            onOpen={openMessage} outgoing={outgoing} {...(page ? { folderNames } : {})}
+            onOpen={openMessage} outgoing={outgoing} {...(page ? { folderNames } : {})} {...(inPrimary && !searching ? { folderTags } : {})}
             {...((searching ? (accounts?.length ?? 0) > 1 : active === null && filterable.length > 1) ? { account } : {})}
             showImportance={classification && !searching && current.kind === 'view' && (current.view === 'review' || current.view === 'all' || windowed !== null)}
             {...(searching && found && found.server.length > 0 ? { rowBadge: fromServer } : {})}

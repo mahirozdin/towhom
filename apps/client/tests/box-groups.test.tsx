@@ -82,7 +82,7 @@ describe('box groups — categories in the store (P10.11)', () => {
   it('counts every Focus view and Smart box from one read, in the views\' scope', async () => {
     const { store } = await fixture();
     expect(await store.boxCounts(undefined, NOW)).toEqual({
-      importantUnread: 2, review: 2, actionRequired: 1, awaitingReply: 1, possiblyMissed: 1, allUnread: 5, archiveUnread: 0, junkUnread: 1, trashUnread: 0,
+      importantUnread: 2, review: 2, actionRequired: 1, awaitingReply: 1, possiblyMissed: 1, allUnread: 5, primaryUnread: 5, archiveUnread: 0, junkUnread: 1, trashUnread: 0,
       categories: { ...zero, business: 1, finance: 1, receipt: 1, promotion: 1, newsletter: 1, support: 1, legal: 1 },
     } satisfies BoxCounts);
     // one account filter: the other account's mail would not count; here the same account
@@ -129,7 +129,7 @@ describe('box groups — categories in the store (P10.11)', () => {
   it('without any decided category there is no Smart group; the Focus counts stay', async () => {
     const { store } = await fixture(false);
     expect(await store.boxCounts(undefined, NOW)).toEqual({
-      importantUnread: 2, review: 2, actionRequired: 1, awaitingReply: 1, possiblyMissed: 1, allUnread: 5,
+      importantUnread: 2, review: 2, actionRequired: 1, awaitingReply: 1, possiblyMissed: 1, allUnread: 5, primaryUnread: 5,
       archiveUnread: 0, junkUnread: 1, trashUnread: 0, categories: null,
     });
     expect(ids(await store.listInbox({ view: 'category_finance' }))).toEqual([]);
@@ -142,7 +142,7 @@ describe('box groups — categories in the store (P10.11)', () => {
     // no sender wrote before the switch: every inbox message waits (no envelope = waiting when new)
     const counts = await store.boxCounts(undefined, NOW);
     expect(counts).toEqual({
-      importantUnread: 0, review: 0, actionRequired: 0, awaitingReply: 0, possiblyMissed: 0, allUnread: 0, screener: 6,
+      importantUnread: 0, review: 0, actionRequired: 0, awaitingReply: 0, possiblyMissed: 0, allUnread: 0, primaryUnread: 0, screener: 6,
       archiveUnread: 0, junkUnread: 1, trashUnread: 0, // the shared boxes: the Screener does not filter them (P24.01)
       categories: zero,
     });
@@ -158,14 +158,14 @@ const FOLDERS: MailboxFolder[] = [
   { accountId: ACC, folderId: 'sent', name: 'Gönderilmiş', role: 'sent', unread: 0, total: 3 },
 ];
 const COUNTS: BoxCounts = {
-  importantUnread: 2, review: 2, actionRequired: 1, awaitingReply: 1, possiblyMissed: 1, allUnread: 5, archiveUnread: 0, junkUnread: 1, trashUnread: 0,
+  importantUnread: 2, review: 2, actionRequired: 1, awaitingReply: 1, possiblyMissed: 1, allUnread: 5, primaryUnread: 5, archiveUnread: 0, junkUnread: 1, trashUnread: 0,
   categories: { ...zero, finance: 1, receipt: 1, incident: 3 },
 };
 
 describe('box groups — the tree (P10.11)', () => {
   it('Focus counts come from the same read (All Inbox included); Smart has the eleven taxonomy boxes in order', () => {
     const tree = buildMailboxTree(ACCOUNTS, FOLDERS, COUNTS, new Map(), true, true, ['boxes']);
-    expect(tree.views.map((v) => [v.view, v.count])).toEqual([['all', 5], ['starred', 0], ['sent', 0], ['archive', 0], ['junk', 1], ['trash', 0]]);
+    expect(tree.views.map((v) => [v.view, v.count])).toEqual([['primary', 5], ['all', 5], ['starred', 0], ['sent', 0], ['archive', 0], ['junk', 1], ['trash', 0]]);
     expect(tree.focus.map((v) => [v.view, v.count])).toEqual([
       ['important', 2], ['review', 2], ['action_required', 1], ['awaiting_reply', 1], ['possibly_missed', 1],
     ]);

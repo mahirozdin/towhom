@@ -13,6 +13,7 @@ import { mail, paperclip, refreshCw, star } from '../../design/icons/mail';
 import { useLocale, useT } from '../../i18n/I18nProvider';
 import { parseMailbox } from '../../reader/sender';
 import type { StoredMessage } from '../../store/localStore';
+import { folderShape } from '../folders/folderLook';
 import { type RowAccount, RowAccountName } from './rowAccount';
 import { Marked, type RowMarks } from './markMatches';
 import { rowDate } from './rowDate';
@@ -46,7 +47,13 @@ export interface InboxRowProps {
   marks?: RowMarks;
   /** P25.09: a list of one of the user's folders: the names of the others, in their order. */
   folderNames?: ReadonlyMap<string, string>;
+  /** P26.01: the list is Primary: the look of the unpinned folders, by ID and in the order of the sidebar. */
+  folderTags?: ReadonlyMap<string, FolderTag>;
 }
+
+/** What a row of Primary shows of a folder. */
+export interface FolderTag { readonly name: string; readonly icon: string; readonly color: number }
+
 
 /** Folders of the user a row names before it counts the rest. */
 const FOLDERS_NAMED = 2;
@@ -68,13 +75,33 @@ function InFolders({ of, names }: { of: NonNullable<StoredMessage['userFolders']
   );
 }
 
+/** Characters of a folder's name in a row of Primary; the whole name is in the tooltip and for screen readers. */
+const TAG_CHARS = 16;
+
+/** The first unpinned folder that has the message too, and how many more there are. */
+function InFolder({ tags }: { tags: readonly FolderTag[] }) {
+  const t = useT();
+  const [first] = tags;
+  if (first === undefined) return null;
+  const more = tags.length > 1 ? ` +${tags.length - 1}` : '';
+  const name = [...first.name];
+  return (
+    <span className="inbox-tag" title={t('folders.of', { folder: tags.map((f) => f.name).join(', ') })}>
+      <span className="folder-ink" data-ink={first.color}><Icon of={folderShape(first.icon)} small /></span>
+      <span className="inbox-tag-name" aria-hidden="true"><bdi>{name.length > TAG_CHARS ? `${name.slice(0, TAG_CHARS).join('').trimEnd()}…` : first.name}</bdi></span>
+      {more ? <span aria-hidden="true">{more}</span> : null}
+      <span className="visually-hidden">{t('folders.of', { folder: first.name })}{more}</span>
+    </span>
+  );
+}
+
 /** An icon that means something: its text is for whoever does not see it. */
 function Mark({ of, text, filled = false }: { of: IconShape; text: string; filled?: boolean }) {
   return <><Icon of={of} small filled={filled} /><span className="visually-hidden">{text}</span></>;
 }
 
 export function InboxRowView({
-  message: m, index, height, compact, today, setSize, current, onOpen, checked, onToggle, account, showImportance, rowAside, rowBadge, marks, outgoing = false, folderNames,
+  message: m, index, height, compact, today, setSize, current, onOpen, checked, onToggle, account, showImportance, rowAside, rowBadge, marks, outgoing = false, folderNames, folderTags,
 }: InboxRowProps) {
   const t = useT();
   const locale = useLocale();
@@ -91,6 +118,8 @@ export function InboxRowView({
   const uncertain = showImportance && (m.importance.decision === 'needs_review' || m.importance.decision === 'pending') ? m.importance.decision : null;
   const has = folderNames ? m.userFolders : undefined;
   const inFolders = has && folderNames && (has.byHand || has.folders.some((id) => folderNames.has(id))) ? <InFolders of={has} names={folderNames} /> : null;
+  const also = folderTags && m.userFolders ? m.userFolders.folders : [];
+  const tags = also.length === 0 ? [] : [...folderTags ?? []].filter(([id]) => also.includes(id)).map(([, tag]) => tag);
   return (
     <li className="inbox-item" aria-setsize={setSize} aria-posinset={index + 1} {...(checked === undefined ? {} : { 'data-checked': checked })}
       style={{ top: index * height, height }}>
@@ -121,6 +150,7 @@ export function InboxRowView({
         ) : !compact && m.envelope?.snippet ? <span className="inbox-snippet"><Marked text={m.envelope.snippet} words={marks?.snippet} /></span> : null}
         <span className="inbox-meta">
           {compact ? inFolders : null}
+          <InFolder tags={tags} />
           {m.envelope?.hasAttachments ? <span className="inbox-attachment"><Mark of={paperclip} text={t('mail.message.attachment')} /></span> : null}
           {m.flags.flagged ? <span className="inbox-star"><Mark of={star} text={t('mail.message.starred')} filled /></span> : null}
           {m.pending ? <span className="inbox-pending"><Mark of={refreshCw} text={t('mail.message.pending')} /></span> : null}

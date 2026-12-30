@@ -19,13 +19,15 @@
 
 export const METRICS = ['list', 'openCached', 'openHtml', 'searchSimple', 'searchComplex', 'frame',
   // the user's own folders (P25.06): the first page of a folder of half the mail, of 50 messages and of none, and any list while a scan runs
-  'folderMany', 'folderFew', 'folderNone', 'listWhileScan'] as const;
+  'folderMany', 'folderFew', 'folderNone', 'listWhileScan',
+  // Primary with 70 % of the mail in eight pinned folders (P26.01)
+  'primary'] as const;
 export type Metric = (typeof METRICS)[number];
 
 /** [TARGET] p95 budgets (blueprint §16.1). */
 export const BUDGET_MS: Record<Metric, number> = {
   list: 50, openCached: 100, openHtml: 100, searchSimple: 100, searchComplex: 300, frame: 16.7,
-  folderMany: 50, folderFew: 50, folderNone: 50, listWhileScan: 100,
+  folderMany: 50, folderFew: 50, folderNone: 50, listWhileScan: 100, primary: 50,
 };
 export const REGRESSION_FACTOR = 2;
 export const REGRESSION_SLACK_MS = 5;

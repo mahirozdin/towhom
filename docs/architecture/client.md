@@ -1,6 +1,6 @@
 # Client architecture — one codebase, six surfaces
 
-> Last updated: 2026-12-30 — P25.09, P25.08, P25.07, P25.06, P25.05, P25.02, P24.07, P24.04, P24.03, P24.01, P23.17, P22.43, P22.41, P22.37, P22.35, P22.32, P22.31, P22.30, P22.29, P22.25, P22.19, P22.17, P22.13, P22.12, P22.08, P22.07, P22.06, P22.04, P22.03, P22.02, P22.01, P21.18, P21.14, P20.18, P21.12, P21.10, P21.09, P21.03, P21.08, P21.05
+> Last updated: 2026-12-30 — P26.01, P25.09, P25.08, P25.07, P25.06, P25.05, P25.02, P24.07, P24.04, P24.03, P24.01, P23.17, P22.43, P22.41, P22.37, P22.35, P22.32, P22.31, P22.30, P22.29, P22.25, P22.19, P22.17, P22.13, P22.12, P22.08, P22.07, P22.06, P22.04, P22.03, P22.02, P22.01, P21.18, P21.14, P20.18, P21.12, P21.10, P21.09, P21.03, P21.08, P21.05
 > Source: blueprint §6.1–§6.6 · Owner of: ToWhom's single TypeScript/React client, its shells, surface matrix, client rules, local storage/offline, HTML mail rendering and notifications.
 
 Related: [system overview](overview.md) · [sync](sync.md) · [data model (client SQLite schema)](data-model.md) · [threat model](../security/threat-model.md) · [performance budget](../benchmarks/performance-budget.md)
@@ -400,6 +400,9 @@ ADR: [ADR-0037 A folder is a definition plus a filter that lives in ToWhom](../a
 - **The list** (`listUserFolder`, `MessagePager` with `{ userFolder }`) walks `(folder_id, message)` from its end and stops at the page: what matches and was put nowhere, merged with what the user
   put there. **The number** (`userFolderCounts`) uses the same clause (`IN_USER_FOLDER` in `importance.ts`): never Spam or Trash, nothing that is only in Sent or Drafts, the Screener as in All
   Inbox, active mailboxes only. The store does not know the live snoozes: the caller hands them in as `snoozed`.
+- **Primary (P26.01)** is the view `primary` of `listInbox`: `IN_PRIMARY` in `importance.ts` beside the conditions of All Inbox, one constant for the list and for `boxCounts().primaryUnread`. A placement whose folder is not there counts as none
+  (`PLACE_COUNTS`), for Primary and for the folders alike, so a message is never in neither. A page of Primary says with one more read which folders have its messages (`foldersOfPage`); `InboxRow` names the first unpinned one. The list is read again when a
+  pin or a folder comes or goes, and when a snooze changes.
 - **The scan** (`src/sync/folderScan.ts`, one per open profile, run by `mailRuntimes.ts`) begins when a filter changed: 500 messages a step, the newest first, pinned folders first, then
   `setTimeout(0)`, so a list waits for one step at most. Each step replaces the matches of its own part; its place is in the store (`folder_scans`), so a restart goes on from there. A browser gives the timer
   of a hidden tab one turn a second, so a scan is slow there and ends when the tab is back ([measured](../benchmarks/client-perf.md#the-users-own-folders-p2506)).

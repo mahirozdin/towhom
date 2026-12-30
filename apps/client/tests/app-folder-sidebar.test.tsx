@@ -470,6 +470,33 @@ describe('the list and the numbers of a folder', () => {
       expect([has(a, 'm59'), a.count('F')]).toEqual([true, '60']);
     }, TIMEOUT);
 
+    it('of Primary too: a full page and the number without it, Undo brings it back (P26.01)', async () => {
+      const lists: { rows: number; snoozed: unknown }[] = [];
+      const a = await start({ mails: mails(), prepare: (net) => void reminders(net), store: (s) => {
+        const call = s.call.bind(s) as (...args: unknown[]) => Promise<unknown>;
+        return Object.assign(Object.create(s) as typeof s, { call: async (...args: unknown[]) => {
+          const r = await call(...args);
+          const asked = args[1] as { view?: string; before?: unknown; snoozed?: unknown };
+          if (args[0] === 'listInbox' && asked.view === 'primary' && asked.before === undefined) lists.push({ rows: (r as unknown[]).length, snoozed: asked.snoozed });
+          return r;
+        } });
+      } });
+      const count = () => a.q('[data-view="primary"] .tree-count')?.textContent;
+      await a.until(() => count() === '60');
+      await a.press('[data-view="primary"]');
+      await a.until(() => has(a, 'm59'));
+      await a.press('[data-select="m59"]');
+      await a.onTicked('snooze');
+      await a.press('[data-preset="tomorrow"]');
+      await a.until(() => !has(a, 'm59') && count() === '59');
+      expect([has(a, 'm59'), has(a, 'm58'), count()]).toEqual([false, true, '59']);
+      await a.settle();
+      expect(lists.at(-1)).toEqual({ rows: 50, snoozed: { messages: ['m59'], threads: [] } });
+      await a.press('[data-notice="snooze"] [data-action="undo"]');
+      await a.until(() => has(a, 'm59') && count() === '60');
+      expect([has(a, 'm59'), count()]).toEqual([true, '60']);
+    }, TIMEOUT);
+
     it('a whole conversation, then the end of its time: gone from both, back in both', async () => {
       let all: Record<string, unknown>[] = [];
       const a = await start({ has: [create('F', 'Firma', filterOf(S))], mails: mails(), prepare: (net) => { all = reminders(net); } });

@@ -1,79 +1,83 @@
 {
   "chromium": {
-    "calibrationMs": 29.9,
+    "calibrationMs": 26.9,
     "metrics": {
       "list": {
-        "median": 18.4,
-        "p95": 19.5
+        "median": 17.1,
+        "p95": 17.3
       },
       "openCached": {
-        "median": 16.8,
-        "p95": 17.1
-      },
-      "openHtml": {
-        "median": 66.9,
-        "p95": 67.1
-      },
-      "searchSimple": {
-        "median": 18.5,
+        "median": 16.9,
         "p95": 19.3
       },
+      "openHtml": {
+        "median": 67,
+        "p95": 68.2
+      },
+      "searchSimple": {
+        "median": 21,
+        "p95": 34.1
+      },
       "searchComplex": {
-        "median": 22.6,
-        "p95": 52.2
+        "median": 34.6,
+        "p95": 67.4
       },
       "frame": {
-        "median": 1.7,
-        "p95": 2.1
+        "median": 2.3,
+        "p95": 2.9
       },
       "folderMany": {
-        "median": 4.6,
-        "p95": 5.1
+        "median": 4.7,
+        "p95": 4.8
       },
       "folderFew": {
-        "median": 4.7,
-        "p95": 5
+        "median": 4.8,
+        "p95": 5.2
       },
       "folderNone": {
         "median": 0.9,
-        "p95": 1
+        "p95": 1.1
       },
       "listWhileScan": {
-        "median": 14.7,
-        "p95": 34.5
+        "median": 13.4,
+        "p95": 33.1
+      },
+      "primary": {
+        "median": 17.2,
+        "p95": 17.4
       }
     }
   },
   "firefox": {
-    "calibrationMs": 33,
+    "calibrationMs": 29,
     "metrics": {
       "list": {
-        "median": 17,
-        "p95": 35
+        "median": 20,
+        "p95": 25
       },
       "openCached": {
-        "median": 17,
-        "p95": 33
+        "median": 33,
+        "p95": 34
       },
       "openHtml": {
-        "median": 68,
-        "p95": 84
+        "median": 83,
+        "p95": 101
       },
       "searchSimple": {
         "median": 33,
-        "p95": 38
+        "p95": 34
       },
       "searchComplex": {
-        "median": 33,
-        "p95": 54
+        "median": 34,
+        "p95": 65
       },
       "frame": {
-        "median": 4,
-        "p95": 8
+        "median": 3,
+        "p95": 5
       },
       "folderMany": {
-        "median": 8,
-        "p95": 11
+        "median": 7,
+        "p95": 9
       },
       "folderFew": {
         "median": 8,
@@ -84,98 +88,110 @@
         "p95": 2
       },
       "listWhileScan": {
-        "median": 13,
+        "median": 12,
+        "p95": 34
+      },
+      "primary": {
+        "median": 17,
         "p95": 20
       }
     }
   },
   "webkit": {
-    "calibrationMs": 40,
+    "calibrationMs": 36,
     "metrics": {
       "list": {
-        "median": 16,
-        "p95": 18
+        "median": 21,
+        "p95": 32
       },
       "openCached": {
-        "median": 27,
-        "p95": 55
+        "median": 19,
+        "p95": 31
       },
       "openHtml": {
-        "median": 67,
-        "p95": 125
+        "median": 69,
+        "p95": 72
       },
       "searchSimple": {
         "median": 32,
-        "p95": 64
+        "p95": 35
       },
       "searchComplex": {
-        "median": 48,
-        "p95": 101
+        "median": 36,
+        "p95": 71
       },
       "frame": {
-        "median": 4,
-        "p95": 5
-      },
-      "folderMany": {
         "median": 5,
         "p95": 6
       },
-      "folderFew": {
+      "folderMany": {
         "median": 5,
-        "p95": 9
+        "p95": 7
+      },
+      "folderFew": {
+        "median": 6,
+        "p95": 7
       },
       "folderNone": {
         "median": 1,
-        "p95": 1
+        "p95": 2
       },
       "listWhileScan": {
-        "median": 11,
+        "median": 13,
         "p95": 21
+      },
+      "primary": {
+        "median": 20,
+        "p95": 24
       }
     }
   },
   "electron": {
-    "calibrationMs": 30.2,
+    "calibrationMs": 28,
     "metrics": {
       "list": {
-        "median": 19.1,
-        "p95": 20.3
+        "median": 17.5,
+        "p95": 18.4
       },
       "openCached": {
-        "median": 16.8,
-        "p95": 17.9
+        "median": 16.7,
+        "p95": 18
       },
       "openHtml": {
-        "median": 66.9,
-        "p95": 68.7
+        "median": 67.1,
+        "p95": 83.4
       },
       "searchSimple": {
-        "median": 19.1,
-        "p95": 20.4
+        "median": 23.5,
+        "p95": 34.8
       },
       "searchComplex": {
-        "median": 25.9,
-        "p95": 53.3
+        "median": 34.8,
+        "p95": 68.1
       },
       "frame": {
-        "median": 2.7,
-        "p95": 3.7
+        "median": 2.5,
+        "p95": 3.5
       },
       "folderMany": {
-        "median": 4.9,
-        "p95": 5.2
+        "median": 5,
+        "p95": 5.5
       },
       "folderFew": {
         "median": 5.3,
-        "p95": 5.7
+        "p95": 6
       },
       "folderNone": {
         "median": 1,
-        "p95": 1.1
+        "p95": 1.2
       },
       "listWhileScan": {
-        "median": 14.8,
-        "p95": 33.6
+        "median": 15.5,
+        "p95": 27.1
+      },
+      "primary": {
+        "median": 17.5,
+        "p95": 18.4
       }
     }
   }

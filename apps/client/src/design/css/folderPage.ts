@@ -29,6 +29,9 @@ ${[1, 2, 3, 4, 5, 6].map((n) => `.folder-empty[data-ink="${n}"] > .icon { color:
 .inbox-folders > .inbox-folder { flex-shrink: 100; min-inline-size: min(1.5rem, 25%); }
 .inbox-folders > .inbox-folder-more { flex: none; }
 .inbox-meta > .inbox-folders { display: inline-flex; max-inline-size: 9rem; }
+.inbox-meta > .inbox-tag { align-items: center; gap: 0.25rem; min-inline-size: 0; max-inline-size: 9rem; white-space: pre; }
+.inbox-tag .icon { inline-size: 1rem; block-size: 1rem; }
+.inbox-tag-name { flex: 0 1 auto; min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; }
 @media (max-width: 39.9375rem) {
   .filter-line, .filter-line > .btn { min-block-size: 2.75rem; }
 }

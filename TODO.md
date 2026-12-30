@@ -1,7 +1,7 @@
 # ToWhom Master TODO — P0 → P27
 
 - **Plan sürümü:** 1.0 · **Baseline:** 2026-12-03 · **Kaynak blueprint:** v2.0 ([docs/blueprint/email-client-blueprint-v2.0.md](docs/blueprint/email-client-blueprint-v2.0.md))
-- **Genel durum:** P0–P9 under way, P11 started; manual items block P0, P2, P3; P20–P23 (live MVP round), P24 and P25 have open tasks; P26 and P27 come next (status summary below).
+- **Genel durum:** P0–P9 under way, P11 started; manual items block P0, P2, P3; P20–P23 (live MVP round), P24 and P25 have open tasks; P26 (Primary) is under way, P27 comes next (status summary below).
 
 > Structural keywords stay Turkish because the task tooling parses them; all else is English. Phases are an order, not a schedule.
 
@@ -39,7 +39,7 @@
 | P23 | IN_PROGRESS | Live MVP: live acceptance | P23.08 |
 | P24 | IN_PROGRESS | Folders: shared boxes, sidebar | P24.09 |
 | P25 | IN_PROGRESS | Folders: folders and filters | P25.10 |
-| P26 | NOT_STARTED | Folders: Primary, strip, moving | P26.01 |
+| P26 | IN_PROGRESS | Folders: Primary, strip, moving | P26.02 |
 | P27 | NOT_STARTED | Folders: extras, Gmail tabs | P27.01 (⏸M25) |
 
 ## Sıradaki iş
@@ -765,14 +765,14 @@ Released to users only together with P26: moving into a folder is built there.
 ## P26 — Folders: Primary, pinned strip, moving mail
 
 - **ID:** P26
-- **Durum:** NOT_STARTED
+- **Durum:** IN_PROGRESS
 - **Bağımlılık:** P25
 - **Amaç:** The app opens in Primary with up to 8 pinned folders above it; a move into a folder can become permanent in one gesture.
 - **Blueprint:** — · docs: [folders](docs/product/folders.md), [ADR-0037](docs/adr/0037-user-folders-and-filters.md)
 
 ### Alt işler
 Full specification per task: [p26-primary-strip-drag.md](docs/development/folders/p26-primary-strip-drag.md).
-- [ ] **P26.01 — Primary: one condition for list and count.** The inbox without what pinned folders or a move by hand took; first page ≤ 50 ms at 100,000 messages [TARGET]. [Spec](docs/development/folders/p26-primary-strip-drag.md#p2601--primary-one-condition-for-list-and-count).
+- [x] **P26.01 — Primary: one condition for list and count.** The inbox without what pinned folders or a move by hand took; first page ≤ 50 ms at 100,000 messages [TARGET]. [Spec](docs/development/folders/p26-primary-strip-drag.md#p2601--primary-one-condition-for-list-and-count).
 - [ ] ⛓P26.01 **P26.02 — Start view, fallback, Back and notifications.** Primary on every server; a notice comes by the place of the message. [Spec](docs/development/folders/p26-primary-strip-drag.md#p2602--start-view-fallback-back-and-notifications).
 - [ ] ⛓P26.02 **P26.03 — The strip, overflow and the keys 1–9.** Primary and the pinned folders in one row at every width; `1` is Primary. [Spec](docs/development/folders/p26-primary-strip-drag.md#p2603--the-strip-overflow-and-the-keys-19).
 - [ ] ⛓P26.03 **P26.04 — Pin button, ninth pin, order.** Pin beside the name and in the editor; the ninth asks which one it replaces. [Spec](docs/development/folders/p26-primary-strip-drag.md#p2604--pin-button-ninth-pin-order).

@@ -87,7 +87,7 @@ describe('a server without a decision model and without AI (P21.11, ADR-0030)', 
     const app = await open();
     expect(title(app)).toBe('All Inbox');
     expect(app.el.querySelector('.inbox-row[data-message-id="m-1"]')).not.toBeNull();
-    expect(views(app)).toEqual(['all', 'starred', 'sent', 'archive', 'junk', 'trash']);
+    expect(views(app)).toEqual(['primary', 'all', 'starred', 'sent', 'archive', 'junk', 'trash']);
     expect(app.el.querySelector('.inbox-importance')).toBeNull();
     expect(promised(app)).toEqual([]);
     expect(aiRequests(app)).toEqual([]);
@@ -96,15 +96,15 @@ describe('a server without a decision model and without AI (P21.11, ADR-0030)', 
     await app.settle();
     await app.press('#screener-enabled');
     await app.backToMail();
-    await app.until(() => views(app).length > 6);
-    expect(views(app)).toEqual(['all', 'starred', 'sent', 'archive', 'junk', 'trash', 'screener', 'screened_out']);
+    await app.until(() => views(app).length > 7);
+    expect(views(app)).toEqual(['primary', 'all', 'starred', 'sent', 'archive', 'junk', 'trash', 'screener', 'screened_out']);
   }, TIMEOUT);
 
   it('shows no result a model gave earlier', async () => {
     const app = await open({}, undefined, [mail('m-1', {
       classification: { decision: 'needs_review', reasons: ['action_required'], provenance: 'model', score: 0.4, model_version: 'old', message_revision: 1, categories: ['finance'] },
     })]);
-    expect(views(app)).toEqual(['all', 'starred', 'sent', 'archive', 'junk', 'trash']);
+    expect(views(app)).toEqual(['primary', 'all', 'starred', 'sent', 'archive', 'junk', 'trash']);
     expect(app.el.querySelector('[data-section="smart"]')).toBeNull();
     expect(app.el.querySelector('.inbox-importance')).toBeNull();
   }, TIMEOUT);
@@ -257,7 +257,7 @@ describe('a server without a decision model and without AI (P21.11, ADR-0030)', 
   it.each([['missing', null], ['unknown', ['Classification', 'ai2', 'smart_boxes']]])('a %s feature list counts as off', async (_name, features) => {
     const app = await open({ features });
     expect(title(app)).toBe('All Inbox');
-    expect(views(app)).toEqual(['all', 'starred', 'sent', 'archive', 'junk', 'trash']);
+    expect(views(app)).toEqual(['primary', 'all', 'starred', 'sent', 'archive', 'junk', 'trash']);
     await app.addAccount();
     expect(text(app)).toContain('Step 3 of 4');
   }, TIMEOUT);
@@ -271,7 +271,7 @@ describe('a server that offers both (P21.11)', () => {
       { method: 'GET', path: '/v1/ai/byok-keys', answer: () => ({ keys: [] }) },
     ] });
     expect(title(app)).toBe('Important');
-    expect(views(app)).toEqual(['all', 'starred', 'sent', 'archive', 'junk', 'trash', 'important', 'review', 'action_required', 'awaiting_reply', 'possibly_missed']);
+    expect(views(app)).toEqual(['primary', 'all', 'starred', 'sent', 'archive', 'junk', 'trash', 'important', 'review', 'action_required', 'awaiting_reply', 'possibly_missed']);
     expect(app.el.querySelector('[data-library="boxes"]')).not.toBeNull();
     await app.addAccount();
     expect(text(app)).toContain('Step 3 of 4');

@@ -141,7 +141,7 @@ const FOLDERS: MailboxFolder[] = [
 describe('mailbox tree — virtual views vs provider folders (UX-02)', () => {
   it('builds a views section, the provider folders that no view shows, and one entry per active mailbox, with All Inbox unread = sum of inbox unread', () => {
     const tree = buildMailboxTree(ACCOUNTS, FOLDERS, { importantUnread: 1, review: 4 }, new Map([['acc-a', 'gmail 1'], ['acc-b', 'gmail 2']]), true);
-    expect(tree.views.map((v) => [v.view, v.count])).toEqual([['all', 5], ['starred', 0], ['sent', 0], ['archive', 0], ['junk', 0], ['trash', 0]]);
+    expect(tree.views.map((v) => [v.view, v.count])).toEqual([['primary', 0], ['all', 5], ['starred', 0], ['sent', 0], ['archive', 0], ['junk', 0], ['trash', 0]]);
     expect(tree.focus.map((v) => [v.view, v.count])).toEqual([['important', 1], ['review', 4]]);
     expect(tree.groups.map((g) => [g.name, g.members.map((m) => m.folderId), g.unread])).toEqual([['Important', ['a-imp'], 1], ['Projeler/2026', ['a-user'], 0]]);
     expect(tree.accounts).toEqual([
@@ -161,7 +161,7 @@ describe('mailbox tree — virtual views vs provider folders (UX-02)', () => {
     expect(html).toMatch(/<section[^>]*data-section="views"/);
     expect(html).toContain('Focus');
     expect(html).toContain('never move or change mail at your provider');
-    expect(html.match(/data-kind="view"/g)).toHaveLength(8);
+    expect(html.match(/data-kind="view"/g)).toHaveLength(9); // Primary since P26.01
     expect(html.match(/data-kind="group"/g)).toHaveLength(2);
     expect(html).toMatch(/<button[^>]*data-kind="group"[^>]*data-folder-id="a-imp"[^>]*>.*?Important.*?Provider folder/);
     expect(html).toMatch(/<button[^>]*data-kind="view"[^>]*data-view="important"[^>]*aria-current="page"/);

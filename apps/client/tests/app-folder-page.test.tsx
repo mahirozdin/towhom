@@ -502,6 +502,29 @@ describe('the folder and its rows', () => {
     expect([count(), a.q('.workspace')?.dataset['selection']]).toEqual(['3', 'user-folder:F']);
   }, TIMEOUT);
 
+  it('Primary: without the mail of a pinned folder; a row names the unpinned one; a pinned folder deleted without a connection gives its mail back (P26.01)', async () => {
+    const pinned: FolderOp = { kind: 'setting', folder: 'F', set: { pinned: true } };
+    const a = await start({ has: [create('F', 'Firma', filterOf(S)), pinned, create('V', 'Vergi', filterOf(M))], mails: [mail('m1', 1), mail('m2', 2, M), mail('m3', 3, B)] });
+    await a.press('[data-view="primary"]');
+    await a.lists('m3', 'm2');
+    const count = () => a.q('[data-view="primary"] .tree-count')?.textContent;
+    await a.sees('2', () => count() === '2');
+    await a.sees('the folder', () => a.q('.inbox-tag') !== null);
+    expect(a.all('.inbox-tag').map((x) => [x.closest<HTMLElement>('.inbox-row')?.dataset['messageId'], x.querySelector('.visually-hidden')?.textContent])).toEqual([['m2', 'Folder: Vergi']]);
+    a.net.online = false;
+    await a.press('[data-user-folder="F"] ~ .menu-layer [data-action="folder-more"]');
+    await a.press('[data-menu-item="delete"]');
+    await a.shown('[data-action="folder-delete"]');
+    await a.press('[data-action="folder-delete"]');
+    await a.lists('m3', 'm2', 'm1');
+    await a.sees('3', () => count() === '3');
+    // All Inbox names no folder
+    await a.press('[data-view="all"]');
+    await a.lists('m3', 'm2', 'm1');
+    expect(a.q('.inbox-tag')).toBeNull();
+    expect(await a.mailActions()).toEqual([]); // I-07
+  }, TIMEOUT);
+
   it('what the server refuses after "Pause" is told and taken back', async () => {
     const a = await start({ has: [create('F', 'Firma', filterOf(S))] });
     await a.open('F');

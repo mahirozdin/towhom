@@ -9,6 +9,8 @@
 // by e2e/perf-support.ts. Query parameter: `rows`.
 // The shared Archive (P24.01) is measured in stores of its own (`sharedBox`), so that the corpus of the gate stays as it is;
 // so is one row of folders of three mailboxes (P24.03, `groupList`). The user's own folders (P25.06, `userFolders`) are made in the store of the gate when its other measurements are over.
+// Since P26.01 eight pinned folders hold 70 % of the mail from the start, one sender each, so that Primary has to walk past them; they go before
+// the measurements of P25.06.
 import { StrictMode, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { CORPUS } from '../../../../tests/html-corpus/corpus';
@@ -56,6 +58,12 @@ const PEOPLE = [
   'Bob Stone <bob@example.com>', 'Alice Park <alice@example.org>', 'Newsletter <news@example.com>', 'Can Demir <can@example.net>',
   'Zeynep Kaya <zeynep@ornek.com.tr>',
 ];
+/** Of ten messages of a sender seven come from the address above, which a pinned folder takes, and three from this one at the same domain. */
+const elsewhere = (sender: string) => sender.replace(/<([^@]+)@/, '<$1.ev@');
+const PINNED = PEOPLE.map((sender, i) => ({
+  folder_id: `pin-${i + 1}`, name: `Pinned ${i + 1}`, icon: 'folder', color: 0, position: i + 1, pin_position: i + 1, notify: false, revision: 1,
+  definition: JSON.stringify({ version: 1, senders: [{ kind: 'address', value: sender.replace(/^.*<(.+)>$/, '$1') }], cards: [], except: { senders: [], rows: [] } }),
+}));
 const T0 = Date.parse('2026-12-01T12:00:00Z');
 /** Message i: newest first (p0 is the newest), one every 7 minutes. */
 const messageId = (i: number) => `p${i}`;
@@ -72,7 +80,9 @@ function seedRows(from: number, to: number, r: () => number): { metas: MessageMe
       message_id: id, thread_id: `t-${Math.floor(i / 3)}`, received_at: receivedAt(i), size: 4096, revision: 1,
       folder_ids: [archived ? 'ar' : 'in'], flags: { seen: r() < 0.7, flagged: r() >= 0 && i % 1000 === 500, answered: false, draft: false },
     });
-    const sender = PEOPLE[Math.floor(r() * PEOPLE.length)] ?? '';
+    const who = r() * PEOPLE.length;
+    const person = PEOPLE[Math.floor(who)] ?? '';
+    const sender = who % 1 < 0.7 ? person : elsewhere(person);
     envs.push([id, sender, `${words(3)} #${i}`, words(12), r() < 0.2]);
   }
   return { metas, envs };
@@ -84,6 +94,8 @@ async function seed(): Promise<void> {
   await store.open({ instanceId: globalThis.location.origin, organizationId: 'org-e2e-perf' }, { persistent: false });
   await store.call('upsertAccount', acct);
   await store.call('upsertFolders', acct.account_id, folders);
+  await store.call('applyUserFolders', PINNED);
+  await new FolderScanner({ store }).run(); // nothing to scan yet: every envelope is tested as it is stored
   const r = rng(20261210);
   for (let from = 0; from < ROWS; from += CHUNK) {
     const to = Math.min(ROWS, from + CHUNK);
@@ -101,6 +113,14 @@ async function seed(): Promise<void> {
   const text = CORPUS.find((c) => c.id === 'receipt')?.body() ?? '';
   for (let i = 0; i < CACHED; i += 2) await store.call('putBody', messageId(i), { kind: 'text', text: `${text.replace(/<[^>]+>/g, ' ')}\nmessage ${i}` }, '2026-12-01T12:00:00Z');
   await store.call('setCursor', acct.account_id, 'c-1', '2026-12-09T00:00:00Z');
+}
+
+/** The newest message of Primary, and how many of all messages the pinned folders hold. */
+async function primaryFacts() {
+  const [first] = await store.call('listInbox', { view: 'primary', limit: 1 });
+  let pinned = 0;
+  for (const f of PINNED) pinned += await store.call('countUserFolder', f.folder_id);
+  return { newest: first?.messageId ?? null, pinned };
 }
 
 /** Bodies the device has not cached: the golden-corpus newsletter, at once (the bench measures the client, not the network). */
@@ -254,7 +274,7 @@ async function userFolders(runs: number) {
 }
 
 const seeded = seed();
-Object.assign(globalThis, { __towhomE2E: { seeded, rows: ROWS, cached: CACHED, timings, sharedBox, groupList, userFolders } });
+Object.assign(globalThis, { __towhomE2E: { seeded, rows: ROWS, cached: CACHED, timings, sharedBox, groupList, userFolders, primaryFacts } });
 
 applyAppearance(document.documentElement, { theme: 'light', contrast: 'standard', density: 'comfortable', motion: 'reduced' });
 const SEARCH = { server: unavailableServerSearch };

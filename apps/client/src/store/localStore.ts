@@ -58,7 +58,7 @@ import { parseMailbox } from '../reader/sender';
 import { evaluate, mailFacts } from './folderFilter';
 import {
   type FolderFilter, type FolderScanProgress, type HiddenMail, type InUserFolders, type PreviewChunk, type PreviewRow, type ScanChunk, type UserFolderQuery, PREVIEW_ROWS, asksForAttachments, filterChangedTx, folderFilter,
-  foldersOfMail, hasFilter, mailArrives, messagesInFolder, nextScanStep, previewOf, previewStep, scanProgress, unreadByFolder, userFolderPage, writeMatchesTx, writeScanStepTx,
+  foldersOfMail, foldersOfPage, hasFilter, mailArrives, messagesInFolder, nextScanStep, previewOf, previewStep, scanProgress, unreadByFolder, userFolderPage, writeMatchesTx, writeScanStepTx,
 } from './folderMembers';
 import {
   type EnqueuedFolderOp, type FolderOp, type FolderOpOutcome, type Folders, type QueuedFolderOp, type SealedOp, type UndoneMessages, type UserFolderView,
@@ -138,7 +138,7 @@ export interface StoredMessage {
   pending: boolean;
   /** The backend decision model's result for this message (P11.01); `pending` until one arrived. */
   importance: Importance;
-  /** P25.09: only in a list of `listUserFolder`: which of the user's folders have the message, and whether the user put it there. */
+  /** P25.09, P26.01: only in a list of `listUserFolder` or of Primary: which of the user's folders have the message, and whether the user put it there. */
   userFolders?: InUserFolders;
   /** Never set by the store: a search result only the server has (P21.03). It can be read and answered, nothing else. */
   remoteOnly?: true;
@@ -1019,7 +1019,9 @@ export class LocalStore {
         }
       }
       rows ??= page('', []);
-      return Promise.all(rows.map((r) => this.toMessage(r)));
+      if (q.view !== 'primary') return Promise.all(rows.map((r) => this.toMessage(r)));
+      const why = foldersOfPage(this.db, rows.map((r) => Number(r[0])));
+      return Promise.all(rows.map(async (r) => ({ ...await this.toMessage(r), userFolders: why.get(Number(r[0])) ?? NOWHERE_ELSE })));
     });
   }
 
@@ -1055,9 +1057,10 @@ export class LocalStore {
    * mail per Smart box (null while no message in scope has decided categories). Same scope as the views: provider
    * inbox of the active mailboxes; while the Screener is on, waiting and screened-out mail is counted only there.
    * The unread mail of Archive, Spam and Trash (P24.01) is not in that scope: a second statement of the same step counts
-   * it with the clauses of their lists, over every active mailbox also when `accountId` names one.
+   * it with the clauses of their lists, over every active mailbox also when `accountId` names one. So it does with Primary
+   * (P26.01), which leaves out what the live snoozes hide (`snoozed`).
    */
-  boxCounts(accountId?: string, now: Date = new Date()): Promise<BoxCounts> {
+  boxCounts(accountId?: string, now: Date = new Date(), snoozed?: HiddenMail): Promise<BoxCounts> {
     return this.serial(async () => {
       const { where, bind } = inboxWhere(accountId === undefined ? {} : { accountId }, null);
       const { since } = await this.readScreener();
@@ -1080,7 +1083,7 @@ export class LocalStore {
             ${on ? SCREENER_WAITING : '0'} AS w, ${on ? SCREENER_DENIED : '0'} AS d
           FROM ${MSG_FROM} WHERE ${where}) c`, [missedSince, ...(on ? screenerWaitingBind(since) : []), ...bind]);
       const allMail = allMailFolders(this.db);
-      const boxes = (['archive', 'junk', 'trash'] as const).map((view) => inboxWhere({}, view, null, allMail));
+      const boxes = [...(['archive', 'junk', 'trash'] as const).map((view) => inboxWhere({}, view, null, allMail)), inboxWhere(snoozed ? { snoozed } : {}, 'primary', since)];
       const [shared] = this.db.selectArrays(`SELECT ${boxes.map((b) =>
         `(SELECT count(*) FROM ${MSG_FROM} WHERE coalesce(o.seen, m.seen) = 0 AND ${b.where})`).join(', ')}`, boxes.flatMap((b) => b.bind));
       const n = (i: number) => Number(r?.[i] ?? 0);
@@ -1088,7 +1091,7 @@ export class LocalStore {
       return {
         importantUnread: n(0), review: n(1),
         ...(on ? { screener: n(6) } : {}),
-        actionRequired: n(2), awaitingReply: n(3), possiblyMissed: n(4), allUnread: n(5),
+        actionRequired: n(2), awaitingReply: n(3), possiblyMissed: n(4), allUnread: n(5), primaryUnread: Number(shared?.[3] ?? 0),
         archiveUnread: Number(shared?.[0] ?? 0), junkUnread: Number(shared?.[1] ?? 0), trashUnread: Number(shared?.[2] ?? 0),
         categories: categorized
           ? Object.fromEntries(SMART_CATEGORIES.map((c, i) => [c, n(8 + i)])) as Record<SmartCategory, number>

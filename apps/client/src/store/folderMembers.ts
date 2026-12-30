@@ -6,7 +6,7 @@
 // chunk replacing the matches of its own range. A list walks `(folder_id, message)` from its end and stops at the page.
 // The functions run inside the calls of LocalStore; nothing here is a provider action (I-07) and no model runs (I-02).
 import { type Decider, type FolderDefinition, type MailFacts, evaluate, EMPTY_DEFINITION } from './folderFilter';
-import { ACTIVE_ACCOUNT, IN_SPAM_OR_TRASH, IN_USER_FOLDER } from './importance';
+import { ACTIVE_ACCOUNT, type HiddenMail, IN_SPAM_OR_TRASH, IN_USER_FOLDER, PLACE_COUNTS, notSnoozed } from './importance';
 import { SCREENER_DENIED, SCREENER_WAITING, screenerWaitingBind } from './screener';
 import { KEY_MAX_SECOND, KEY_SLOTS } from './search';
 import { run, type SqlDb, type SqlValue } from './sql';
@@ -21,11 +21,7 @@ export interface FolderFilter {
   readonly toCc: boolean;
 }
 
-/** What the live snoozes hide (`hiddenBySnooze`): the store does not know them. */
-export interface HiddenMail {
-  readonly messages: readonly string[];
-  readonly threads: readonly string[];
-}
+export type { HiddenMail } from './importance';
 
 export interface UserFolderQuery {
   folderId: string;
@@ -36,11 +32,11 @@ export interface UserFolderQuery {
   before?: { receivedAt: string; messageId: string };
 }
 
-/** Where else a message of a folder's list is (P25.09). */
+/** Where else a message of a folder's list (P25.09) or of Primary (P26.01) is. */
 export interface InUserFolders {
   /** The user put it here, so it is in no other folder. */
   readonly byHand: boolean;
-  /** The folders that have it, this one too, in no order. */
+  /** The folders that have it, the one of the list too, in no order. */
   readonly folders: readonly string[];
 }
 
@@ -203,17 +199,18 @@ function shownWhere(screenerSince: string | null, snoozed: HiddenMail | undefine
     parts.push(`NOT ${SCREENER_WAITING}`, `NOT ${SCREENER_DENIED}`);
     bind.push(...screenerWaitingBind(screenerSince));
   }
-  for (const [column, ids] of [['message_id', snoozed?.messages ?? []], ['thread_id', snoozed?.threads ?? []]] as const) {
-    if (ids.length === 0) continue;
-    parts.push(`m.${column} NOT IN (SELECT value FROM json_each(?))`);
-    bind.push(JSON.stringify(ids));
-  }
+  const awake = notSnoozed(snoozed);
+  parts.push(...awake.parts);
+  bind.push(...awake.bind);
   return { sql: parts.join(' AND '), bind };
 }
 
+/** The user put the message somewhere that is there. */
+const PLACED = `EXISTS (SELECT 1 FROM folder_placements p WHERE p.message = m.id AND ${PLACE_COUNTS})`;
+
 /** The two ways into a folder. The CROSS JOIN keeps the index of the folder outside, so its order is the order of the walk. */
 const WAYS = [
-  { byHand: false, others: '(SELECT group_concat(x.folder_id) FROM folder_matches x WHERE x.message = m.id)', from: 'folder_matches f CROSS JOIN messages m ON m.id = f.message', where: 'NOT EXISTS (SELECT 1 FROM folder_placements p WHERE p.message = m.id AND p.placed = 1)' },
+  { byHand: false, others: '(SELECT group_concat(x.folder_id) FROM folder_matches x WHERE x.message = m.id)', from: 'folder_matches f CROSS JOIN messages m ON m.id = f.message', where: `NOT ${PLACED}` },
   { byHand: true, others: 'f.folder_id', from: 'folder_placements f CROSS JOIN messages m ON m.id = f.message', where: 'f.placed = 1' },
 ] as const;
 
@@ -255,15 +252,20 @@ export function userFolderPage(db: SqlDb, q: UserFolderQuery, limit: number, scr
     if (last !== undefined && rows.length === limit) read(sql(''), [q.folderId, Math.floor(last.id / KEY_SLOTS) * KEY_SLOTS, last.id, ...bind]);
   }
   if (db.selectValue('SELECT 1 FROM messages WHERE key_stale = 1 LIMIT 1') !== undefined) {
-    const byHand = 'EXISTS (SELECT 1 FROM folder_placements p WHERE p.message = m.id AND p.placed = 1)';
-    read(`SELECT m.id, m.received_at, m.message_id, CASE WHEN ${byHand} THEN ? ELSE ${WAYS[0].others} END, ${byHand} FROM messages m ${overlay} WHERE m.key_stale = 1
-      AND CASE WHEN ${byHand}
+    read(`SELECT m.id, m.received_at, m.message_id, CASE WHEN ${PLACED} THEN ? ELSE ${WAYS[0].others} END, ${PLACED} FROM messages m ${overlay} WHERE m.key_stale = 1
+      AND CASE WHEN ${PLACED}
         THEN EXISTS (SELECT 1 FROM folder_placements p WHERE p.message = m.id AND p.placed = 1 AND p.folder_id = ?)
         ELSE EXISTS (SELECT 1 FROM folder_matches f WHERE f.message = m.id AND f.folder_id = ?) END
       AND ${where.join(' AND ')} ORDER BY m.received_at DESC, m.message_id DESC LIMIT ?`, [q.folderId, q.folderId, q.folderId, ...bind, limit]);
   }
   const less = (a: string, b: string) => (a < b ? 1 : a > b ? -1 : 0);
   return page.sort((a, b) => less(a.at, b.at) || less(a.messageId, b.messageId)).slice(0, limit);
+}
+
+/** In which of the user's folders these rows of Primary are too: read once for the page. One that the user put there is in no folder. */
+export function foldersOfPage(db: SqlDb, rows: readonly number[]): Map<number, InUserFolders> {
+  return new Map(db.selectArrays(`SELECT m.id, ${PLACED}, ${WAYS[0].others} FROM messages m WHERE m.id IN (SELECT value FROM json_each(?))`, [JSON.stringify(rows)])
+    .map(([id, placed, folders]) => [Number(id), { byHand: placed === 1, folders: placed === 1 || folders === null ? [] : String(folders).split(',') }]));
 }
 
 /** All messages of one folder, by the clause of its list; what a live snooze hides is in it too. */
@@ -278,7 +280,7 @@ export function unreadByFolder(db: SqlDb, screenerSince: string | null, snoozed:
   const shown = shownWhere(screenerSince, snoozed);
   const rows = db.selectArrays(`WITH unread AS MATERIALIZED (
       SELECT m.id, p.placed, p.folder_id FROM messages m LEFT JOIN message_overlay o ON o.message = m.id
-        LEFT JOIN folder_placements p ON p.message = m.id AND p.placed = 1
+        LEFT JOIN folder_placements p ON p.message = m.id AND ${PLACE_COUNTS}
       WHERE coalesce(o.seen, m.seen) = 0 AND (p.folder_id IS NOT NULL OR (p.placed IS NULL AND EXISTS (SELECT 1 FROM folder_matches f WHERE f.message = m.id)))
         AND ${shown.sql}),
     counted AS (
@@ -296,7 +298,7 @@ const takesSnapshot = (db: SqlDb) => db.selectValue(`SELECT 1 FROM accounts a LE
 export function previewStep(db: SqlDb, screenerSince: string | null, before: number | null, limit: number): unknown[][] {
   const shown = shownWhere(screenerSince, undefined);
   return db.selectArrays(`SELECT ${ROW}, ${shown.sql}, ${ACTIVE_ACCOUNT} AND ${IN_SPAM_OR_TRASH}, p.placed, p.folder_id
-    FROM messages m LEFT JOIN message_overlay o ON o.message = m.id LEFT JOIN folder_placements p ON p.message = m.id AND p.placed = 1
+    FROM messages m LEFT JOIN message_overlay o ON o.message = m.id LEFT JOIN folder_placements p ON p.message = m.id AND ${PLACE_COUNTS}
     WHERE m.id < ? ORDER BY m.id DESC LIMIT ?`, [...shown.bind, before ?? Number.MAX_SAFE_INTEGER, limit]);
 }
 

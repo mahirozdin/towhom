@@ -1,6 +1,6 @@
 # Client performance benches
 
-> Last updated: 2026-12-30 — P25.08, P25.06, P24.03, P24.01, P22.03, P17.26, P17.02 (reference-device run is TODO P17.14)
+> Last updated: 2026-12-30 — P26.01, P25.08, P25.06, P24.03, P24.01, P22.03, P17.26, P17.02 (reference-device run is TODO P17.14)
 > Source: [performance budget](performance-budget.md) (blueprint §16.1), TODO P11.10/P11.11, E19 in the [acceptance matrix](../quality/acceptance-matrix.md) · Owner of: the client bench scenarios, their setup, the regression gate and its baseline, and the bench numbers measured on the development host
 
 **Question:** with 100,000 messages in the local store, how fast are the warm inbox list, opening a cached and an
@@ -31,6 +31,7 @@ this page holds measurements, never targets.
 | Metric | What is timed | Samples | [TARGET] p95 |
 |---|---|---:|---:|
 | `list` | click a view (Archive ↔ All Inbox / Important; until P24.07 the archive and inbox folders of the mailbox) → its newest rows in the DOM | 20 | 50 ms |
+| `primary` | click Primary, coming from Archive, with 70 % of the mail in eight pinned folders (P26.01) → its newest rows in the DOM | 20 | 50 ms |
 | `openCached` | click a row whose body is cached → its body frame loaded | 24 | 100 ms |
 | `openHtml` | click a row without a cached body → HTML fetched (instant), cached, sanitized, laid out in the sandboxed frame | 24 | 100 ms |
 | `searchSimple` | submit one word (EN/TR, with folding) over the 100k index, top 50 → results + coverage line | 20 | 100 ms |
@@ -94,6 +95,24 @@ folder, while the scanner of the app runs one filter over all mail. The four are
 - **A hidden tab** gets one turn of `setTimeout(0)` a second (Chromium 156 with a window, measured over 20 s with a bare timer loop): a scan of 100,000 messages takes about 200 s there instead of 4. Longer than five minutes hidden,
   the browser may allow one turn a minute: NOT RUN.
 - **NOT RUN:** a new device on a live mailbox (end of the phase, `live.sh` is started by a person), a phone and Safari (MV-09, MV-10).
+
+### Primary (P26.01)
+
+**The corpus changed:** eight pinned folders, one per sender, hold 70 % of the mail from the start (three of ten messages of each sender come from a second address at the same domain, which no folder takes), so the first page of Primary walks past
+them. They are gone before the folders of P25.06 are measured. `primary` is a metric of the gate: click Primary, coming from Archive → its newest rows in the DOM, 20 samples, [TARGET] p95 ≤ 50 ms. For that reason the whole
+baseline was recorded again. 2026-12-30, development host, all four surfaces in one run, store in memory, median / p95 in ms:
+
+| Surface | `primary`, goal 50 | `list` | `listWhileScan` | `boxCounts`, archive folder / Gmail (median) | All numbers of the sidebar | Calibration | Load average |
+|---|---|---|---|---|---|---|---|
+| Chromium | 17.2 / 17.4 | 17.1 / 17.3 | 13.4 / 33.1 | 292.3 / 363.1 | 827.8 / 877.1 | 26.9 | 2.4 |
+| Firefox | 17 / 20 | 20 / 25 | 12 / 34 | 316 / 399 | 855 / 898 | 29 | 3.1 |
+| WebKit | 20 / 24 | 21 / 32 | 13 / 21 | 296 / 357 | 782 / 807 | 36 | 3.1 |
+| Electron | 17.5 / 18.4 | 17.5 / 18.4 | 15.5 / 27.1 | 334.7 / 372.5 | 812.8 / 837.5 | 28 | 11.6 |
+
+- **The goal is met on all four;** no index was added.
+- **`boxCounts` is recorded without a verdict.** The number of Primary is one more pass over the unread mail: compared with the tables above, about 30 to 55 ms on Chromium. All numbers of the sidebar were over their goal of 300 ms before and are about
+  80 to 125 ms further from it now, by the same comparison of two runs.
+- **NOT RUN:** a phone and Safari (MV-09, MV-10), OPFS, and 99 % of the mail in pinned folders (the trial in [ADR-0037](../adr/0037-user-folders-and-filters.md#where-membership-is-computed)).
 
 ### The preview of a filter (P25.08)
 

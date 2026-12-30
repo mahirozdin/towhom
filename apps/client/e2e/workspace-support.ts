@@ -57,7 +57,7 @@ export const SCENARIOS: Scenario[] = [
       await expect(page.locator('.mail-detail')).toBeVisible();
 
       // the tree: views, provider folders without those a view shows, one row per mailbox; the disabled one absent
-      await expect(page.locator('[data-section="views"] .tree-name')).toHaveText(['All Inbox', 'Starred', 'Sent', 'Archive', 'Spam', 'Trash']);
+      await expect(page.locator('[data-section="views"] .tree-name')).toHaveText(['Primary', 'All Inbox', 'Starred', 'Sent', 'Archive', 'Spam', 'Trash']);
       await expect(page.locator('[data-section="focus"] .tree-name')).toHaveText(['Important', 'Needs review']);
       await expect(page.locator('[data-section="focus"] [data-badge="view"]')).toHaveText(['View', 'View']);
       await expect(page.locator('[data-section="accounts"] .tree-mailbox-name')).toHaveText(['gmail', 'fastmail']);

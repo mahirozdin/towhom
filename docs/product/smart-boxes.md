@@ -1,6 +1,6 @@
 # Smart boxes and views
 
-> Last updated: 2026-12-29 — P24.07, P24.06, P24.01, P24.00, P22.02, P21.11
+> Last updated: 2026-12-30 — P26.01, P24.07, P24.06, P24.01, P24.00, P22.02, P21.11
 > Source: blueprint §4.1–§4.4 · Owner of: virtual boxes vs provider folders, box groups, classification taxonomy as the user sees it, importance policy and natural-language custom boxes
 
 The model that answers every question on this page: [decision engine](../architecture/decision-engine.md) (I-05). Storage of model outputs, overrides and box definitions: [data model](../architecture/data-model.md).
@@ -43,15 +43,17 @@ Owner decision KR41: the Smart group has one box for each of the decision model'
   only in the Screener): Important unread, Needs review, Action Required, Awaiting Reply, Possibly missed (default
   window), All Inbox unread, and unread mail per Smart box. A Smart box lists `listInbox({view: 'category_<label>'})`,
   so each count equals what its list shows. The unread mail of the shared Archive, Spam and Trash (P24.01) is outside that scope and comes
-  from a second statement of the same step. Provider folder counts (System) come from the folder list.
+  from a second statement of the same step. So does the unread mail of **Primary** (P26.01): its list and its number take the one condition
+  `IN_PRIMARY` ([ADR-0037](../adr/0037-user-folders-and-filters.md#primary-pins-and-limits)) through the same `inboxWhere`, with the Screener and without what a live snooze hides; the account
+  filter narrows the list only. Provider folder counts (System) come from the folder list.
 - **Tree:** `apps/client/src/features/mail/MailboxTree.tsx` shows Focus (the views), Smart (only once some message in
   scope has decided categories: never a guessed threshold, never an empty group), Library (Custom boxes, opening the
   custom boxes section of the signed-in mail area) and System. Of System, Archive, Spam and Trash are one row each over all
-  mailboxes, among the views at the top (P24.06); the other provider folders stand under "Folders in your accounts", one row for the same
+  mailboxes, among the views at the top (P24.06), where Primary stands first and All Inbox second (P26.01); the other provider folders stand under "Folders in your accounts", one row for the same
   folder of several mailboxes (P24.07). Hide / rename /
   reorder of the built-in boxes, Attachments and Contacts in Library (their explorers have no app entry yet) and the
   Scheduled / Snoozed system views are not built yet.
-- **Tests:** `apps/client/tests/box-groups.test.tsx`, `apps/client/e2e/boxes.spec.ts` (box groups),
+- **Tests:** `apps/client/tests/box-groups.test.tsx`, `apps/client/tests/primary-view.test.ts`, `apps/client/e2e/boxes.spec.ts` (box groups),
   `backend/crates/decision-engine/tests/calibration.rs`, `backend/crates/service/tests/classification_sync.rs`.
 
 <sub>Blueprint §4.1</sub>

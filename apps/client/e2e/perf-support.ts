@@ -5,6 +5,7 @@
 // (perf-electron.spec.ts), all four in verify:smoke (playwright.perf.config.ts). Each metric is the p95 of its samples
 // (nearest rank) after two warm-up runs:
 //   list        click a mailbox view or folder → the frame in which its newest rows are in the DOM          ≤ 50 ms
+//   primary     as list, for Primary with 70 % of the mail in eight pinned folders (P26.01)                ≤ 50 ms
 //   starred     as list, for the view Starred with 100 starred messages among 100,000 (P22.03): recorded, without a verdict
 //   archive, gmailArchive   the store's answer with the first page of the shared Archive, 100 archived among 100,000, with an archive folder and
 //               with Gmail's labels; and `boxCounts` of the same stores (P24.01): recorded, without a verdict
@@ -102,7 +103,7 @@ export const BENCH: BenchConfig = { listRuns: 20, openRuns: 24, searchRuns: 20, 
  * Runs every scenario inside the page (no protocol round trip in a measurement) and returns the raw samples.
  * Self-contained: Playwright serializes it into the page.
  */
-export function pageBench(cfg: BenchConfig): Promise<Samples & { starred: number[]; searchHits: number[]; calibration: number[] }> {
+export function pageBench(cfg: BenchConfig & { primaryNewest: string }): Promise<Samples & { starred: number[]; searchHits: number[]; calibration: number[] }> {
   const WARMUP = 2;
   const $ = <T extends Element = HTMLElement>(sel: string) => {
     const el = document.querySelector<T>(sel);
@@ -163,7 +164,7 @@ export function pageBench(cfg: BenchConfig): Promise<Samples & { starred: number
 
   return (async () => {
     const out = { list: [] as number[], openCached: [] as number[], openHtml: [] as number[], searchSimple: [] as number[],
-      searchComplex: [] as number[], frame: [] as number[], starred: [] as number[], searchHits: [] as number[], calibration: [] as number[] };
+      searchComplex: [] as number[], frame: [] as number[], primary: [] as number[], starred: [] as number[], searchHits: [] as number[], calibration: [] as number[] };
     calibrate(out.calibration);
 
     // list: Archive (newest p9) ↔ All Inbox / Important (newest p0), so every switch changes rows. Inbox and Archive of one
@@ -186,6 +187,20 @@ export function pageBench(cfg: BenchConfig): Promise<Samples & { starred: number
       keep(out.starred, i, await timeUntil(() => $<HTMLButtonElement>('[data-view="starred"]').click(), () => firstRow() === 'p500' && listReady(), 'list starred'));
       await settle();
     }
+
+    // Primary can begin with the newest row of All Inbox: Archive stands between the two, so that each switch is seen
+    const throughArchive = async () => {
+      $<HTMLButtonElement>('[data-view="archive"]').click();
+      for (let n = 0; n < 600 && !(firstRow() === 'p9' && listReady()); n++) await nextFrame();
+      await settle();
+    };
+    for (let i = 0; i < cfg.listRuns + WARMUP; i++) {
+      await throughArchive();
+      const btn = $<HTMLButtonElement>('[data-view="primary"]');
+      keep(out.primary, i, await timeUntil(() => btn.click(), () => btn.getAttribute('aria-current') === 'page' && firstRow() === cfg.primaryNewest && listReady(), 'list primary'));
+      await settle();
+    }
+    await throughArchive();
 
     calibrate(out.calibration);
     // open: All Inbox; even messages < 400 have a cached body, odd ones are fetched as HTML (archived ones are not listed). The row is scrolled to the top
@@ -364,7 +379,10 @@ export async function runBench(page: Page, surface: string, runtime: string, url
   const opts = { enforceBudget: process.env['PERF_ENFORCE_BUDGET'] === '1', requireBaseline: gate && !recordBaseline };
   const base = gate && !recordBaseline ? baselines[surface] : undefined;
   const measure = async () => {
-    const bench = await page.evaluate(pageBench, BENCH);
+    const { newest, pinned } = await page.evaluate(() => (globalThis as unknown as { __towhomE2E: { primaryFacts(): Promise<{ newest: string | null; pinned: number }> } }).__towhomE2E.primaryFacts());
+    expect(newest, 'the newest message of Primary').not.toBeNull();
+    if (ROWS === GATE_ROWS) expect(Math.round((pinned / ROWS) * 100), 'percent of the mail in pinned folders').toBe(70);
+    const bench = await page.evaluate(pageBench, { ...BENCH, primaryNewest: newest ?? '' });
     const own = await measureOwnFolders(page, BENCH.listRuns);
     const raw = { ...bench, ...own };
     const metrics = Object.fromEntries(METRICS.map((m) => [m, stats(raw[m])])) as Record<Metric, ReturnType<typeof stats>>;

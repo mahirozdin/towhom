@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Mailbox tree (P11.02, UX-02): the workspace sidebar. Two kinds of entries, never mixed
 // (docs/product/smart-boxes.md "Physical mailbox ≠ virtual box", I-07):
-//   - Views: computed by ToWhom from the local store (All Inbox; Important, Needs review, Action Required, Awaiting
+//   - Views: computed by ToWhom from the local store (Primary, All Inbox; Important, Needs review, Action Required, Awaiting
 //     Reply and Possibly missed with a decision model), shown in their own labelled sections, each marked "View";
 //   - Provider folders: one row for the folders of the same role or path over all mailboxes (`groupFolders`, P24.03), each
 //     marked "Provider folder" — a provider folder called "Important" stays one.
@@ -15,13 +15,14 @@
 // eye gets from place and icon (hints, kinds, the meaning of a number) is there as text for screen readers.
 // P24.06: Archive, Spam and Trash over all mailboxes stand there too, always (docs/development/folders/p24-shared-boxes.md).
 // P25.07: "Folders", the user's own (features/folders/FolderList.tsx), stand before those of the accounts.
+// P26.01: Primary, the inbox without what pinned folders took or the user moved away, stands first.
 // P24.07: "Folders in your accounts" folds; at the end each account is one row that says how it is connected and holds no folders.
 import { type ReactNode, useId } from 'react';
 import { AccountDot } from '../../design/controls/Avatar';
 import { useTooltip } from '../../design/controls/tooltip';
 import { Icon, type IconShape } from '../../design/Icon';
 import { chevronRight, circleAlert, triangleAlert } from '../../design/icons/entry';
-import { alarmClock, archive, calendarClock, chevronDown, clock, filePen, folder, inbox, mailX, octagonAlert, send, shieldAlert, star, trash2 } from '../../design/icons/mail';
+import { alarmClock, archive, calendarClock, chevronDown, clock, filePen, folder, inbox, mail, mailX, octagonAlert, send, shieldAlert, star, trash2 } from '../../design/icons/mail';
 import { useT } from '../../i18n/I18nProvider';
 import type { MessageKey } from '../../i18n';
 import type { ConnectionState, FolderRole } from '../../generated/api';
@@ -97,6 +98,7 @@ export function buildMailboxTree(
   const categories = classification ? box.categories ?? null : null;
   return {
     views: [
+      { view: 'primary', count: box.primaryUnread ?? 0 },
       { view: 'all', count: inboxUnread },
       // P22.03: over every mailbox; they have no count
       { view: 'starred', count: 0 },
@@ -129,7 +131,7 @@ export function buildMailboxTree(
 }
 
 /** The views that depend on the user or the provider; a decision model fills every other one (ADR-0030). */
-const WITHOUT_MODEL: ReadonlySet<InboxView> = new Set(['all', 'starred', 'sent', 'archive', 'junk', 'trash', 'screener', 'screened_out']);
+const WITHOUT_MODEL: ReadonlySet<InboxView> = new Set(['primary', 'all', 'starred', 'sent', 'archive', 'junk', 'trash', 'screener', 'screened_out']);
 export const needsModel = (view: InboxView): boolean => !WITHOUT_MODEL.has(view);
 
 export const sameSelection = (a: MailboxSelection | null, b: MailboxSelection): boolean =>
@@ -144,6 +146,7 @@ export const VIEW_TITLE: Record<InboxView, MessageKey> = {
   ...CATEGORY_TITLE,
   important: 'mail.unified.important',
   review: 'mail.unified.review',
+  primary: 'mail.tree.primary',
   all: 'mail.tree.all',
   starred: 'mail.tree.starred',
   sent: 'mail.tree.sent',
@@ -158,7 +161,7 @@ export const VIEW_TITLE: Record<InboxView, MessageKey> = {
 };
 
 export const VIEW_ICON: Partial<Record<InboxView, IconShape>> = {
-  starred: star, sent: send, archive, junk: octagonAlert, trash: trash2, screener: shieldAlert, screened_out: mailX,
+  primary: inbox, all: mail, starred: star, sent: send, archive, junk: octagonAlert, trash: trash2, screener: shieldAlert, screened_out: mailX,
 };
 
 export interface MailboxTreeProps {
@@ -288,6 +291,7 @@ export function MailboxTree({ tree, selected, openEntry = null, entries = NO_ENT
       {section('views', 'mail.unified.viewsLabel', true, 'mail.tree.viewsHint', (
         <>
           {list('unsent', true)}
+          {named('primary')}
           {named('all')}
           {named('starred')}
           {list('snoozed')}

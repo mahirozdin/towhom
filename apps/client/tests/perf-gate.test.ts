@@ -33,7 +33,7 @@ describe('percentile (nearest rank)', () => {
 describe('budgets', () => {
   it('match performance-budget.md', () => {
     expect(BUDGET_MS).toEqual({ list: 50, openCached: 100, openHtml: 100, searchSimple: 100, searchComplex: 300, frame: 16.7,
-      folderMany: 50, folderFew: 50, folderNone: 50, listWhileScan: 100 });
+      folderMany: 50, folderFew: 50, folderNone: 50, listWhileScan: 100, primary: 50 });
     expect([...METRICS]).toEqual(Object.keys(BUDGET_MS));
   });
 });
