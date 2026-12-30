@@ -10,7 +10,7 @@
 // `deliver(n)` puts n newer ones on top, as a sync does), and `density(name)` switches the density in place; P24.07 adds `labels=1` (40 folders
 // more, some with awkward names, and the third mailbox) and `textScale(n)`; P25.07 adds `folders=1` (three folders of the user, one of them with a
 // filter, and the offline source over them); P25.09 adds `folders=states` (one folder more for each state of its page) and `folders=public` (the
-// same on a public computer); P26.03 adds `folders=pinned` (eight pinned folders for the strip) and P26.04 `folders=ninth` (one more without a pin); P17.07 adds `commands=1` (the command layer: shortcuts, palette) for the keyboard-only journey of e2e/a11y.spec.ts.
+// same on a public computer); P26.03 adds `folders=pinned` (eight pinned folders for the strip) and P26.04 `folders=ninth` (one more without a pin); P26.06 adds `actions=1` (mail actions, whose notices stay, and the search); P17.07 adds `commands=1` (the command layer: shortcuts, palette) for the keyboard-only journey of e2e/a11y.spec.ts.
 import { StrictMode, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { MailWorkspace } from '../../src/features/mail/MailWorkspace';
@@ -220,6 +220,7 @@ Object.assign(globalThis, {
 
 const params = new URLSearchParams(globalThis.location.search);
 const locale: Locale = params.get('locale') === 'tr' ? 'tr' : 'en';
+const actions = params.get('actions') === '1' ? { actions: { noticeMs: 0 }, search: {} } : undefined;
 const commands = params.get('commands') === '1' ? { device: 'web' as const } : undefined;
 const choice = <T extends string>(name: string, allowed: readonly T[], fallback: T): T =>
   (allowed as readonly string[]).includes(params.get(name) ?? '') ? (params.get(name) as T) : fallback;
@@ -253,7 +254,7 @@ function Harness() {
         {ready ? <div className="signed-in"><div className="signed-in-mail" data-mail-section="mail"><MailWorkspace classification reopen={{ draftId, list, done: () => {
           setDraftId(null);
           setList(null);
-        } }} store={store} bodySource={unavailableBodySource} refreshKey={refreshKey} {...(commands ? { commands } : {})}
+        } }} store={store} bodySource={unavailableBodySource} refreshKey={refreshKey} {...(commands ? { commands } : {})} {...actions}
           {...(withReminders ? { reminders: REMINDERS } : {})}
           {...(withFolders ? { userFolders: FOLDERS } : {})}
           {...(withSenders ? { senders: SENDERS } : {})}

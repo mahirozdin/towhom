@@ -276,3 +276,18 @@ describe('what a pin kept away (P26.04)', () => {
     expect(await d.store.countFolderInPrimary('gone')).toBe(0);
   });
 });
+
+it('P26.06: mailSpots says for several messages at once which lists have them', async () => {
+  const d = await mailboxes(own('A', filterOf(S), 1, 1), own('B', filterOf(S, M), 2), own('C', EMPTY, 3));
+  await mail(d, {
+    s: { from: S }, m: { from: M }, x: { from: 'can@baska.example' }, hand: { from: S }, back: { from: S },
+    archived: { from: M, at: ['a-ar'] }, spam: { from: S, at: ['a-ju'] }, sent: { from: S, at: ['a-se'] },
+  });
+  await d.does(operation(place('C', 'hand'), place('primary', 'back')));
+  while ((await d.store.scanFolderChunk(500)).more);
+  expect(await d.store.mailSpots(['s', 'm', 'x', 'hand', 'back', 'archived', 'spam', 'sent', 'unknown'])).toEqual({
+    s: { primary: false, folders: ['A', 'B'] }, m: { primary: true, folders: ['B'] }, x: { primary: true, folders: [] }, hand: { primary: false, folders: ['C'] },
+    back: { primary: true, folders: [] }, archived: { primary: false, folders: ['B'] }, spam: { primary: false, folders: [] }, sent: { primary: false, folders: [] },
+  });
+  expect(await d.store.mailSpots([])).toEqual({});
+});

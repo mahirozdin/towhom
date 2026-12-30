@@ -7,6 +7,8 @@
 //     nothing serious, and the focus stays in the dialog and goes back to what opened it;
 //   * the page of a folder (P25.09, row 13): the filter is edited in place, widened and brought back with the focus on the same field, and the
 //     changes are read, all by keyboard; a low window scrolls to the foot;
+//   * a move to a folder (P26.06, rows 1, 15 and 19) by keyboard: the next row has the focus, the panel stands above the reply bar inside its pane,
+//     also at 1024 × 600 with text at 200 %, axe is clean with the menu and the panel, and J, E and / go on;
 //   * "Don't let in" is reached by keyboard and seen when its row has the focus.
 import AxeBuilder from '@axe-core/playwright';
 import { expect, type Page } from '@playwright/test';
@@ -97,6 +99,48 @@ export const SCENARIOS: Scenario[] = [
       expect(errors).toEqual([]);
     },
   },
+  ...(['en', 'tr'] as const).map((locale): Scenario => ({
+    name: `a move to a folder by keyboard in ${locale}: menu, panel, J, E and /, at 1440 and at 1024 × 600 with large text (P26.06)`,
+    run: async (page, url) => {
+      for (const [width, height, scale] of [[1440, 900, 1], [1024, 600, 2]] as const) {
+        await page.setViewportSize({ width, height });
+        const errors = await open(page, url(`?folders=1&actions=1&commands=1&locale=${locale}&textScale=${scale}${scale === 2 ? '&theme=dark' : ''}`));
+        const at = `${width} ${locale}`;
+        await page.locator('.inbox-row[data-message-id="a1"]').click();
+        await page.keyboard.press('v');
+        await expect(page.locator('.menu-search input')).toBeFocused();
+        await expect(page.locator('[data-folder-move="uf-2"]')).toBeVisible();
+        expect(await serious(page), `${at}, menu`).toEqual([]);
+        if (scale === 1) {
+          const menu = await page.locator('.menu-search').boundingBox();
+          expect([menu?.width, await page.locator('[data-folder-move]').evaluateAll((all) => all.map((x) => x.getBoundingClientRect().height))], at).toEqual([320, [34, 34, 34]]);
+        }
+        await page.keyboard.type('projeler');
+        await page.keyboard.press('Enter');
+        await expect(page.locator('.inbox-row[data-message-id="a1"]')).toHaveCount(0);
+        await expect(page.locator('.move-question-title')).toHaveText(locale === 'en' ? 'Moved to Projeler/2026 and out of Primary' : "Projeler/2026 klasörüne taşındı, Birincil'den çıktı");
+        await expect(page.locator('.inbox-row[data-message-id="a2"]')).toBeFocused();
+        await expect(page.locator('.reader-message[data-message-id="a2"]')).toBeAttached();
+        expect(await serious(page), `${at}, panel`).toEqual([]);
+        for (const s of ['.move-question-title', '[data-action="undo-move"]', '[data-action="move-question-close"]']) await expect(page.locator(s), `${at} ${s}`).toBeInViewport({ ratio: 1 });
+        const box = await page.evaluate(() => {
+          const of = (s: string) => document.querySelector(s)?.getBoundingClientRect() ?? new DOMRect();
+          const [panel, pane, bar] = [of('.move-question'), of('.mail-detail'), of('.reply-actions')];
+          const el = document.querySelector('.move-question');
+          return { width: Math.round(panel.width), end: Math.round(pane.right - panel.right), above: Math.round(bar.top - panel.bottom), inside: panel.top >= pane.top && panel.left >= pane.left, sideways: (el?.scrollWidth ?? 0) - (el?.clientWidth ?? 0) };
+        });
+        expect(box, at).toEqual({ width: scale === 1 ? 400 : box.width, end: 16, above: 16, inside: true, sideways: 0 });
+        await page.keyboard.press('j');
+        await expect(page.locator('.reader-message[data-message-id="a3"]')).toBeAttached();
+        await page.keyboard.press('e');
+        await expect(page.locator('.inbox-row[data-message-id="a3"]')).toHaveCount(0);
+        await page.keyboard.press('/');
+        await expect(page.locator('#mail-search-text')).toBeFocused();
+        await expect(page.locator('.move-question')).toHaveCount(1);
+        expect(errors).toEqual([]);
+      }
+    },
+  })),
   ...(['en', 'tr'] as const).map((locale, i): Scenario => ({
     name: `the page of a folder by keyboard in ${locale}: the filter in place, widened and back, the changes, at 1440, 1024 and 390 px (P25.09)`,
     run: async (page, url) => {

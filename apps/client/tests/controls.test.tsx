@@ -456,9 +456,9 @@ describe('the other controls', () => {
 });
 
 describe('icons', () => {
-  it('18 for the entry and 63 for the mail area, none in both', () => {
+  it('18 for the entry and 64 for the mail area, none in both', () => {
     const [a, b] = [Object.keys(entryIcons), Object.keys(mailIcons)];
-    expect([a.length, b.length]).toEqual([18, 63]);
+    expect([a.length, b.length]).toEqual([18, 64]);
     expect(a.filter((n) => b.includes(n))).toEqual([]);
   });
 
@@ -470,6 +470,6 @@ describe('icons', () => {
     expect(archive?.getAttribute('aria-hidden')).toBe('true');
     expect(archive?.childElementCount).toBeGreaterThan(0);
     const mirrored = Object.entries({ ...entryIcons, ...mailIcons }).filter(([, i]) => i.dir).map(([n]) => n).sort();
-    expect(mirrored).toEqual(['arrowLeft', 'chevronLeft', 'chevronRight', 'forward', 'logIn', 'logOut', 'reply', 'replyAll', 'send']);
+    expect(mirrored).toEqual(['arrowLeft', 'chevronLeft', 'chevronRight', 'forward', 'logIn', 'logOut', 'reply', 'replyAll', 'send', 'undo2']);
   });
 });

@@ -11,6 +11,7 @@
 //     adds time); it fails when the fresh run is over budget too. Any other failure fails at once;
 //   * undo cancels the pending action: the outbox no longer holds it and the message is back;
 //   * a move over three mailboxes (P24.04) is one action per mailbox, each to its own folder, within the same 50 ms;
+//   * a move to a folder of the user by V and Enter (P26.06) shows within the same 50 ms and queues nothing for a provider;
 //   * a batch across mailboxes is one action per mailbox; a message removed by sync meanwhile fails alone and the
 //     notice says how many changed and why the rest did not (partial success);
 //   * opening a message renders from the local cache without asking the backend; an uncached body shows a skeleton,
@@ -37,6 +38,7 @@ type Harness = {
   set(k: string, v: string): Promise<void>;
   bodyCalls(): string[];
   queued(): number;
+  folderOps(): Promise<{ state: string; op: { kind: string; changes?: unknown } }[]>;
 };
 const h = <T,>(page: Page, fn: (x: Harness) => T | Promise<T>) =>
   page.evaluate(`(${fn.toString()})(globalThis.__towhomE2E)`) as Promise<T>;
@@ -57,9 +59,9 @@ async function open(page: Page, url: string, rows = TWO): Promise<string[]> {
 
 /**
  * Time from a user action to the DOM showing its result, measured inside the page: `trigger` runs the action
- * (a click), `until` is a selector that must match (or, with `absent`, stop matching).
+ * (a click, or Enter in a field), `until` is a selector that must match (or, with `absent`, stop matching).
  */
-async function feedback(page: Page, trigger: { click: string }, until: string, absent = false): Promise<number> {
+async function feedback(page: Page, trigger: { click: string } | { enter: string }, until: string, absent = false): Promise<number> {
   const ms = await page.evaluate(([t, sel, gone]) => new Promise<number>((resolve, reject) => {
     const done = () => (document.querySelector(sel) === null) === gone;
     const t0 = performance.now();
@@ -73,7 +75,8 @@ async function feedback(page: Page, trigger: { click: string }, until: string, a
       mo.disconnect();
       reject(new Error(`no feedback for ${sel}`));
     }, 5000);
-    (document.querySelector(t.click) as HTMLElement).click();
+    if ('click' in t) (document.querySelector(t.click) as HTMLElement).click();
+    else document.querySelector(t.enter)?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true }));
   }), [trigger, until, absent] as const);
   test.info().annotations.push({ type: 'feedback-ms', description: `${until}: ${ms.toFixed(1)}` });
   return ms;
@@ -210,6 +213,32 @@ export const SCENARIOS: { name: string; timed?: true; run: (page: Page, url: Har
   await expect(notice.locator('[role="status"]')).toHaveText('Undone');
   await expect.poll(() => outbox(page)).toEqual([]);
   await expect.poll(() => rowIds(page)).toEqual(['b1', 'c1', 'a1', 'a2', 'a3', 'a4', 'b2']);
+  expect(errors).toEqual([]);
+} },
+
+{
+  name: 'move to a folder by V + Enter: the row leaves within 50 ms, the panel says where, Undo takes it back, no provider action (P26.06)',
+  timed: true,
+  run: async (page: Page, url: HarnessUrl) => {
+  const errors = await open(page, url('?markRead=manual&folders'));
+  await page.locator('.tree-item[data-view="primary"]').click();
+  await expect.poll(() => rowIds(page)).toEqual(TWO);
+  await withinBudget(async () => {
+    await page.locator('.inbox-row[data-message-id="a1"]').click();
+    await expect(page.locator('.workspace-reader .mail-actions')).toBeVisible();
+    await page.keyboard.press('v');
+    await page.keyboard.type('fat');
+    await expect(page.locator('.menu-search [role="option"][aria-selected="true"]')).toHaveText('Faturalar');
+  }, () => feedback(page, { enter: '.menu-search input' }, '.inbox-row[data-message-id="a1"]', true));
+  await expect(page.locator('.move-question-title')).toHaveText('Moved to Faturalar');
+  await expect(page.locator('.inbox-row[data-message-id="a2"]')).toBeFocused();
+  expect(await h(page, (x) => x.folderOps().then((all) => all.map((q) => [q.state, q.op.changes])))).toEqual([['held', [{ place: { messages: ['a1'], to: 'uf-1' } }]]]);
+  await page.locator('[data-action="undo-move"]').click();
+  await expect(page.locator('.move-question')).toHaveCount(0);
+  await expect(page.locator('.mail-notice [role="status"]')).toHaveText('Undone. 1 message is back where it was.');
+  await expect.poll(() => rowIds(page)).toEqual(TWO);
+  expect(await h(page, (x) => x.folderOps())).toEqual([]);
+  expect(await outbox(page)).toEqual([]);
   expect(errors).toEqual([]);
 } },
 

@@ -1,9 +1,9 @@
 # Folders, filters and Primary
 
-> Last updated: 2026-12-30 — P26.05, P26.04, P26.03, P26.02, P26.01, P25.09, P25.08, P25.07, P25.01, P24.00
+> Last updated: 2026-12-30 — P26.06, P26.05, P26.04, P26.03, P26.02, P26.01, P25.09, P25.08, P25.07, P25.01, P24.00
 > Source: owner decisions 2026-12-29 (KR46–KR51), [ADR-0037](../adr/0037-user-folders-and-filters.md), [ADR-0038](../adr/0038-gmail-tabs-as-provider-facts.md) · Owner of: folders of the user, filters, Primary, pins and the question after a move: their meaning, scenarios and texts
 
-**Status: folders and filters are built (P25), and Primary as list, number and start view with the notifications by place (P26.01, P26.02) the strip with its keys (P26.03) and pinning (P26.04); moving by hand is not (P26), only its queue with the undo and the notices of a refusal (P26.05).** Phases P24–P27 build it. The sidebar has folders since P25.07 ([UX](ux.md), UX-02): make, rename, icon and color, order, delete, open. The filter is written in an editor that shows what comes in and goes out before it is saved (P25.08). The folder has its page with the filter, its states and its changes (P25.09). There is no move by hand yet (P26) and no "Why here?" (P27). Where data lives, where membership is computed,
+**Status: folders and filters are built (P25), and Primary as list, number and start view with the notifications by place (P26.01, P26.02), the strip with its keys (P26.03) and pinning (P26.04). A message is moved once by keyboard and button (P26.05, P26.06); the permanent choice, dragging and the sheets of a phone are not built (P26).** Phases P24–P27 build it. The sidebar has folders since P25.07 ([UX](ux.md), UX-02): make, rename, icon and color, order, delete, open. The filter is written in an editor that shows what comes in and goes out before it is saved (P25.08). The folder has its page with the filter, its states and its changes (P25.09). There is no "Why here?" yet (P27). Where data lives, where membership is computed,
 how undo works and all limits are in [ADR-0037](../adr/0037-user-folders-and-filters.md). Values marked [PROPOSED] can change without a new decision.
 
 ## The rule in three sentences
@@ -330,6 +330,8 @@ Every text in English and Turkish (I-14). The word is **filter / filtre**; the u
 | Title, 2 | Moved to {target} and out of Primary · Undo | {target} klasörüne taşındı, Birincil'den çıktı · Geri al |
 | Title, 5 | Moved to Primary · Undo | Birincil'e alındı · Geri al |
 | Title, 11 | {count} messages moved to {target} · Undo | {count} ileti {target} klasörüne taşındı · Geri al |
+| Title, several to Primary [PROPOSED] | {count} messages moved to Primary | {count} ileti Birincil'e alındı |
+| Several, in the card [PROPOSED] | {count} messages from {senders} senders | {senders} göndericiden {count} ileti |
 | Left a third folder too | Also removed from {folder} | {folder} klasöründen de çıktı |
 | Question | What about the next ones? | Bundan sonra gelenler ne olsun? |
 | Choice, once | Only this message · Only these {count} messages | Yalnız bu ileti · Yalnız bu {count} ileti |
@@ -363,6 +365,7 @@ Every text in English and Turkish (I-14). The word is **filter / filtre**; the u
 | Refused, several messages; another reason | … {count} messages are back where they were. · The text "Filter full", or "The server did not accept it.", in place of the first sentence | … {count} ileti yerine döndü. · İlk cümlenin yerine "Filtre doldu" ya da "Sunucu bunu kabul etmedi." metni |
 | Spam, 12b | Move it out of Spam first. · Move it out of Trash first. | Önce Spam'den çıkarın. · Önce Çöp Kutusu'ndan çıkarın. |
 | Archived → Primary | This message is archived. · Move to inbox | Bu ileti arşivde. · Gelen kutusuna taşı |
+| Not in the inbox → Primary: in a folder of the provider; several, not all in the inbox [PROPOSED] | This message is not in the inbox. · Some of these messages are not in the inbox. | Bu ileti gelen kutusunda değil. · Bu iletilerin bazıları gelen kutusunda değil. |
 | Move menu | Move to folder · Find a folder · Recently used · Other folders · New folder · Moves in your account | Klasöre taşı · Klasör ara · Son kullanılanlar · Diğer klasörler · Yeni klasör · Hesabınızda taşınır |
 | While dragging | {count} messages · Drop in {target} | {count} ileti · {target} klasörüne bırak |
 | Palette | Make this move permanent · Go to {folder} | Bu taşımayı kalıcı yap · {folder} klasörüne git |

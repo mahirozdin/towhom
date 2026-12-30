@@ -15,7 +15,7 @@ import type { StoredMessage } from '../../store/localStore';
 import type { MailboxFolder } from '../../store/mailboxes';
 import type { CommandId } from '../commands/shortcuts';
 import { roleNames } from './folderNames';
-import { FolderList, MoveMenu, type MoveMenuControl } from './MoveMenu';
+import { FolderList, MoveMenu, type MoveMenuControl, type OwnMoves } from './MoveMenu';
 import { ReminderMenu, type ReminderMenuControl } from '../reminders/Reminders';
 import type { MessageTools } from './messageTools';
 import { useLeaveAfter } from '../shell/useLeaveAfter';
@@ -27,7 +27,7 @@ import {
 /** How much of the reader's bar has room (p22-design.md, P22.04a): what does not stand in it comes first in its More menu. */
 export type BarSize = 'full' | 'short' | 'phone';
 
-export interface ActionBarProps {
+export interface ActionBarProps extends OwnMoves {
   /** The open message. */
   message: StoredMessage;
   size: BarSize;
@@ -36,6 +36,8 @@ export interface ActionBarProps {
   /** Omitted = nothing can be changed here (a message this device does not hold, a workspace that only reads). */
   onAction?: ((request: ActionRequest) => void) | undefined;
   move: MoveMenuControl;
+  /** The mailboxes, by address. */
+  accounts?: MoveNames['accounts'];
   /** Omitted = nothing can be snoozed or followed up here. */
   reminders?: ReminderMenuControl | undefined;
   /** What the message offers itself; null while its text is not there. */
@@ -93,7 +95,7 @@ function LeaveButton({ kind, targets, folders, onAction, keys }: {
 }
 
 /** The one bar over the open message: each action stands in it or in its More menu, never in both (P22.04). */
-export function ActionBar({ message, size, folders, onAction, move, reminders, tools, onPrevious, onNext, onBack, keysOf, children }: ActionBarProps) {
+export function ActionBar({ message, size, folders, onAction, move, ownTargets, onMoveTo, accounts = [], reminders, tools, onPrevious, onNext, onBack, keysOf, children }: ActionBarProps) {
   const t = useT();
   const more = useRef<HTMLButtonElement>(null);
   const snooze = useRef<HTMLButtonElement>(null);
@@ -136,7 +138,7 @@ export function ActionBar({ message, size, folders, onAction, move, reminders, t
           <>
             <LeaveButton kind="archive" targets={targets} folders={folders} onAction={act} keys={withKeys('mail.archive')} />
             <LeaveButton kind="trash" targets={targets} folders={folders} onAction={act} keys={withKeys('mail.trash')} />
-            <MoveMenu folders={moveTo} control={move} keys={keysOf('mail.move')} notIn={() => ''} onMove={(to) => act({ kind: 'move', targets: to.targets })} />
+            <MoveMenu folders={moveTo} ownTargets={ownTargets} onMoveTo={onMoveTo} accounts={accounts} control={move} keys={keysOf('mail.move')} notIn={() => ''} onMove={(to) => act({ kind: 'move', targets: to.targets })} />
             {reminders ? (
               <span className="menu-layer">
                 <IconButton ref={snooze} icon={alarmClock} data-action="snooze" label={t('reminders.action.snooze')} {...withKeys('mail.snooze')}
@@ -173,7 +175,7 @@ export function ActionBar({ message, size, folders, onAction, move, reminders, t
   );
 }
 
-export interface BulkBarProps {
+export interface BulkBarProps extends OwnMoves {
   /** The ticked messages. */
   targets: readonly StoredMessage[];
   folders: readonly MailboxFolder[];
@@ -194,7 +196,7 @@ export interface BulkBarProps {
 }
 
 /** The bar over ticked rows; it stands in place of the list head (P22.03). */
-export function BulkBar({ targets, folders, accounts, wide, narrow, onAction, onClear, onSnooze, reminders, move, keysOf }: BulkBarProps) {
+export function BulkBar({ targets, folders, accounts, wide, narrow, onAction, onClear, onSnooze, reminders, move, ownTargets, onMoveTo, keysOf }: BulkBarProps) {
   const t = useT();
   const locale = useLocale();
   const more = useRef<HTMLButtonElement>(null);
@@ -208,8 +210,10 @@ export function BulkBar({ targets, folders, accounts, wide, narrow, onAction, on
     accounts: new Intl.ListFormat(locale, { type: 'conjunction' }).format(ids.map((id) => accounts.find((a) => a.accountId === id)?.address ?? id)),
   });
   const withKeys = keysProps(keysOf);
+  const moves = { folders: moveTo, ownTargets, onMoveTo, accounts, onMove, notIn };
+  const canMove = moveTo.length + (ownTargets?.length ?? 0) > 0;
   const entries = [
-    ...(!wide && moveTo.length > 0 ? [item('move', t('mail.actions.move'), folderInput, () => move.onOpen(true), withKeys('mail.move'))] : []),
+    ...(!wide && canMove ? [item('move', t('mail.actions.move'), folderInput, () => move.onOpen(true), withKeys('mail.move'))] : []),
     item(allFlagged ? 'unstar' : 'star', allFlagged ? t('mail.actions.unstar') : t('mail.actions.star'), star, () => onAction({ kind: 'set_flagged', value: !allFlagged }), withKeys('mail.star')),
     ...(spam ? [item(spam.request.spam ? 'spam' : 'not-spam', t(spam.request.spam ? 'mail.actions.spam' : 'mail.actions.notSpam'), octagonAlert, () => onAction(spam.request),
       spam.missing.length === 0 ? {} : { disabled: true, detail: notIn(spam.missing) })] : []),
@@ -226,11 +230,11 @@ export function BulkBar({ targets, folders, accounts, wide, narrow, onAction, on
       <LeaveButton kind="trash" targets={targets} folders={folders} onAction={onAction} keys={withKeys('mail.trash')} />
       <IconButton icon={allSeen ? mail : mailOpen} data-action={allSeen ? 'unread' : 'read'} label={allSeen ? t('mail.actions.unread') : t('mail.actions.read')} tooltip="end"
         onClick={() => onAction({ kind: 'set_read', value: !allSeen })} />
-      {wide ? <MoveMenu folders={moveTo} control={move} keys={keysOf('mail.move')} onMove={onMove} notIn={notIn} /> : null}
+      {wide ? <MoveMenu {...moves} control={move} keys={keysOf('mail.move')} /> : null}
       <span className="menu-layer">
         <IconButton ref={more} icon={ellipsis} data-action="more" label={t('mail.actions.more')} tooltip="end" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)} />
         <Menu open={open} onClose={() => setOpen(false)} opener={more} label={t('mail.actions.more')} entries={entries} placement="end" />
-        {wide ? null : <FolderList open={move.open && moveTo.length > 0} opener={more} folders={moveTo} onClose={() => move.onOpen(false)} onMove={onMove} notIn={notIn} />}
+        {wide ? null : <FolderList {...moves} open={move.open && canMove} opener={more} onClose={() => move.onOpen(false)} />}
         {reminders && reminders.kind !== null ? <ReminderMenu control={reminders} opener={more} /> : null}
       </span>
     </div>

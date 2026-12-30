@@ -50,6 +50,14 @@ export interface MailPlace {
   readonly settled: boolean;
 }
 
+/** In which lists a message is now, for a move by hand (P26.06). */
+export interface MailSpot {
+  /** The list of Primary has it. */
+  readonly primary: boolean;
+  /** The user's folders whose list has it, in their order. */
+  readonly folders: readonly string[];
+}
+
 /** One step of the scan. */
 export interface ScanChunk {
   /** Something is left to do. */
@@ -278,14 +286,27 @@ export function foldersOfPage(db: SqlDb, rows: readonly number[]): Map<number, I
     .map(([id, placed, folders]) => [Number(id), { byHand: placed === 1, folders: placed === 1 || folders === null ? [] : String(folders).split(',') }]));
 }
 
-/** The user's folders that have the message, by the clause of their lists, and whether a filter still waits for a part of it. */
-export function foldersOfMessage(db: SqlDb, messageId: string, filters: readonly FolderFilter[], screenerSince: string | null): Omit<MailPlace, 'primary'> {
+/** `[message ID, folder, its notification switch]` for these messages, by the clause of the folders' lists and in their order. */
+function listedIn(db: SqlDb, messageIds: readonly string[], screenerSince: string | null): { messageId: string; folderId: string; notify: boolean }[] {
   const shown = shownWhere(screenerSince, undefined);
-  const folders = db.selectArrays(`SELECT u.folder_id, u.notify FROM messages m LEFT JOIN message_overlay o ON o.message = m.id CROSS JOIN user_folders u
-    WHERE m.message_id = ? AND u.shown = 1 AND CASE WHEN ${PLACED}
+  return db.selectArrays(`SELECT m.message_id, u.folder_id, u.notify FROM messages m LEFT JOIN message_overlay o ON o.message = m.id CROSS JOIN user_folders u
+    WHERE m.message_id IN (SELECT value FROM json_each(?)) AND u.shown = 1 AND CASE WHEN ${PLACED}
       THEN EXISTS (SELECT 1 FROM folder_placements p WHERE p.message = m.id AND p.placed = 1 AND p.folder_id = u.folder_id)
       ELSE EXISTS (SELECT 1 FROM folder_matches f WHERE f.message = m.id AND f.folder_id = u.folder_id) END
-    AND ${shown.sql} ORDER BY u.position`, [messageId, ...shown.bind]).map(([id, notify]) => ({ folderId: String(id), notify: Number(notify) === 1 }));
+    AND ${shown.sql} ORDER BY u.position`, [JSON.stringify(messageIds), ...shown.bind])
+    .map(([messageId, folderId, notify]) => ({ messageId: String(messageId), folderId: String(folderId), notify: Number(notify) === 1 }));
+}
+
+/** The user's folders that have each of these messages. */
+export function foldersOfMessages(db: SqlDb, messageIds: readonly string[], screenerSince: string | null): Map<string, string[]> {
+  const found = new Map<string, string[]>();
+  for (const { messageId, folderId } of listedIn(db, messageIds, screenerSince)) found.set(messageId, [...found.get(messageId) ?? [], folderId]);
+  return found;
+}
+
+/** The user's folders that have the message, by the clause of their lists, and whether a filter still waits for a part of it. */
+export function foldersOfMessage(db: SqlDb, messageId: string, filters: readonly FolderFilter[], screenerSince: string | null): Omit<MailPlace, 'primary'> {
+  const folders = listedIn(db, [messageId], screenerSince).map(({ folderId, notify }) => ({ folderId, notify }));
   const waits = filters.some(asksForAttachments) ? `${NO_HEADERS}, ${NO_PREVIEW}` : NO_HEADERS;
   const settled = filters.length === 0
     || db.selectValue(`SELECT 1 FROM messages m WHERE m.message_id = ? AND m.envelope_state IN (${waits}) AND NOT ${PLACED}`, [messageId]) === undefined;

@@ -57,8 +57,8 @@ import {
 import { parseMailbox } from '../reader/sender';
 import { evaluate, mailFacts } from './folderFilter';
 import {
-  type FolderFilter, type FolderScanProgress, type HiddenMail, type InUserFolders, type MailPlace, type PreviewChunk, type PreviewRow, type ScanChunk, type UserFolderQuery, PREVIEW_ROWS, asksForAttachments, filterChangedTx, folderFilter,
-  PLACED, foldersOfMail, foldersOfMessage, foldersOfPage, hasFilter, mailArrives, messagesInFolder, nextScanStep, previewOf, previewStep, scanProgress, unreadByFolder, userFolderPage, writeMatchesTx, writeScanStepTx,
+  type FolderFilter, type FolderScanProgress, type HiddenMail, type InUserFolders, type MailPlace, type MailSpot, type PreviewChunk, type PreviewRow, type ScanChunk, type UserFolderQuery, PREVIEW_ROWS, asksForAttachments, filterChangedTx, folderFilter,
+  PLACED, foldersOfMail, foldersOfMessage, foldersOfMessages, foldersOfPage, hasFilter, mailArrives, messagesInFolder, nextScanStep, previewOf, previewStep, scanProgress, unreadByFolder, userFolderPage, writeMatchesTx, writeScanStepTx,
 } from './folderMembers';
 import {
   type EnqueuedFolderOp, type FolderOp, type FolderOpOutcome, type FolderOpState, type Folders, type QueuedFolderOp, type SealedOp, type UndoneMessages, type UserFolderView,
@@ -1494,6 +1494,20 @@ export class LocalStore {
       const { where, bind } = inboxWhere({}, 'primary', since);
       const primary = this.db.selectValue(`SELECT 1 FROM ${MSG_FROM} WHERE m.message_id = ? AND ${where}`, [messageId, ...bind]) !== undefined;
       return { primary, ...foldersOfMessage(this.db, messageId, await this.readFilters(), since) };
+    });
+  }
+
+  /** The same for the messages of a move by hand (P26.06): what the Move menu offers for them, and where a move took them from. One that is gone has no entry. */
+  mailSpots(messageIds: readonly string[]): Promise<Record<string, MailSpot>> {
+    return this.serial(async () => {
+      const { since } = await this.readScreener();
+      const ids = JSON.stringify(messageIds);
+      const { where, bind } = inboxWhere({}, 'primary', since);
+      const read = (sql: string, more: readonly SqlValue[] = []) => this.db.selectArrays(sql, [ids, ...more]).map(([id]) => String(id));
+      const primary = new Set(read(`SELECT m.message_id FROM ${MSG_FROM} WHERE m.message_id IN (SELECT value FROM json_each(?)) AND ${where}`, bind));
+      const folders = foldersOfMessages(this.db, messageIds, since);
+      return Object.fromEntries(read('SELECT message_id FROM messages WHERE message_id IN (SELECT value FROM json_each(?))')
+        .map((id) => [id, { primary: primary.has(id), folders: folders.get(id) ?? [] }]));
     });
   }
 

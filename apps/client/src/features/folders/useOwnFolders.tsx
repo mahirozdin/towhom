@@ -72,6 +72,8 @@ export interface OwnFolders {
   slot(el: HTMLElement | null): void;
   /** Another number: the editor of the page closed. */
   turn: number;
+  /** The server takes moves by hand. */
+  movable: boolean;
 }
 
 /** `folder` null: a new one. `kept`: its saved filters that wait for the user's answer. */
@@ -296,7 +298,7 @@ export function useOwnFolders(o: OwnFoldersOptions): OwnFolders {
     </>
   );
   return {
-    list, items, scanning, commands, read, dialog, turn, slot: setSlot, editing: frame === 'place', temporary: source?.temporary ?? false,
+    list, items, scanning, commands, read, dialog, turn, movable: offer?.changes.includes('place') === true, slot: setSlot, editing: frame === 'place', temporary: source?.temporary ?? false,
     count: numbers.count !== null && numbers.count.folder === o.currentId ? numbers.count.n : null, editHere: (folder) => void openFilter(folder, true),
   };
 }

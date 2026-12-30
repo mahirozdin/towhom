@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // A menu that is narrowed by typing: a combobox over a listbox. The focus stays in the field; the arrow keys move the
-// active option and Enter takes it. An option that is off is found and read, but neither the arrows nor Enter reach it (P24.04).
+// active option and Enter takes it. An option that is off is found and read, but neither the arrows nor Enter reach it (P24.04). Options can
+// stand in groups with a heading (P26.06).
 import { type KeyboardEvent, type RefObject, useId, useLayoutEffect, useRef, useState } from 'react';
 import { filterByText } from '../../i18n/match';
 import { useBack } from '../back';
@@ -14,6 +15,10 @@ export interface SearchOption {
   keywords?: readonly string[];
   hint?: string;
   icon?: IconShape;
+  /** The colour of the icon, 0 to 6 (`.folder-ink`). */
+  ink?: number;
+  /** The heading it stands under, as text; options of one group follow each other. `line`: a line over the heading. */
+  group?: { label: string; line?: boolean };
   /** It is in the list and cannot be chosen; its hint says why. */
   disabled?: boolean;
   /** Hooks for tests, on the option. */
@@ -45,7 +50,10 @@ function SearchPanel({ onClose, opener, label, placeholder, empty, options, onSe
   const field = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState('');
   const [active, setActive] = useState(0);
-  const shown = filterByText(options, query);
+  const found = filterByText(options, query);
+  // the groups keep their order, the closest match is first in each
+  const groups = [...new Map(options.map((o) => [o.group?.label, o.group])).values()];
+  const shown = groups.length < 2 ? found : groups.flatMap((g) => found.filter((o) => o.group?.label === g?.label));
   /** The options that can be chosen, by their place in the list. */
   const on = shown.flatMap((o, i) => (o.disabled ? [] : [i]));
   const at = Math.min(active, on.length - 1);
@@ -86,6 +94,14 @@ function SearchPanel({ onClose, opener, label, placeholder, empty, options, onSe
     }
   };
 
+  const row = (o: SearchOption, i: number) => (
+    // the mouse picks here; the keyboard drives the list from the field (aria-activedescendant)
+    <li key={o.key} id={optionId(i)} role="option" aria-selected={i === index} className="menu-item" data-option={o.key} {...(o.disabled ? { 'aria-disabled': true } : {})} {...o.data}
+      onMouseDown={(e) => e.preventDefault()} onClick={() => choose(o)}>
+      {o.icon ? o.ink === undefined ? <Icon of={o.icon} /> : <span className="folder-ink" data-ink={o.ink}><Icon of={o.icon} /></span> : null}
+      <span className="menu-text" dir="auto" title={o.label}>{o.label}{o.hint ? <small>{o.hint}</small> : null}</span>
+    </li>
+  );
   return (
     <div ref={panel} className={`menu menu-search${placementClass(placement)}`} data-menu-open="">
       <input ref={field} type="text" role="combobox" className="input" value={query} dir="auto" autoComplete="off" placeholder={placeholder}
@@ -95,15 +111,16 @@ function SearchPanel({ onClose, opener, label, placeholder, empty, options, onSe
           setQuery(e.currentTarget.value);
           setActive(0);
         }} onKeyDown={onKeyDown} />
-      <ul id={`${id}-list`} role="listbox" aria-label={label}>
-        {shown.map((o, i) => (
-          // the mouse picks here; the keyboard drives the list from the field (aria-activedescendant)
-          <li key={o.key} id={optionId(i)} role="option" aria-selected={i === index} className="menu-item" data-option={o.key} {...(o.disabled ? { 'aria-disabled': true } : {})} {...o.data}
-            onMouseDown={(e) => e.preventDefault()} onClick={() => choose(o)}>
-            {o.icon ? <Icon of={o.icon} /> : null}
-            <span className="menu-text" dir="auto" title={o.label}>{o.label}{o.hint ? <small>{o.hint}</small> : null}</span>
-          </li>
-        ))}
+      <ul id={`${id}-list`} role="listbox" aria-label={label} {...(groups.some((g) => g) ? { 'data-grouped': '' } : {})}>
+        {groups.map((g, n) => {
+          const rows = shown.flatMap((o, i) => (o.group?.label === g?.label ? [row(o, i)] : []));
+          return !g ? rows : rows.length === 0 ? null : (
+            <li key={`group:${g.label}`} role="group" aria-labelledby={`${id}-group-${n}`} {...(g.line ? { 'data-line': '' } : {})}>
+              <p id={`${id}-group-${n}`} className="menu-group">{g.label}</p>
+              <ul role="none">{rows}</ul>
+            </li>
+          );
+        })}
       </ul>
       {shown.length === 0 ? <p className="menu-empty" role="status">{empty}</p> : null}
     </div>

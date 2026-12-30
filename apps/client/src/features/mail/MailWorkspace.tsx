@@ -64,6 +64,9 @@
 // P25.09: a folder has a page: its filter under the title, which turns into the editor in place of the line and the list; its states;
 // and in its rows the other folders that have the message, or that the user put it there.
 // P26.03: Primary and the pinned folders stand in a strip over list and reader (FolderStrip.tsx), with the keys 1 to 9; on a phone over the list.
+// P26.06: a message goes to a folder of the user through the Move menu (`moveToFolder`). That is an operation of the folders and no mail action:
+// it has its own queue and no command to the provider (I-07). One panel says what moved (MoveQuestion.tsx); it stands at the end of the reader
+// pane, or of the list while a composer is there.
 // P17.07 (accessibility audit): the keyboard focus is never dropped. When the focused element leaves the tree (a view
 // switched by a shortcut or the palette, an archived row), the focus moves to the heading of the list pane, so a
 // keyboard or screen-reader user stays in the workspace instead of restarting from the top of the document.
@@ -107,10 +110,14 @@ import { type AttachmentLister, knownOriginal, loadReplyContext } from './replyC
 import { counted } from '../folders/counts';
 import { FilterLine } from '../folders/FilterLine';
 import { FolderStrip } from '../folders/FolderStrip';
+import { leavesPlace } from '../folders/folderMoves';
+import { MoveQuestion } from '../folders/MoveQuestion';
+import { useFolderMoves } from '../folders/useFolderMoves';
 import { FolderInk, FolderPageMenu } from '../folders/FolderHead';
 import { useLasting } from '../folders/useLasting';
 import { useOwnFolders } from '../folders/useOwnFolders';
 import { folderShape } from '../folders/folderLook';
+import { PRIMARY as PRIMARY_PLACE } from '../../store/folderOperations';
 import type { UserFolderView } from '../../store/userFolders';
 import type { UserFolderSource } from '../../sync/userFolders';
 import { ActionBar, BulkBar } from './MailActions';
@@ -1423,6 +1430,8 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
       if (!quiet) notices.settled(request, saved);
     }), () => settle([], () => undefined));
   };
+  /** P22.02: which bar has its folder menu open: over the list for ticked messages, else over the open one. */
+  const [moveAt, setMoveAt] = useState<'list' | 'reader' | null>(null);
   /** The open message is a copy: after an undo or a move it takes the flags and folders the store has now. */
   const showStored = (ids: readonly string[]) => {
     if (openId === undefined || !ids.includes(openId)) return;
@@ -1502,6 +1511,39 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     const row = [...(workspaceRoot.current?.querySelectorAll<HTMLElement>('.inbox-row') ?? [])].find((r) => r.dataset.messageId === want.messageId);
     (row ?? (want.orList ? listHeading.current : null))?.focus();
   });
+  /** P26.06: the list on screen when it is Primary or a folder of the user: only from there a move to a folder takes a row. */
+  const placeList = searching || entry !== null ? null : inPrimary ? PRIMARY_PLACE : ownFolder?.folderId ?? null;
+  const moves = useFolderMoves({
+    source: actions && own.movable ? userFolders ?? null : null, store, notices, own: own.list, folders, listed: placeList, version: `${refreshKey ?? ''} ${metaKey}`,
+    asking: moveAt === null ? null : moveAt === 'list' ? state.items.filter((m) => selected.has(m.messageId)) : open ? [open] : [],
+  });
+  /** A move to a folder of the user, or to Primary: as `act` the rows leave in this event, and everything else follows. */
+  const moveToFolder = (target: string, asked: readonly StoredMessage[]) => {
+    const targets = moves.taken(asked.filter((m) => !layer.get(m.messageId)?.hide), target);
+    if (targets.length === 0) return;
+    const token = ++tokens.current;
+    const ids = new Set(targets.map((m) => m.messageId));
+    const from = lastRow.current !== null && ids.has(lastRow.current) ? lastRow.current : [...ids][0] ?? '';
+    if (leavesPlace(placeList, target)) {
+      setLayer((prev) => {
+        const next = new Map(prev);
+        for (const id of ids) next.set(id, { ...next.get(id), token, hide: true });
+        return next;
+      });
+      rowFocus.current = { messageId: nextOpen(rows.current, from, new Set([...ids, ...[...layer].filter(([, x]) => x.hide).map(([id]) => id)]))?.messageId ?? null, orList: true };
+      if (open && ids.has(open.messageId)) startTransition(() => leave(ids));
+    } else if (moveAt === 'list') rowFocus.current = { messageId: from, orList: true }; // the bar with the button goes
+    moves.begin(target, targets, () => {
+      setMetaKey((n) => n + 1);
+      void pager.refresh().then(() => setLayer((prev) => new Map([...prev].filter(([id, x]) => !(ids.has(id) && x.token === token)))));
+    });
+    startTransition(() => setSelected(new Set()));
+  };
+  /** The panel ends; what had the focus in it gives it to the list. */
+  const endMove = (how: () => void) => {
+    if (document.activeElement?.closest('.move-question')) rowFocus.current = { messageId: lastRow.current, orList: true };
+    how();
+  };
   /** The ticked rows of the list on screen: the bulk bar acts on them. */
   const bulk = actions && entry === null ? state.items.filter((m) => selected.has(m.messageId)) : [];
   const clearSelection = () => setSelected(new Set());
@@ -1678,8 +1720,6 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
       tuck();
     }
   });
-  /** P22.02: which bar has its folder menu open: over the list for ticked messages, else over the open one. */
-  const [moveAt, setMoveAt] = useState<'list' | 'reader' | null>(null);
   const moveMenu = (at: 'list' | 'reader') => ({ open: moveAt === at, onOpen: (on: boolean) => setMoveAt(on ? at : null) });
   /** The bar over what a command acts on now, brought on screen: its menu opens there. */
   const barFor = (): 'list' | 'reader' => {
@@ -1710,7 +1750,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     ...(targets().length > 0 && actions ? {
       ...(movedBy({ kind: 'archive' }, targets(), folders).length > 0 ? { 'mail.archive': () => act({ kind: 'archive' }, targets()) } : {}),
       ...(movedBy({ kind: 'trash' }, targets(), folders).length > 0 ? { 'mail.trash': () => act({ kind: 'trash' }, targets()) } : {}),
-      ...(moveTargets(targets(), folders).length > 0 ? { 'mail.move': openMove } : {}),
+      ...(moveTargets(targets(), folders).length + moves.offer(targets()).length > 0 ? { 'mail.move': openMove } : {}),
       'mail.star': () => {
         const list = targets();
         act({ kind: 'set_flagged', value: !list.every((m) => m.flags.flagged) }, list);
@@ -1857,6 +1897,11 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     own.editHere(folder);
   };
 
+  const questionAt = !moves.done ? null : panes.reader && (frame === null || frame === 'min' || !panes.list) ? 'reader' : 'list';
+  const question = moves.done && (
+    <MoveQuestion key={moves.done.turn} done={moves.done} closeAfterMs={actions?.noticeMs} onClose={() => endMove(moves.end)} onUndo={() => endMove(() => notices.undo(moves.done?.request))} />
+  );
+
   const workspace = (
     <div ref={workspaceRoot} className="workspace mail" data-mail="ready" data-layout={layout} data-stage={stage}
       data-sidebar={panes.sidebar ? 'open' : 'closed'} {...(drawerOpen ? { 'data-drawer': 'open' } : {})}
@@ -1922,7 +1967,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
             <header>
               <h1 id="workspace-list-title" className="visually-hidden" tabIndex={-1} ref={listHeading}>{title}</h1>
               <BulkBar targets={bulk} folders={folders} accounts={named} wide={width >= WIDE_BAR_PX} narrow={layout !== 'one' && width < WIDE_BAR_PX}
-                move={moveMenu('list')} keysOf={cmd.keysOf} onClear={clearSelection} onAction={(r) => act(r, bulk)}
+                move={moveMenu('list')} ownTargets={moves.offer(bulk)} onMoveTo={(target) => moveToFolder(target, bulk)} keysOf={cmd.keysOf} onClear={clearSelection} onAction={(r) => act(r, bulk)}
                 onSnooze={handlers['mail.snooze']} reminders={rem.menu('list', bulk)} />
             </header>
           ) : searchOpen ? <h1 id="workspace-list-title" className="visually-hidden" tabIndex={-1} ref={listHeading}>{title}</h1> : (
@@ -2023,6 +2068,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
               {t('mail.search.junkTrash')}
             </button>
           ) : null}
+          {questionAt === 'list' ? question : null}
           {layout === 'one' ? (
             <nav className="list-bar" aria-label={t('mail.bar.label')}>
               <button type="button" className="btn btn-quiet" data-action="boxes" onClick={() => go('nav')}><Icon of={menu} />{t('mail.bar.boxes')}</button>
@@ -2037,7 +2083,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
           <div className="reader-behind" inert={covers}>
           {open ? (
             <ActionBar message={open} size={layout === 'one' ? 'phone' : width >= FULL_BAR_PX ? 'full' : 'short'} folders={folders}
-              onAction={actions && !open.remoteOnly ? (r) => act(r, [open]) : undefined} move={moveMenu('reader')}
+              onAction={actions && !open.remoteOnly ? (r) => act(r, [open]) : undefined} move={moveMenu('reader')} ownTargets={moves.offer([open])} onMoveTo={(target) => moveToFolder(target, [open])} accounts={named}
               reminders={rem.menu('reader', [open])} tools={tools} keysOf={cmd.keysOf} onBack={goBack}
               onPrevious={at > 0 ? () => step(-1) : null} onNext={entry === null && at < state.items.length - 1 ? () => step(1) : null}>
               {layout === 'one' ? <h2 id="workspace-reader-back" className="visually-hidden" tabIndex={-1} ref={readerHeading} dir="auto">{title}</h2> : null}
@@ -2091,6 +2137,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
                 if (reminders) rem.refresh();
               }} />
           ) : null}
+          {questionAt === 'reader' ? question : null}
         </section>
       ) : null}
       {hostNotices ? null : <Notices notices={notices} closeAfterMs={actions?.noticeMs} onScheduled={() => showList('scheduled')} onDraft={(id) => openDraft(id)} />}

@@ -3,7 +3,7 @@
 // store Worker (an in-memory "public computer" profile), seeded through the Worker protocol: a Gmail-like mailbox and a
 // Fastmail one. Bodies of a1/a2 are cached; the body source (the backend stream in production) answers after 400 ms
 // and records each call, so a test can tell a cache-first open from a fetch. Nothing sends the outbox: actions stay on
-// the device (as offline), where undo cancels them. Query parameters: `three` (a third mailbox), `locale=tr`, `markRead=open|delay|manual`,
+// the device (as offline), where undo cancels them. Query parameters: `three` (a third mailbox), `folders` (two folders of the user, P26.06), `locale=tr`, `markRead=open|delay|manual`,
 // `theme=dark`, `density=compact`.
 import { StrictMode, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -15,6 +15,7 @@ import { applyAppearance, buildLayoutStylesheet, buildStylesheet } from '../../s
 import type { AccountSummary, FolderMeta, MessageMeta } from '../../src/generated/api';
 import { startLocalStoreWorker } from '../../src/store/client';
 import type { BodySource } from '../../src/store/mailbox';
+import { createUserFolderSource } from '../../src/sync/userFolders';
 
 const store = startLocalStoreWorker();
 const T0 = Date.parse('2026-12-01T08:00:00Z');
@@ -45,6 +46,8 @@ const bodySource: BodySource = async (_acc, id) => {
   return { kind: 'text', content: `Fetched body of ${id}` };
 };
 let queued = 0;
+const withFolders = new URLSearchParams(globalThis.location.search).has('folders');
+const FOLDERS = createUserFolderSource(store, () => undefined);
 
 async function seed(): Promise<void> {
   await store.open({ instanceId: globalThis.location.origin, organizationId: 'org-e2e-actions' }, { persistent: false });
@@ -67,6 +70,12 @@ async function seed(): Promise<void> {
       await store.call('upsertFolders', `acc-${account}`, [{ ...fold(`${account}-fa`, name), path: [name] }]);
     }
   }
+  if (withFolders) {
+    await store.call('applyUserFolders', ['Faturalar', 'Gezi'].map((name, i) => ({
+      folder_id: `uf-${i + 1}`, name, icon: 'folder', color: i + 1, position: i + 1, pin_position: i + 1, notify: false, revision: 1, definition: '{"version":1,"senders":[],"cards":[],"except":{"senders":[],"rows":[]}}',
+    })));
+    await store.call('setSetting', 'user_folders.offer', { fields: [], changes: ['place'], limits: {}, history_days: 90 });
+  }
   for (const [id, sender, subject, snippet] of ENVELOPES) await store.call('putEnvelope', id, { sender, subject, snippet });
   await store.call('putBody', 'a1', { kind: 'text', text: 'Cached body of a1' }, at(51));
   await store.call('putBody', 'a2', { kind: 'text', text: 'Cached body of a2' }, at(41));
@@ -88,6 +97,7 @@ Object.assign(globalThis, {
     set: (k: string, v: string) => store.call('setSetting', k, v).then(() => refresh()),
     bodyCalls: () => [...bodyCalls],
     queued: () => queued,
+    folderOps: () => store.call('listFolderOps'),
   },
 });
 
@@ -117,7 +127,7 @@ function Harness() {
   return (
     <main id="app-root" data-seeded={ready}>
       <I18nProvider locale={locale}>
-        {ready ? <MailWorkspace classification store={store} bodySource={bodySource} actions={ACTIONS} width={1280} refreshKey={key} /> : null}
+        {ready ? <MailWorkspace classification store={store} bodySource={bodySource} actions={ACTIONS} width={1280} refreshKey={key} {...(withFolders ? { userFolders: FOLDERS, commands: { device: 'web' as const } } : {})} /> : null}
       </I18nProvider>
     </main>
   );

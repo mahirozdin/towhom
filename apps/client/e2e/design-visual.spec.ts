@@ -237,6 +237,27 @@ for (const [width, height] of [[1440, 900], [390, 844]] as const) {
   });
 }
 
+// P26.06: the Move menu over the open message, and the panel after the move.
+for (const [name, moved] of [['move-menu', false], ['move-once', true]] as const) {
+  test(`${name}, light, 1440`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme: 'light' });
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await shoot(page, { name, boxes: BOXES, folders: () => pinned(FOLDERS()), async show(p) {
+      await expect(p.locator('.folder-strip [data-strip="uf-1"] .strip-count')).toHaveText('3');
+      await row(p, 'Kargo').click();
+      await loaded(p);
+      await p.keyboard.press('v');
+      await expect(p.locator('[data-folder-move="uf-4"]')).toBeVisible();
+      if (!moved) return;
+      await p.keyboard.type('okun');
+      await p.keyboard.press('Enter');
+      await expect(p.locator('.move-question')).toBeVisible();
+      await p.locator('.move-question').hover(); // its time stands still
+      await loaded(p);
+    } }, false, `${name}-1440-light`);
+  });
+}
+
 test('inbox, compact, light, 1440', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await shoot(page, SCREENS[0] as Screen, false, 'inbox-compact-1440-light', { v: 1, density: 'compact' });

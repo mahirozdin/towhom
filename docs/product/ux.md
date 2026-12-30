@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-30 — P26.04, P26.03, P26.02, P25.09, P25.08, P25.07, P24.08, P24.07, P24.06, P24.05, P24.04, P24.02, P24.00, P22.47, P22.46, P22.44, P22.43, P22.41, P22.40, P22.38, P23.06, P22.37, P22.36, P22.35, P22.34, P22.33, P22.32, P22.31, P22.30, P22.22, P20.26, P22.21, P22.20, P22.19, P22.18, P22.17, P22.16, P22.15, P22.13, P22.12, P22.10, P20.25, P22.08, P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
+> Last updated: 2026-12-30 — P26.06, P26.04, P26.03, P26.02, P25.09, P25.08, P25.07, P24.08, P24.07, P24.06, P24.05, P24.04, P24.02, P24.00, P22.47, P22.46, P22.44, P22.43, P22.41, P22.40, P22.38, P23.06, P22.37, P22.36, P22.35, P22.34, P22.33, P22.32, P22.31, P22.30, P22.22, P20.26, P22.21, P22.20, P22.19, P22.18, P22.17, P22.16, P22.15, P22.13, P22.12, P22.10, P20.25, P22.08, P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -225,6 +225,8 @@ button. Locked by `apps/client/tests/commands.test.ts` and `apps/client/tests/co
   folders these messages can go to, by role and then by name; typing narrows it without case and accents, `Enter` takes the
   first. It acts on the ticked messages, else on the open one. Snoozed mail leaves the selection and comes back unticked (P22.44).
   For messages of several mailboxes the menu has one row per folder of the same name (P24.04, [below](#mail-actions-and-undo)).
+  Once the user has [folders](folders.md), they stand first, under "Folders", and the provider's under "Moves in your account" (P26.06); a provider folder with the name of one of them names its mailbox. Primary stands over them for a
+  message that lies in a folder. What cannot be chosen is dim and says why; beside a dim Primary stands "Move to inbox", a real move. A draft and mail that is only in Sent have no folder there.
 - **Palette (P22.02):** the commands stand in the groups "On the open message", "Go to" and "Other", the group with the best
   match first. A text that matches none is offered as a search of the mail. The shortcut list has the groups "Navigation",
   "Writing" and "Message".
@@ -559,6 +561,11 @@ gives its place, and Escape, Back, the close button or a press outside change no
 menu with "Move earlier", "Move later" and "Unpin {folder}": right button, menu key, `Shift+F10`, or a finger that rests on it. The filter editor has the box "Pin above Primary", saved with the rest. Locked by
 `apps/client/tests/app-pin.test.tsx`, `apps/client/e2e/{a11y,back}.spec.ts` and the pictures `ninth-pin-*`.
 
+**A move to a folder (P26.06):** the row leaves Primary or the folder it was in at once, the next message opens, and its row has the focus, else the heading of the list; in All Inbox, a search and the lists of the provider the row stays.
+One panel at the end of the reader pane, above the reply bar, says what moved where, also which other folder it left, with Undo; while a composer is in that pane it stands at the end of the list. It takes no focus and stops no key.
+It leaves after 10 s, by its button, by Escape inside it, with the next move, or when Settings opens; `Z` still takes the move back then. The time stands still under the pointer or the focus. Nothing goes to the provider.
+Locked by `apps/client/tests/{app-move-question.test.tsx,folder-moves.test.ts}`, `apps/client/e2e/{folders,actions}.spec.ts` and the pictures `move-menu` and `move-once`.
+
 **Names of mailboxes and folders (P21.12):** a mailbox is named by its own address in the tree, the filter, the rows, the
 search, Settings and the agent consent page. The address is read once per mailbox and kept on the device, so it is there
 offline; while it is not known the provider preset stands in, numbered when two are the same
@@ -789,6 +796,7 @@ Invariants behind specific rows: UX-10 never mutates the provider (I-07, [ADR-00
 P22.02, `apps/client/src/features/shell/`: one place on every screen says what became of an action and what becomes of a send,
 under the sidebar from 1024 px, across the bottom below that. It has a row of its own and covers no row, field or subject.
 
+- **One exception (P26.06):** a move to a folder of the user is told by its [panel](#screens-and-acceptance-criteria) beside the message and not here. What became of its Undo, and a refusal by the server, are told here.
 - At most two cards: the newest mail action, snooze or follow-up (P22.17), deleted draft or scheduled message (P22.15), and the [outgoing sends](#screens-and-acceptance-criteria).
   Undo works on every screen.
 - A settled notice and "Sent" leave after 10 s; the time stands still while the pointer or the focus is on the card, and a bar
@@ -886,6 +894,7 @@ Locked by `apps/client/tests/{app-states,app-waiting}.test.tsx`, `apps/client/e2
   for it. One that failed says what did not happen and why ("Not snoozed. This needs a connection."), stays until it is closed or
   the next action comes (P22.34), and leaves nothing for `Z`. Of several messages only those the server took leave the list, and
   the notice counts the rest. An Undo that failed says so and stays.
+- **A move to a folder of the user (P26.06)** is no action on the mailbox, but `Z` treats it as one: it takes back the last thing done, whichever kind that was, and nothing older. "Undone. {count} messages are back where they were."
 - **Archive and Delete work only where they change something (P22.17):** not Delete in Trash, not Archive for a message
   that is already archived. The buttons keep their place there and are off (P22.32), so a second click on Archive never meets
   Delete. Their keys do nothing, and in a mixed selection only the messages that move are counted. A mailbox without a folder to
