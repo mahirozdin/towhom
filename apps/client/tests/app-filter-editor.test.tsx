@@ -301,6 +301,31 @@ describe('a folder that is there', () => {
     expect(JSON.parse(a.server.folder('F')?.definition ?? '')).toMatchObject({ senders: [{ value: S }, { value: B, after: expect.stringMatching(/^\d{4}-.*:\d\dZ$/) as string }] });
   }, TIMEOUT);
 
+  it('15: only new mail: what the preview lets in comes in, also when it arrived before Save', async () => {
+    const a = await start({ has: [create('F', 'Firma', filterOf(S))], mails: [mail('m1', 1), mail('m2', 2, B)] });
+    await a.edit('F');
+    vi.useFakeTimers({ now: new Date('2026-12-20T10:00:00Z'), toFake: ['Date'] });
+    try {
+      await a.press('[data-action="earlier-mail"]');
+      await a.value(LIST, B);
+      await a.counted('Save');
+      vi.setSystemTime(new Date('2026-12-20T10:01:30Z'));
+      a.box.deliver(mail('m3', 0, B, { receivedAt: '2026-12-20T10:01:00Z' }));
+      await a.online();
+      await a.counted('Save: 1 in, 0 out');
+      vi.setSystemTime(new Date('2026-12-20T10:02:00Z'));
+      await a.save();
+      await a.sees('sent', () => a.filters().length === 1);
+      const saved = a.server.folder('F')?.definition ?? '';
+      expect(JSON.parse(saved)).toMatchObject({ senders: [{ value: S }, { value: B, after: '2026-12-20T10:00:00Z' }] });
+      await a.press('[data-user-folder="F"]');
+      await a.sees('the list has it', () => a.list().includes('m3'));
+      expect(a.list().toSorted()).toEqual(['m1', 'm3']);
+    } finally {
+      vi.useRealTimers();
+    }
+  }, TIMEOUT);
+
   it('pause and delete stand in the foot; Delete asks over the editor', async () => {
     const a = await start({ has: [create('F', 'Firma', filterOf(S))] });
     await a.edit('F');

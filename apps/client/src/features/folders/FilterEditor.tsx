@@ -148,7 +148,7 @@ export function FilterEditor({ store, source, folder, opened, kept, accounts, ve
   const offered = offer?.fields ?? FILTER_FIELDS;
   const canPause = offer?.changes.some((c) => c === 'pause') === true && offer.changes.some((c) => c === 'resume');
 
-  /** When "only new mail" was chosen; Save takes its own moment. */
+  /** When "only new mail" was chosen. Save takes this moment too: what the preview showed is what comes in and goes out. */
   const [since, setSince] = useState(NOW);
   const definition = useMemo(() => (editable ? definitionOf(draft, since) : parsed(opened?.definition)), [draft, since, editable, opened]);
   const text = editable ? definitionText(definition) : opened?.definition ?? NO_FILTER;
@@ -280,7 +280,7 @@ export function FilterEditor({ store, source, folder, opened, kept, accounts, ve
     else refuse(() => setWrongName(nameProblem(t, refused, fields.name)));
   };
   const save = async (now: FilterDraft) => {
-    const wanted = editable ? definitionOf(now, NOW()) : definition;
+    const wanted = editable ? definitionOf(now, since) : definition;
     const mine = editable ? definitionText(wanted) : text;
     if (conflicts.length > 0) return refuse(() => setFailure({ kind: 'conflict' }));
     const wrong = editable ? problemOf(now, wanted, new Set(accounts.map((a) => a.accountId))) : null;

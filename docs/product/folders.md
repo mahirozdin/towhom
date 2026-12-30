@@ -47,8 +47,8 @@ Example: from `bulutbayi.example` *or* `limanenerji.example` *and* subject conta
 - **An address beats its domain** in the same folder: with `ayse@firma.example` in the list and `firma.example` under "Except", mail from `ayse@` comes in, and the other way round it stays
   out. The same value in both places for the same time is refused when saving. "Except" with another field, such as a subject, also applies to a listed address.
 - **An empty card or row** cannot be saved. The filter as a whole may be empty.
-- **Earlier mail** is on by default. Off, what was added in this session counts only from now on; the sentence then says "since {date}". What was removed or changed stays as it was for earlier mail ("until {date}");
-  removing an entry that had ended already takes it away for good.
+- **Earlier mail** is on by default. Off, what was added in this session counts only from now on; the sentence then says "since {date}". "Now" is the moment the box was cleared, for the preview and
+  for Save. What was removed or changed stays as it was for earlier mail ("until {date}"); changing an entry that had ended already changes nothing then, removing it takes it away for good.
 - **Paused:** the filter counts only mail received before the pause. What is in the folder stays. After "Resume" the mail that came in between joins.
 - **Saving** shows what comes in and what goes out before it is done. Messages placed by hand are not touched, and the preview says how many.
 
