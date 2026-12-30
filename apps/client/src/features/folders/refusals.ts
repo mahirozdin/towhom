@@ -38,6 +38,8 @@ export function refusalText(t: Translate, code: FolderRefusal): string {
     case 'folder_not_found':
     case 'not_found':
       return t('folders.problem.gone');
+    case 'only_moved': // of this device: what was chosen after a move could not be read or kept
+      return t('folders.problem.onlyMoved');
     default:
       return t('folders.problem.refused');
   }

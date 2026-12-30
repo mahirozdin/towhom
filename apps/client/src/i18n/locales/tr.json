@@ -529,6 +529,7 @@
   "folders.problem.tooMany": "En çok {limit} klasörünüz olabilir.",
   "folders.problem.gone": "Başka bir cihazda silinmiş.",
   "folders.problem.refused": "Sunucu bunu kabul etmedi.",
+  "folders.problem.onlyMoved": "Yalnız taşıma yapıldı.",
   "folders.icon.folder": "Klasör",
   "folders.icon.mail": "Zarf",
   "folders.icon.file-text": "Belge",

@@ -218,7 +218,14 @@ export function useFolderMoves(o: FolderMovesOptions): FolderMoves {
         ...d, result: { scene, choices, answer, partial, pinLate: notPinned.length > 0, messages: answer.earlier ? sumOf(mail).messages : moved.length },
       }));
       return { undo: alone ? r.undo ?? null : null, answer, scene, choices, mail };
-    })().catch(() => null).then((d) => {
+    })().catch(async () => {
+      // this device failed, not the server: the move is not held back for it, and keeps its Undo
+      if (now.over === 'undone') return null; // the Undo takes it back
+      folderTold({ phase: 'failed', wish: 'change', name: done.name, code: 'only_moved' });
+      over('ended', now);
+      await source.answer(id).catch(nothing);
+      return null;
+    }).then((d) => {
       if (d === null && now.over === null) {
         now.over = 'undone';
         setDone(null);

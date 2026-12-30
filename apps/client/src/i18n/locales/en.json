@@ -529,6 +529,7 @@
   "folders.problem.tooMany": "You can have up to {limit} folders.",
   "folders.problem.gone": "It was deleted on another device.",
   "folders.problem.refused": "The server did not accept it.",
+  "folders.problem.onlyMoved": "Only the move itself was made.",
   "folders.icon.folder": "Folder",
   "folders.icon.mail": "Envelope",
   "folders.icon.file-text": "Document",

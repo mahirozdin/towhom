@@ -856,6 +856,27 @@ describe('make it lasting (P26.07)', () => {
     expect([sendersOf(a.server.folder('F')?.definition), a.server.folder('G')?.pin_position]).toEqual([[], 2]);
   }, TIMEOUT);
 
+  it('the store cannot be read when the button is pressed: the move goes out alone at once, the notice says so, and Z takes it back', async () => {
+    const a = await start({ has: [F], mails: five() });
+    await a.open('m4');
+    await a.move('fat');
+    await choose(a, 'senders');
+    await reads(a, () => button(a), 'Add to filter and move 4 messages');
+    const real = a.call;
+    vi.spyOn(a.store as unknown as MailStoreCaller, 'call').mockImplementation(((method: string, ...args: unknown[]) =>
+      (method === 'senderMail' ? Promise.reject(new Error('disk I/O error')) : (real as (...x: unknown[]) => Promise<unknown>)(method, ...args))) as never);
+    await a.press('[data-action="move-apply"]');
+    await a.gone('.move-question');
+    await a.notice('The change to the folder Faturalar was not saved. Only the move itself was made.');
+    await a.until(() => a.server.requests.length === 1);
+    expect(a.asked()).toEqual([placed('F', 'm4')]);
+    await a.lists('m5', 'm3', 'm2', 'm1');
+    expect(await a.key('z')).toBe(true);
+    await a.lists('m5', 'm4', 'm3', 'm2', 'm1');
+    await a.until(() => a.server.requests.length === 2);
+    expect(await a.spot('m4')).toEqual({ primary: true, folders: [] });
+  }, TIMEOUT);
+
   it('"Open filter" opens the editor of the folder with the new sender in it', async () => {
     const a = await start({ has: [F], mails: five() });
     await a.open('m4');
