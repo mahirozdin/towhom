@@ -482,13 +482,39 @@ CREATE TABLE pending_folder_ops (
 );
 UPDATE sync_cursors SET snapshot_token = NULL, phase = CASE phase WHEN 'snapshot' THEN 'snapshot' ELSE 'resync' END;`,
   },
+  {
+    version: 26,
+    name: 'what the filters of the folders match (P25.06)',
+    // folderMembers.ts. folder_matches: the plain result of a filter, whatever the place or the provider folder of the message.
+    // folder_scans: the folders with a filter; next = the scan has seen every row ID from here up (NULL = none yet). folder_dirty:
+    // messages whose facts changed since they were tested; the trigger writes them in the transaction of the change.
+    sql: `
+CREATE TABLE folder_matches (
+  folder_id TEXT NOT NULL,
+  message INTEGER NOT NULL REFERENCES messages (id) ON DELETE CASCADE,
+  PRIMARY KEY (folder_id, message)
+) WITHOUT ROWID;
+CREATE INDEX folder_matches_message_idx ON folder_matches (message);
+CREATE TABLE folder_scans (
+  folder_id TEXT PRIMARY KEY,
+  next INTEGER,
+  done INTEGER NOT NULL
+) WITHOUT ROWID;
+CREATE TABLE folder_dirty (message INTEGER PRIMARY KEY REFERENCES messages (id) ON DELETE CASCADE);
+CREATE TRIGGER messages_facts_changed AFTER UPDATE OF received_at, size ON messages
+WHEN new.envelope IS NOT NULL AND (new.received_at IS NOT old.received_at OR new.size IS NOT old.size) AND EXISTS (SELECT 1 FROM folder_scans)
+BEGIN
+  INSERT OR IGNORE INTO folder_dirty (message) VALUES (new.id);
+END;
+INSERT INTO folder_scans (folder_id, next, done) SELECT folder_id, NULL, 0 FROM user_folders WHERE shown = 1;`,
+  },
 ];
 
 /** Every table of the client schema, in an order that deletes children before parents. */
 export const DATA_TABLES = [
   'fts_messages', 'body_cache', 'attachment_cache', 'attachments', 'message_correspondents', 'correspondents',
   'classifications', 'user_overrides', 'participants',
-  'folder_placements', 'user_folders', 'pending_folder_ops',
+  'folder_matches', 'folder_dirty', 'folder_scans', 'folder_placements', 'user_folders', 'pending_folder_ops',
   'overlay_locations', 'message_overlay', 'message_locations', 'messages', 'threads', 'pending_action_messages', 'pending_actions', 'send_holds', 'draft_saves', 'local_drafts', 'sync_events', 'sync_cursors', 'smart_boxes', 'offline_scopes', 'sync_health', 'screener_senders',
   'folders', 'accounts', 'settings',
 ] as const;

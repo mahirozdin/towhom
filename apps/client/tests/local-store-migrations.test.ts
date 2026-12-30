@@ -26,10 +26,13 @@ const SCHEMA_TABLES = ['accounts', 'folders', 'messages', 'message_locations', '
   // P22.16 the end of an Undo Send window, P23.18 a draft save on its way
   'send_holds', 'draft_saves',
   // P25.05 the user's own folders, the places of messages in them, the queue
-  'user_folders', 'folder_placements', 'pending_folder_ops'];
+  'user_folders', 'folder_placements', 'pending_folder_ops',
+  // P25.06 what their filters match, how far the scan is, what is to be tested again
+  'folder_matches', 'folder_scans', 'folder_dirty'];
 
-// v25, for the tests that go back to an older version
-const FOLDERS = ['user_folders', 'folder_placements', 'pending_folder_ops'];
+// v25 and v26, for the tests that go back to an older version
+const FOLDERS = ['folder_matches', 'folder_scans', 'folder_dirty', 'user_folders', 'folder_placements', 'pending_folder_ops'];
+const NO_TRIGGER = 'DROP TRIGGER messages_facts_changed';
 const tables = (db: Awaited<ReturnType<typeof memDb>>) =>
   db.selectArrays("SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'fts_messages_%'").map((r) => String(r[0]));
 
@@ -111,6 +114,7 @@ describe('local store migrations (P6.01)', () => {
     // back to the schema of v14
     for (const c of ['kind', 'html', 'parts', 'headers']) db.exec(`ALTER TABLE body_cache DROP COLUMN ${c}`);
     db.exec('ALTER TABLE sync_cursors DROP COLUMN notify_since');
+    db.exec(NO_TRIGGER);
     for (const t of ['send_holds', 'draft_saves', ...FOLDERS]) db.exec(`DROP TABLE ${t}`);
     db.exec('ALTER TABLE pending_actions DROP COLUMN also_folder_ids');
     db.exec('ALTER TABLE pending_actions DROP COLUMN from_folder_id');
@@ -151,6 +155,7 @@ describe('local store migrations (P6.01)', () => {
     await before.upsertMessages('a1', [message('m1', '2026-12-01T10:00:00Z', [])]);
     await before.putBody('m1', { kind: 'html', text: 'Fatura', html: '<p>Fatura</p>' }, '2026-12-01T11:00:00Z');
     db.exec('ALTER TABLE body_cache DROP COLUMN headers');
+    db.exec(NO_TRIGGER);
     for (const t of ['send_holds', 'draft_saves', ...FOLDERS]) db.exec(`DROP TABLE ${t}`);
     db.exec('ALTER TABLE pending_actions DROP COLUMN also_folder_ids');
     db.exec('ALTER TABLE pending_actions DROP COLUMN from_folder_id');
@@ -172,6 +177,7 @@ describe('local store migrations (P6.01)', () => {
     await before.saveDraft({ draftId, accountId: 'a1', to: ['bora@client.example'], cc: [], subject: 'Teklif', body: 'Ekte' });
     const { sendKey, sendAfter } = await before.queueSend(draftId, '2030-01-07T09:00:00.000Z', 10_000);
     await before.recordDraftProvider(draftId, { revision: 1, saved: 1 }); // the sealed draft holds the time, as it did
+    db.exec(NO_TRIGGER);
     for (const t of ['send_holds', 'draft_saves', ...FOLDERS]) db.exec(`DROP TABLE ${t}`);
     db.exec('ALTER TABLE pending_actions DROP COLUMN also_folder_ids');
     db.exec('ALTER TABLE pending_actions DROP COLUMN from_folder_id');
@@ -210,6 +216,7 @@ describe('local store migrations (P6.01)', () => {
     db.exec(`INSERT INTO sync_cursors (account_id, cursor, updated_at, phase, last_seq, snapshot_gen, snapshot_token) VALUES
       ('live', 'c1', '2026-12-01T10:00:00Z', 'live', 7, 1, NULL), ('first', 'c2', '2026-12-01T10:00:00Z', 'snapshot', NULL, 1, 'page-2')`);
     db.exec('ALTER TABLE folders DROP COLUMN path');
+    db.exec(NO_TRIGGER);
     for (const t of FOLDERS) db.exec(`DROP TABLE ${t}`);
     db.exec('PRAGMA user_version = 23');
     const store = await LocalStore.open({ db, profile, keyStore });

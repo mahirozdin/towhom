@@ -1,0 +1,266 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Which message is in which of the user's folders (P25.06, ADR-0037 "Where membership is computed"; docs/architecture/client.md
+// "Folders"). `folder_matches` holds what each filter lets in, whatever the place or the provider folder of a message, so mail
+// that comes back from Trash needs no scan. It is written when an envelope is stored, when a fact of a message changed
+// (`folder_dirty`, by a trigger), and by the scan after a filter changed: from the newest message down, a chunk at a time, each
+// chunk replacing the matches of its own range. A list walks `(folder_id, message)` from its end and stops at the page.
+// The functions run inside the calls of LocalStore; nothing here is a provider action (I-07) and no model runs (I-02).
+import { type FolderDefinition, type MailFacts, evaluate, EMPTY_DEFINITION } from './folderFilter';
+import { ACTIVE_ACCOUNT, IN_USER_FOLDER } from './importance';
+import { SCREENER_DENIED, SCREENER_WAITING, screenerWaitingBind } from './screener';
+import { KEY_MAX_SECOND, KEY_SLOTS } from './search';
+import { run, type SqlDb, type SqlValue } from './sql';
+import { readFilter } from './userFolders';
+
+/** A filter as it is asked. */
+export interface FolderFilter {
+  readonly folderId: string;
+  readonly definition: FolderDefinition;
+  readonly pausedAt: string | null;
+  /** It asks for To or Cc, which are sealed one by one. */
+  readonly toCc: boolean;
+}
+
+/** What the live snoozes hide (`hiddenBySnooze`): the store does not know them. */
+export interface HiddenMail {
+  readonly messages: readonly string[];
+  readonly threads: readonly string[];
+}
+
+export interface UserFolderQuery {
+  folderId: string;
+  /** One mailbox; omitted = every active one. */
+  accountId?: string;
+  snoozed?: HiddenMail;
+  limit?: number;
+  before?: { receivedAt: string; messageId: string };
+}
+
+/** One step of the scan. */
+export interface ScanChunk {
+  /** Something is left to do. */
+  readonly more: boolean;
+  /** A filter was run over messages it had not seen: `folderScanProgress` says something else now. */
+  readonly scanned: boolean;
+  /** A message came into a folder or left one. */
+  readonly changed: boolean;
+}
+
+/** How much of the mail on this device a filter has seen. */
+export interface FolderScanProgress {
+  readonly folderId: string;
+  readonly done: number;
+  readonly total: number;
+  /** Everything was seen: a count is final, and an empty folder is empty. */
+  readonly complete: boolean;
+}
+
+/** Filters one step runs together, at most: they share the reading of the messages. */
+const SCAN_TOGETHER = 20;
+/** Messages of one step at least, however many filters there are. */
+const SCAN_AT_LEAST = 25;
+/** `messages.envelope_state` of a message that waits for its headers, and for its preview. */
+const NO_HEADERS = 0;
+const NO_PREVIEW = 1;
+
+const uses = (d: FolderDefinition, field: string) => [...d.cards.flatMap((c) => c.rows), ...d.except.rows].some((r) => r.field === field);
+
+/** Whether the filter can let anything in: "Except" alone does not. */
+export function hasFilter(definition: string): boolean {
+  const d = readFilter(definition)?.definition;
+  return d !== undefined && d.senders.length + d.cards.length > 0;
+}
+
+export function folderFilter(folderId: string, definition: string, pausedAt: string | null): FolderFilter {
+  const d = readFilter(definition)?.definition ?? EMPTY_DEFINITION;
+  return { folderId, definition: d, pausedAt, toCc: uses(d, 'to_cc') };
+}
+
+/** The folders whose filter lets the message in; without an envelope (null) none does. */
+export function foldersOfMail(filters: readonly FolderFilter[], facts: MailFacts | null): Set<string> {
+  return new Set(facts === null ? [] : filters.filter((f) => evaluate(f.definition, facts, f.pausedAt).in).map((f) => f.folderId));
+}
+
+// ── Writing ────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+/** The filter of a folder changed (or it has one now, or none any more): the scan begins again; what matched stays until it is there. */
+export function filterChangedTx(db: SqlDb, folderId: string, filtered: boolean): void {
+  if (filtered) {
+    run(db, 'INSERT INTO folder_scans (folder_id, next, done) VALUES (?, NULL, 0) ON CONFLICT (folder_id) DO UPDATE SET next = NULL, done = 0', [folderId]);
+    return;
+  }
+  run(db, 'DELETE FROM folder_scans WHERE folder_id = ?', [folderId]);
+  run(db, 'DELETE FROM folder_matches WHERE folder_id = ?', [folderId]);
+}
+
+/** Writes in which folders the message is by its filters; whether that is something new. */
+export function writeMatchesTx(db: SqlDb, message: number, folders: ReadonlySet<string>): boolean {
+  const was = new Set(db.selectArrays('SELECT folder_id FROM folder_matches WHERE message = ?', [message]).map(([id]) => String(id)));
+  run(db, 'DELETE FROM folder_dirty WHERE message = ?', [message]);
+  const gone = [...was].filter((id) => !folders.has(id));
+  const added = [...folders].filter((id) => !was.has(id));
+  for (const id of gone) run(db, 'DELETE FROM folder_matches WHERE folder_id = ? AND message = ?', [id, message]);
+  for (const id of added) run(db, 'INSERT INTO folder_matches (folder_id, message) VALUES (?, ?)', [id, message]);
+  return gone.length + added.length > 0;
+}
+
+/** What the next step of the scan reads, and for which filters; null when nothing is left. */
+export interface ScanStep {
+  /** `[id, message_id, account_id, received_at, size, has_attachments, envelope]`, the newest first. */
+  readonly rows: readonly unknown[][];
+  readonly filters: readonly FolderFilter[];
+  /** The part of the walk these rows are, `[low, high)`; null = messages whose facts changed. */
+  readonly range: { readonly low: number; readonly high: number; readonly last: boolean } | null;
+}
+
+const ROW = 'm.id, m.message_id, m.account_id, m.received_at, m.size, m.has_attachments, m.envelope';
+
+export function nextScanStep(db: SqlDb, filters: readonly FolderFilter[], limit: number): ScanStep | null {
+  const size = (n: number) => Math.max(SCAN_AT_LEAST, Math.min(limit, Math.floor((limit * SCAN_TOGETHER) / Math.max(1, n))));
+  const dirty = db.selectArrays(`SELECT ${ROW} FROM folder_dirty d JOIN messages m ON m.id = d.message ORDER BY d.message DESC LIMIT ?`, [size(filters.length)]);
+  if (dirty.length > 0) return { rows: dirty, filters, range: null };
+  // the pinned folders first, then the order of the sidebar; those that stand at the same message go together
+  const waiting = db.selectArrays(`SELECT s.folder_id, s.next FROM folder_scans s JOIN user_folders u ON u.folder_id = s.folder_id
+    WHERE s.done = 0 ORDER BY u.pin_position IS NULL, u.pin_position, u.position`);
+  const [first] = waiting;
+  if (!first) return null;
+  const together = new Set(waiting.filter(([, next]) => next === first[1]).slice(0, SCAN_TOGETHER).map(([id]) => String(id)));
+  const high = first[1] === null ? Number.MAX_SAFE_INTEGER : Number(first[1]);
+  const rows = db.selectArrays(`SELECT ${ROW} FROM messages m WHERE m.id < ? ORDER BY m.id DESC LIMIT ?`, [high, limit]);
+  const last = rows.length < limit;
+  return { rows, filters: filters.filter((f) => together.has(f.folderId)), range: { low: last ? 0 : Number(rows.at(-1)?.[0]), high, last } };
+}
+
+/** Writes what a step found (`found`: the folders of each row) and where the walk goes on; whether a folder changed. */
+export function writeScanStepTx(db: SqlDb, step: ScanStep, found: ReadonlyMap<number, ReadonlySet<string>>): boolean {
+  const { range } = step;
+  if (range === null) return [...found].map(([id, folders]) => writeMatchesTx(db, id, folders)).includes(true);
+  let changed = false;
+  for (const { folderId } of step.filters) {
+    const was = new Set(db.selectArrays('SELECT message FROM folder_matches WHERE folder_id = ? AND message >= ? AND message < ?', [folderId, range.low, range.high]).map(([id]) => Number(id)));
+    for (const [id, folders] of found) {
+      const is = folders.has(folderId);
+      if (is && !was.delete(id)) {
+        run(db, 'INSERT INTO folder_matches (folder_id, message) VALUES (?, ?)', [folderId, id]);
+        changed = true;
+      }
+    }
+    for (const id of was) run(db, 'DELETE FROM folder_matches WHERE folder_id = ? AND message = ?', [folderId, id]);
+    changed ||= was.size > 0;
+    run(db, 'UPDATE folder_scans SET next = ?, done = ? WHERE folder_id = ?', [range.low, Number(range.last), folderId]);
+  }
+  return changed;
+}
+
+// ── Reading ────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+/** What a list and a count of folders ask of a message besides its folder: one piece for both, so that they agree. */
+function shownWhere(screenerSince: string | null, snoozed: HiddenMail | undefined): { sql: string; bind: SqlValue[] } {
+  const parts = [IN_USER_FOLDER, ACTIVE_ACCOUNT];
+  const bind: SqlValue[] = [];
+  if (screenerSince !== null) {
+    parts.push(`NOT ${SCREENER_WAITING}`, `NOT ${SCREENER_DENIED}`);
+    bind.push(...screenerWaitingBind(screenerSince));
+  }
+  for (const [column, ids] of [['message_id', snoozed?.messages ?? []], ['thread_id', snoozed?.threads ?? []]] as const) {
+    if (ids.length === 0) continue;
+    parts.push(`m.${column} NOT IN (SELECT value FROM json_each(?))`);
+    bind.push(JSON.stringify(ids));
+  }
+  return { sql: parts.join(' AND '), bind };
+}
+
+/** The two ways into a folder. The CROSS JOIN keeps the index of the folder outside, so its order is the order of the walk. */
+const WAYS = [
+  { from: 'folder_matches f CROSS JOIN messages m ON m.id = f.message', where: 'NOT EXISTS (SELECT 1 FROM folder_placements p WHERE p.message = m.id AND p.placed = 1)' },
+  { from: 'folder_placements f CROSS JOIN messages m ON m.id = f.message', where: 'f.placed = 1' },
+] as const;
+
+/**
+ * The row IDs of one page of a folder, newest first. A message ID is time order (`timeKey`), but within one second the lists
+ * order by `message_id`: the second of the last row is read whole, and the page is sorted and cut. The rows whose ID says
+ * nothing about their time (`key_stale`, normally none) are read beside the walks.
+ */
+export function userFolderPage(db: SqlDb, q: UserFolderQuery, limit: number, screenerSince: string | null): number[] {
+  if (db.selectValue('SELECT 1 FROM user_folders WHERE folder_id = ? AND shown = 1', [q.folderId]) === undefined) return [];
+  const shown = shownWhere(screenerSince, q.snoozed);
+  const where = [shown.sql];
+  const bind = [...shown.bind];
+  let end = KEY_MAX_SECOND * KEY_SLOTS;
+  if (q.accountId !== undefined) {
+    where.push('m.account_id = ?');
+    bind.push(q.accountId);
+  }
+  if (q.before) {
+    where.push('(m.received_at < ? OR (m.received_at = ? AND m.message_id < ?))');
+    bind.push(q.before.receivedAt, q.before.receivedAt, q.before.messageId);
+    const second = Math.floor(Date.parse(q.before.receivedAt) / 1000);
+    if (second >= 0 && second < KEY_MAX_SECOND) end = (second + 1) * KEY_SLOTS;
+  }
+  const page: { id: number; at: string; messageId: string }[] = [];
+  const read = (sql: string, params: SqlValue[]) => {
+    const rows = db.selectArrays(sql, params).map(([id, at, messageId]) => ({ id: Number(id), at: String(at), messageId: String(messageId) }));
+    page.push(...rows);
+    return rows;
+  };
+  const overlay = 'LEFT JOIN message_overlay o ON o.message = m.id';
+  for (const way of WAYS) {
+    const sql = (more: string) => `SELECT m.id, m.received_at, m.message_id FROM ${way.from} ${overlay}
+      WHERE f.folder_id = ? AND f.message >= ? AND f.message < ? AND ${way.where} AND m.key_stale = 0 AND ${where.join(' AND ')} ${more}`;
+    const rows = read(sql('ORDER BY f.message DESC LIMIT ?'), [q.folderId, 0, end, ...bind, limit]);
+    const last = rows.at(-1);
+    if (last !== undefined && rows.length === limit) read(sql(''), [q.folderId, Math.floor(last.id / KEY_SLOTS) * KEY_SLOTS, last.id, ...bind]);
+  }
+  if (db.selectValue('SELECT 1 FROM messages WHERE key_stale = 1 LIMIT 1') !== undefined) {
+    read(`SELECT m.id, m.received_at, m.message_id FROM messages m ${overlay} WHERE m.key_stale = 1
+      AND CASE WHEN EXISTS (SELECT 1 FROM folder_placements p WHERE p.message = m.id AND p.placed = 1)
+        THEN EXISTS (SELECT 1 FROM folder_placements p WHERE p.message = m.id AND p.placed = 1 AND p.folder_id = ?)
+        ELSE EXISTS (SELECT 1 FROM folder_matches f WHERE f.message = m.id AND f.folder_id = ?) END
+      AND ${where.join(' AND ')} ORDER BY m.received_at DESC, m.message_id DESC LIMIT ?`, [q.folderId, q.folderId, ...bind, limit]);
+  }
+  const less = (a: string, b: string) => (a < b ? 1 : a > b ? -1 : 0);
+  return page.sort((a, b) => less(a.at, b.at) || less(a.messageId, b.messageId)).slice(0, limit).map((m) => m.id);
+}
+
+/** Unread messages of every folder of the user, over every active mailbox: what the lists show, from one statement. */
+export function unreadByFolder(db: SqlDb, screenerSince: string | null, snoozed: HiddenMail | undefined): Record<string, number> {
+  const shown = shownWhere(screenerSince, snoozed);
+  const rows = db.selectArrays(`WITH unread AS MATERIALIZED (
+      SELECT m.id, p.placed, p.folder_id FROM messages m LEFT JOIN message_overlay o ON o.message = m.id
+        LEFT JOIN folder_placements p ON p.message = m.id AND p.placed = 1
+      WHERE coalesce(o.seen, m.seen) = 0 AND (p.folder_id IS NOT NULL OR (p.placed IS NULL AND EXISTS (SELECT 1 FROM folder_matches f WHERE f.message = m.id)))
+        AND ${shown.sql}),
+    counted AS (
+      SELECT folder_id, count(*) AS n FROM unread WHERE placed = 1 GROUP BY folder_id
+      UNION ALL SELECT f.folder_id, count(*) FROM unread u CROSS JOIN folder_matches f ON f.message = u.id WHERE u.placed IS NULL GROUP BY f.folder_id)
+    SELECT u.folder_id, (SELECT coalesce(sum(c.n), 0) FROM counted c WHERE c.folder_id = u.folder_id) FROM user_folders u WHERE u.shown = 1`, shown.bind);
+  return Object.fromEntries(rows.map(([id, n]) => [String(id), Number(n)]));
+}
+
+/**
+ * How far each filter is. Seen = the scan passed the message and it has its envelope, or the server has none for it. A filter
+ * that asks for attachments (`attachments`) waits for the second envelope step. Not complete while a mailbox takes its snapshot.
+ */
+export function scanProgress(db: SqlDb, attachments: ReadonlySet<string>): FolderScanProgress[] {
+  const count = (known: string, from: number) => Number(db.selectValue(`SELECT count(*) FROM messages m
+    JOIN accounts a ON a.account_id = m.account_id WHERE a.connection_state <> 'disabled' AND m.id >= ? AND ${known}`, [from]));
+  const total = count('1', 0);
+  const pending = db.selectValue(`SELECT 1 FROM accounts a LEFT JOIN sync_cursors s ON s.account_id = a.account_id
+    WHERE a.connection_state <> 'disabled' AND (s.phase IS NULL OR s.phase = 'snapshot') LIMIT 1`) !== undefined
+    || db.selectValue('SELECT 1 FROM folder_dirty LIMIT 1') !== undefined;
+  const seen = new Map<string, number>();
+  return db.selectArrays(`SELECT u.folder_id, s.next, s.done FROM user_folders u LEFT JOIN folder_scans s ON s.folder_id = u.folder_id
+    WHERE u.shown = 1 ORDER BY u.position`).map(([id, next, finished]) => {
+    const folderId = String(id);
+    if (finished === null) return { folderId, done: total, total, complete: true }; // no filter
+    const known = attachments.has(folderId) ? `m.envelope_state NOT IN (${NO_HEADERS}, ${NO_PREVIEW})` : `m.envelope_state <> ${NO_HEADERS}`;
+    const from = Number(finished) === 1 ? 0 : next === null ? Number.MAX_SAFE_INTEGER : Number(next);
+    const key = `${known} ${from}`;
+    const done = seen.get(key) ?? count(known, from);
+    seen.set(key, done);
+    return { folderId, done, total, complete: done === total && Number(finished) === 1 && !pending };
+  });
+}
+
+/** Whether the filter waits for the second envelope step. */
+export const asksForAttachments = (f: FolderFilter) => uses(f.definition, 'has_attachment');

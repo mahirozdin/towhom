@@ -8,7 +8,7 @@
 // sanitizing + rendering realistic HTML, not the network. Seeding is the test scaffolding; the measurements are taken
 // by e2e/perf-support.ts. Query parameter: `rows`.
 // The shared Archive (P24.01) is measured in stores of its own (`sharedBox`), so that the corpus of the gate stays as it is;
-// so is one row of folders of three mailboxes (P24.03, `groupList`).
+// so is one row of folders of three mailboxes (P24.03, `groupList`). The user's own folders (P25.06, `userFolders`) are made in the store of the gate when its other measurements are over.
 import { StrictMode, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { CORPUS } from '../../../../tests/html-corpus/corpus';
@@ -20,6 +20,7 @@ import type { AccountSummary, FolderMeta, MessageMeta } from '../../src/generate
 import { startLocalStoreWorker } from '../../src/store/client';
 import type { ClassificationInput } from '../../src/store/importance';
 import { type BodySource, PAGE_SIZE } from '../../src/store/mailbox';
+import { FolderScanner } from '../../src/sync/folderScan';
 
 const params = new URLSearchParams(globalThis.location.search);
 const ROWS = Math.max(1000, Math.min(1_000_000, Number(params.get('rows') ?? 100_000) || 100_000));
@@ -191,8 +192,69 @@ async function groupList(kind: 'few' | 'most', runs: number): Promise<{ list: nu
   return out;
 }
 
+/**
+ * The user's own folders over the corpus of the gate (P25.06), in its own store: half the mail (everyone at one domain), 50
+ * messages (their numbers), none. First one filter is run over all mail by the scanner of the app while a list is asked for every
+ * 50 ms (`listWhileScan`); then, with nobody asking, the two others. Then the first page of each folder and all numbers of the
+ * sidebar. ms from the call to the answer of the store; two warm-up runs, none for the scans.
+ */
+async function userFolders(runs: number) {
+  const filter = (senders: object[], cards: object[] = []) => JSON.stringify({ version: 1, senders, cards, except: { senders: [], rows: [] } });
+  const definitions = {
+    folderMany: filter([{ kind: 'domain', value: 'ornek.com.tr' }]),
+    folderFew: filter([], [{ id: '0193d3c2-7a10-7000-8000-00000000c001', rows: [{ field: 'subject', any: Array.from({ length: 50 }, (_, i) => `#${ROWS / 2 + i * Math.floor(ROWS / 100)}`) }] }]),
+    folderNone: filter([{ kind: 'address', value: 'kimse@baska.example' }]),
+  };
+  type Name = keyof typeof definitions;
+  const names = Object.keys(definitions) as Name[];
+  const have = (n: number) => store.call('applyUserFolders', names.slice(0, n).map((name, i) => (
+    { folder_id: name, name, icon: 'folder', color: 0, definition: definitions[name], position: i + 1, notify: false, revision: 1 })));
+  const scan = async () => {
+    const t0 = performance.now();
+    await new FolderScanner({ store }).run();
+    return performance.now() - t0;
+  };
+  const listWhileScan: number[] = [];
+  await have(1);
+  let scanning = true;
+  const alone = scan().finally(() => { scanning = false; });
+  for (let i = 0; scanning; i++) {
+    const t0 = performance.now();
+    await (i % 2 ? store.call('listUserFolder', { folderId: 'folderMany', limit: PAGE_SIZE }) : store.call('listInbox', { view: 'all', limit: PAGE_SIZE }));
+    listWhileScan.push(performance.now() - t0);
+    await new Promise((r) => { setTimeout(r, 50); });
+  }
+  const scanAloneMs = await alone;
+  await have(3);
+  const scanTwoMs = await scan();
+  const lists: Record<Name, number[]> = { folderMany: [], folderFew: [], folderNone: [] };
+  const rows: Partial<Record<Name, number>> = {};
+  for (let i = 0; i < runs + 2; i++) {
+    for (const name of names) {
+      const t0 = performance.now();
+      const page = await store.call('listUserFolder', { folderId: name, limit: PAGE_SIZE });
+      if (i >= 2) lists[name].push(performance.now() - t0);
+      rows[name] = page.length;
+    }
+  }
+  const counts: number[] = [];
+  const ownCounts: number[] = [];
+  for (let i = 0; i < runs + 2; i++) {
+    const t0 = performance.now();
+    await store.call('userFolderCounts');
+    await store.call('folderScanProgress');
+    const t1 = performance.now();
+    await Promise.all([store.call('listMailboxFolders'), store.call('boxCounts')]);
+    if (i >= 2) {
+      ownCounts.push(t1 - t0);
+      counts.push(performance.now() - t0);
+    }
+  }
+  return { ...lists, listWhileScan, counts, ownCounts, scanAloneMs, scanTwoMs, rows, progress: await store.call('folderScanProgress') };
+}
+
 const seeded = seed();
-Object.assign(globalThis, { __towhomE2E: { seeded, rows: ROWS, cached: CACHED, timings, sharedBox, groupList } });
+Object.assign(globalThis, { __towhomE2E: { seeded, rows: ROWS, cached: CACHED, timings, sharedBox, groupList, userFolders } });
 
 applyAppearance(document.documentElement, { theme: 'light', contrast: 'standard', density: 'comfortable', motion: 'reduced' });
 const SEARCH = { server: unavailableServerSearch };

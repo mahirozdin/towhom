@@ -13,7 +13,7 @@
 //   - the mark-read preference decides whether opening a message marks it read: at once, after a short delay, or never.
 import type { FolderRole, MailActionKind } from '../../generated/api';
 import { groupFolders } from '../../store/folderGroups';
-import { type InboxView, belongsTo } from '../../store/importance';
+import { type InboxView, belongsTo, belongsToUserFolders } from '../../store/importance';
 import type { StoredMessage } from '../../store/localStore';
 import type { MailStoreCaller } from '../../store/mailbox';
 import { FOLDER_ROLE_ORDER, type FolderRef, type MailboxFolder, compareNames } from '../../store/mailboxes';
@@ -212,8 +212,11 @@ export function destinationFolder(r: ActionRequest, accountId: string, folders: 
   }
 }
 
-/** What the list on screen shows: a view over the mailboxes, or provider folders, one or a merged row of several (P24.03). */
-export type ShownList = { view: InboxView } | { folders: readonly FolderRef[] };
+/**
+ * What the list on screen shows: a view over the mailboxes, provider folders, one or a merged row of several (P24.03), or one of
+ * the user's own folders (P25.06), where a message stays wherever its mailbox puts it but in Spam and Trash.
+ */
+export type ShownList = { view: InboxView } | { userFolder: string } | { folders: readonly FolderRef[] };
 
 /**
  * Whether the action takes this message out of the list on screen (P24.05). The answer is per message, because the mailboxes
@@ -228,6 +231,7 @@ export function leavesShown(r: ActionRequest, list: ShownList, m: StoredMessage,
   if (r.kind === 'move' && !own.some((f) => f.folderId === r.targets?.[m.accountId])) return false;
   const folderIds = foldersAfter(r, m, own);
   if ('view' in list) return !belongsTo(list.view, { ...m, folderIds }, own);
+  if ('userFolder' in list) return !belongsToUserFolders({ ...m, folderIds }, own);
   return !list.folders.some((f) => f.accountId === m.accountId && folderIds.includes(f.folderId));
 }
 

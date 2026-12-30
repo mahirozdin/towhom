@@ -165,6 +165,8 @@ export class MailRuntime {
   private stopped = false;
   private filling: Promise<void> | null = null;
   private fillAgain = false;
+  /** The fill in progress stored an answer: one that finds nothing missing is no fill. */
+  private filled = false;
   /** The headers of new mail, asked beside a running preview request (P23.17). */
   private fillingNew: Promise<void> | null = null;
   private fillAbort: AbortController | null = null;
@@ -252,6 +254,11 @@ export class MailRuntime {
   showing(messageIds: readonly string[]): void {
     this.visible = messageIds;
     if (messageIds.length > 0 && this.state !== 'offline') this.startFill();
+  }
+
+  /** Envelopes are coming in (P25.06). */
+  get fills(): boolean {
+    return this.filled && (this.filling !== null || this.fillingNew !== null);
   }
 
   /** Settles once no envelope fill runs: after `stop()`, once the lane writes nothing more to the store. */
@@ -418,6 +425,7 @@ export class MailRuntime {
         this.fillFailed(e);
       } finally {
         if (this.showTimer !== undefined) this.show();
+        this.filled = false;
         this.filling = null; // in the same turn as the loop's last look at `fillAgain`: no trigger falls between
       }
     })();
@@ -436,7 +444,10 @@ export class MailRuntime {
   }
 
   private fillOptions(signal: AbortSignal): FillOptions {
-    return { signal, onStored: () => this.showSoon(), visible: () => this.visible, ready: () => this.fillReady() };
+    return { signal, onStored: () => {
+      this.filled = true;
+      this.showSoon();
+    }, visible: () => this.visible, ready: () => this.fillReady() };
   }
 
   private fillReady(): boolean {

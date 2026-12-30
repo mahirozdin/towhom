@@ -107,7 +107,7 @@ describe('folders in the local store', () => {
     expect(mail()).toEqual(before);
     for (const t of ['user_folders', 'folder_placements', 'pending_folder_ops']) expect(db.selectValue(`SELECT count(*) FROM ${t}`), t).toBe(0);
     expect(db.selectArrays('SELECT cursor, phase FROM sync_cursors')).toEqual([['c7', 'resync']]);
-    expect(schemaVersion(db)).toBe(25);
+    expect(schemaVersion(db)).toBe(MIGRATIONS.length);
     expect(() => migrate(db, MIGRATIONS.slice(0, 24))).toThrow(StoreSchemaTooNewError);
   });
 

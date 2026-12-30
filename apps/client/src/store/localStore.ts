@@ -55,6 +55,11 @@ import {
   type KnownRecipient,
 } from './attachments';
 import { parseMailbox } from '../reader/sender';
+import { mailFacts } from './folderFilter';
+import {
+  type FolderFilter, type FolderScanProgress, type HiddenMail, type ScanChunk, type UserFolderQuery, asksForAttachments, filterChangedTx, folderFilter, foldersOfMail,
+  hasFilter, nextScanStep, scanProgress, unreadByFolder, userFolderPage, writeMatchesTx, writeScanStepTx,
+} from './folderMembers';
 import {
   type EnqueuedFolderOp, type FolderOp, type FolderOpOutcome, type Folders, type QueuedFolderOp, type SealedOp, type UserFolderView,
   answered, applyFolderOp, clearServerFolderTx, foldersOf, mergedFilter, numbered, projectPlacementsTx, queued, readFilter, seen, withoutRefused,
@@ -89,6 +94,17 @@ export type EnvelopeStep = 'headers' | 'preview';
 const ENVELOPE_STATES: Readonly<Record<EnvelopeState, number>> = { headers: 1, complete: 2, preview_unavailable: 3 };
 /** No envelope, and the backend has none (P22.32): the next runtime asks once more, but nobody waits for it. */
 const ENVELOPE_MISSING = -1;
+
+/** One envelope as `putEnvelopes` takes it. */
+export interface EnvelopeInput {
+  messageId: string;
+  envelope: MessageEnvelope;
+  participants?: Participant[];
+  /** Default: `complete`. */
+  state?: EnvelopeState;
+}
+/** Envelopes written in one transaction, at most. */
+const ENVELOPES_AT_ONCE = 50;
 
 /** One message a correspondent appears in (P11.08 history), with the roles they had in it. */
 export interface ContactHistoryItem {
@@ -214,6 +230,8 @@ export class LocalStore {
   private hasher: TokenHasher;
   private closed = false;
   private queue: Promise<unknown> = Promise.resolve();
+  /** What `readFilters` read; null once a folder changed. */
+  private filters: readonly FolderFilter[] | null = null;
 
   private constructor(
     private readonly db: SqlDb,
@@ -435,31 +453,66 @@ export class LocalStore {
   /**
    * Stores the decrypted-on-read envelope and participants of a cached message and indexes them for search, the
    * attachment explorer and the correspondents (P11.08). Attachment metadata is validated (attachments.ts). Headers
-   * (`state`, P20.08) never replace an envelope that is past that step.
+   * (`state`, P20.08) never replace an envelope that is past that step. The filters of the user's folders are asked in
+   * the same transaction (P25.06).
    */
-  putEnvelope(messageId: string, input: MessageEnvelope, participants: Participant[] = [], state: EnvelopeState = 'complete'): Promise<void> {
+  putEnvelope(messageId: string, envelope: MessageEnvelope, participants: Participant[] = [], state: EnvelopeState = 'complete'): Promise<void> {
     return this.serial(async () => {
-      const id = this.requireRow(messageId);
-      if (state === 'headers' && Number(this.db.selectValue('SELECT envelope_state FROM messages WHERE id = ?', [id])) > ENVELOPE_STATES.headers) return;
-      const envelope = normalizeEnvelope(input);
-      const env = await sealJson(this.keys, `messages:${messageId}`, envelope);
-      const parts = await Promise.all(participants.map((p, i) =>
-        sealJson(this.keys, `participants:${messageId}:${i}`, p).then((blob) => [p.role, blob] as const)));
-      const body = await this.readBody(id, messageId);
-      const fts = await this.ftsColumns(envelope, participants, body);
-      const derived = await this.derive(messageId, envelope, participants);
-      const attachments = envelope.hasAttachments === undefined ? null : envelope.hasAttachments ? 1 : 0;
-      transaction(this.db, () => {
-        run(this.db, 'UPDATE messages SET envelope = ?, envelope_state = ?, has_attachments = ? WHERE id = ?',
-          [env, ENVELOPE_STATES[state], attachments, id]);
+      this.commitEnvelopes([await this.sealEnvelope({ messageId, envelope, participants, state }, await this.readFilters())]);
+    });
+  }
+
+  /**
+   * The envelopes of one answer (P25.06): sealed first, then up to 50 in one transaction with one clean-up. Resolves to the
+   * messages whose envelope the store refuses (gone meanwhile, metadata out of bounds): they are left out alone.
+   */
+  putEnvelopes(items: readonly EnvelopeInput[]): Promise<string[]> {
+    return this.serial(async () => {
+      const filters = await this.readFilters();
+      const refused: string[] = [];
+      for (let i = 0; i < items.length; i += ENVELOPES_AT_ONCE) {
+        const sealed = await Promise.all(items.slice(i, i + ENVELOPES_AT_ONCE).map((item) => this.sealEnvelope(item, filters).catch(() => {
+          refused.push(item.messageId);
+          return null;
+        })));
+        this.commitEnvelopes(sealed.filter((e) => e !== null));
+      }
+      return refused;
+    });
+  }
+
+  private async sealEnvelope({ messageId, envelope: input, participants = [], state = 'complete' }: EnvelopeInput, filters: readonly FolderFilter[]): Promise<SealedEnvelope> {
+    const id = this.requireRow(messageId);
+    const envelope = normalizeEnvelope(input);
+    const env = await sealJson(this.keys, `messages:${messageId}`, envelope);
+    const parts = await Promise.all(participants.map((p, i) =>
+      sealJson(this.keys, `participants:${messageId}:${i}`, p).then((blob) => [p.role, blob] as const)));
+    const fts = await this.ftsColumns(envelope, participants, await this.readBody(id, messageId));
+    const derived = await this.derive(messageId, envelope, participants);
+    const [accountId, receivedAt, size] = filters.length === 0 ? [] : this.db.selectArrays('SELECT account_id, received_at, size FROM messages WHERE id = ?', [id])[0] ?? [];
+    const folders = filters.length === 0 ? null : foldersOfMail(filters, mailFacts({
+      accountId: String(accountId), receivedAt: String(receivedAt), size: Number(size), from: envelope.sender, subject: envelope.subject,
+      toCc: participants.filter((p) => p.role === 'to' || p.role === 'cc').map((p) => p.address), hasAttachment: envelope.hasAttachments,
+    }));
+    return { id, state: ENVELOPE_STATES[state], env, parts, fts, derived, attachments: envelope.hasAttachments === undefined ? null : Number(envelope.hasAttachments), folders };
+  }
+
+  private commitEnvelopes(envelopes: readonly SealedEnvelope[]): void {
+    if (envelopes.length === 0) return;
+    transaction(this.db, () => {
+      const now = new Date().toISOString();
+      for (const { id, state, env, parts, fts, derived, attachments, folders } of envelopes) {
+        if (state === ENVELOPE_STATES.headers && Number(this.db.selectValue('SELECT envelope_state FROM messages WHERE id = ?', [id])) > state) continue;
+        run(this.db, 'UPDATE messages SET envelope = ?, envelope_state = ?, has_attachments = ? WHERE id = ?', [env, state, attachments, id]);
         run(this.db, 'DELETE FROM participants WHERE message = ?', [id]);
         parts.forEach(([role, blob]) => run(this.db, 'INSERT INTO participants (message, role, address) VALUES (?, ?, ?)', [id, role, blob]));
         this.writeFts(id, fts);
         this.writeDerived(id, derived);
         // P10.10: a Screener choice that arrived with the classification before the sender was known applies now.
-        applySyncedScreenerTx(this.db, id, new Date().toISOString());
-        pruneCorrespondents(this.db);
-      });
+        applySyncedScreenerTx(this.db, id, now);
+        if (folders) writeMatchesTx(this.db, id, folders);
+      }
+      pruneCorrespondents(this.db);
     });
   }
 
@@ -1286,6 +1339,70 @@ export class LocalStore {
     });
   }
 
+  // ── What is in them (P25.06, folderMembers.ts) ──────────────────────────────────────────────────────────────────
+
+  /**
+   * A page of one of the user's folders over every active mailbox or one, newest first, keyset-paged like `listInbox`: what its
+   * filter matches and the user put nowhere, and what the user put there. Never Spam, Trash or mail that was only sent; the
+   * Screener as in All Inbox; `snoozed` = what the live snoozes hide.
+   */
+  listUserFolder(q: UserFolderQuery): Promise<StoredMessage[]> {
+    return this.serial(async () => {
+      const ids = userFolderPage(this.db, q, Math.min(Math.max(1, Math.floor(q.limit ?? DEFAULT_PAGE)), MAX_PAGE), (await this.readScreener()).since);
+      if (ids.length === 0) return [];
+      const rows = this.db.selectArrays(`SELECT ${MSG_COLS} FROM ${MSG_FROM} WHERE m.id IN (SELECT value FROM json_each(?))
+        ORDER BY m.received_at DESC, m.message_id DESC`, [JSON.stringify(ids)]);
+      return Promise.all(rows.map((r) => this.toMessage(r)));
+    });
+  }
+
+  /** Unread messages of each of the user's folders over every active mailbox, by the clause of `listUserFolder`. */
+  userFolderCounts(snoozed?: HiddenMail): Promise<Record<string, number>> {
+    return this.serial(async () => unreadByFolder(this.db, (await this.readScreener()).since, snoozed));
+  }
+
+  /** How much of the mail each filter has seen: until it is `complete`, a number reads "at least". */
+  folderScanProgress(): Promise<FolderScanProgress[]> {
+    return this.serial(async () => scanProgress(this.db, new Set((await this.readFilters()).filter(asksForAttachments).map((f) => f.folderId))));
+  }
+
+  /**
+   * One step of the scan (sync/folderScan.ts): messages whose facts changed, else the next `limit` messages for the filters that
+   * have not seen them. Its place is stored, so it goes on after a restart; other calls get their turn between two steps.
+   */
+  scanFolderChunk(limit: number): Promise<ScanChunk> {
+    return this.serial(async () => {
+      const filters = await this.readFilters();
+      const step = nextScanStep(this.db, filters, Math.max(1, Math.floor(limit)));
+      if (step === null) return { more: false, scanned: false, changed: false };
+      const toCc = step.filters.some((f) => f.toCc);
+      const found = new Map(await Promise.all(step.rows.map(async ([rid, mid, account, received, size, attachments, blob]) => {
+        const [id, messageId, envelope] = [Number(rid), String(mid), asBytes(blob)];
+        if (envelope === null) return [id, new Set<string>()] as const;
+        const { sender, subject } = await unsealJson<MessageEnvelope>(this.keys, `messages:${messageId}`, envelope);
+        return [id, foldersOfMail(step.filters, mailFacts({
+          accountId: String(account), receivedAt: String(received), size: Number(size), from: sender, subject,
+          hasAttachment: attachments === null ? undefined : Number(attachments) === 1,
+          ...(toCc ? { toCc: await this.readAddresses(id, messageId, ['to', 'cc']) } : {}),
+        }))] as const;
+      })));
+      const changed = transaction(this.db, () => writeScanStepTx(this.db, step, found));
+      return { more: true, scanned: step.range !== null, changed };
+    });
+  }
+
+  /** The filters of the folders the user sees, read once until one changes. */
+  private async readFilters(): Promise<readonly FolderFilter[]> {
+    if (this.filters === null) {
+      const rows = this.db.selectArrays('SELECT u.folder_id, u.body, u.paused_at FROM user_folders u JOIN folder_scans s ON s.folder_id = u.folder_id WHERE u.shown = 1');
+      this.filters = await Promise.all(rows.map(async ([id, body, paused]) => {
+        const { definition } = await unsealJson<Pick<UserFolder, 'definition'>>(this.keys, `user_folders:${String(id)}`, asBytes(body) ?? new Uint8Array());
+        return folderFilter(String(id), definition, paused === null ? null : String(paused));
+      }));
+    }
+    return this.filters;
+  }
+
   private async readFolderOps(): Promise<QueuedFolderOp[]> {
     const rows = this.db.selectArrays('SELECT seq, op_key, op, conflict, attempts, not_before, pause_until FROM pending_folder_ops ORDER BY seq');
     return Promise.all(rows.map(async ([seq, key, op, conflict, attempts, notBefore, pauseUntil]) => ({
@@ -1320,10 +1437,13 @@ export class LocalStore {
     const [seenWas, seenNow] = [byId(seen(was.server, was.queue)), byId(seen(server, queue))];
     let changed = false;
     const rows: [string, SqlValue[] | null][] = [];
+    const filtered = new Map<string, boolean>();
     for (const id of new Set([...serverWas.keys(), ...serverNow.keys(), ...seenWas.keys(), ...seenNow.keys()])) {
       const [own, shown] = [serverNow.get(id), seenNow.get(id)];
       const other = JSON.stringify(shown) !== JSON.stringify(seenWas.get(id));
       changed ||= other;
+      const before = seenWas.get(id);
+      if (shown?.definition !== before?.definition || shown?.paused_at !== before?.paused_at) filtered.set(id, shown !== undefined && hasFilter(shown.definition));
       if (!other && JSON.stringify(own) === JSON.stringify(serverWas.get(id))) continue;
       const f = shown ?? own;
       rows.push([id, f === undefined ? null : [
@@ -1346,9 +1466,11 @@ export class LocalStore {
       for (const row of added) {
         run(this.db, 'INSERT INTO pending_folder_ops (seq, op_key, op, conflict, attempts, not_before, pause_until) VALUES (?, ?, ?, ?, ?, ?, ?)', row);
       }
+      for (const [id, has] of filtered) filterChangedTx(this.db, id, has);
       inTx();
       projectPlacementsTx(this.db, server, queue);
     });
+    if (filtered.size > 0) this.filters = null;
     return changed;
   }
 
@@ -1931,6 +2053,7 @@ export class LocalStore {
   purgeAll(): Promise<void> {
     return this.serial(async () => {
       wipeRows(this.db, this.profile, [SERVER_STAMP_SETTING]);
+      this.filters = null;
       await this.keyStore.drop(this.profile);
       const fresh = await createKeys(this.keyStore, this.profile);
       this.keys = fresh;
@@ -2093,10 +2216,14 @@ export class LocalStore {
 
   /** Whom a message goes to: To, else Cc and Bcc (`StoredMessage.recipients`). */
   private async readRecipients(id: number, messageId: string): Promise<string[]> {
-    const rows = this.db.selectArrays('SELECT role, address FROM participants WHERE message = ? ORDER BY id', [id]).map(([role, blob], i) => ({ role, blob, i }));
-    const to = rows.filter((r) => r.role === 'to');
-    const shown = to.length > 0 ? to : rows.filter((r) => r.role === 'cc' || r.role === 'bcc');
-    return Promise.all(shown.map(async ({ blob, i }) =>
+    const to = await this.readAddresses(id, messageId, ['to']);
+    return to.length > 0 ? to : this.readAddresses(id, messageId, ['cc', 'bcc']);
+  }
+
+  /** The participants in these roles, as header values; the others stay sealed. */
+  private async readAddresses(id: number, messageId: string, roles: readonly Participant['role'][]): Promise<string[]> {
+    const rows = this.db.selectArrays('SELECT role, address FROM participants WHERE message = ? ORDER BY id', [id]).map(([role, blob], i) => ({ role: String(role), blob, i }));
+    return Promise.all(rows.filter((r) => roles.some((x) => x === r.role)).map(async ({ blob, i }) =>
       (await unsealJson<Participant>(this.keys, `participants:${messageId}:${i}`, asBytes(blob) ?? new Uint8Array())).address));
   }
 
@@ -2232,6 +2359,18 @@ interface SealedAttachment {
 interface Derived {
   attachments: { ord: number; kind: AttachmentKind; size: number; inline: number; meta: Uint8Array; terms: string }[];
   correspondents: { key: string; named: boolean; roles: CorrespondentRole[]; info: Uint8Array; terms: string }[];
+}
+
+/** An envelope ready to be written; `folders`: those whose filter lets it in, null when no folder has one. */
+interface SealedEnvelope {
+  id: number;
+  state: number;
+  env: Uint8Array;
+  parts: readonly (readonly [Participant['role'], Uint8Array])[];
+  fts: [string, string, string, string];
+  derived: Derived;
+  attachments: number | null;
+  folders: ReadonlySet<string> | null;
 }
 
 /** Validated envelope: attachment metadata checked; `hasAttachments` follows it unless given. */

@@ -695,6 +695,9 @@ describe('a selection over several mailboxes (P24.04)', () => {
   describe('which row leaves the list (P24.05)', () => {
     const FA = [{ accountId: 'a', folderId: 'a-fa' }, { accountId: 'g', folderId: 'g-fa' }, { accountId: 'j', folderId: 'j-fa' }];
     const FATURALAR: ShownList = { folders: FA };
+    /** A folder of the user whose filter takes every row (P25.06, row 15). */
+    const OWN: ShownList = { userFolder: 'own' };
+    const inIn = [['a-in'], ['g-all', 'g-in'], ['j-in']];
     const [ARCHIVE, SPAM, TRASH, SENT, STARRED, INBOX] = (['archive', 'junk', 'trash', 'sent', 'starred', 'all'] as const).map((view) => ({ view }));
     /** A move to `<account>-<id>`. */
     const to = (id: string, spam?: boolean): ActionRequest =>
@@ -733,6 +736,13 @@ describe('a selection over several mailboxes (P24.04)', () => {
       ['10: Trash, Delete', TRASH, trash, inTr, all('not offered')],
       ['10a: Spam, Delete', SPAM, trash, inJu, all('leaves')],
       ['11: Trash, to Inbox', TRASH, to('in'), inTr, all('leaves')],
+      ['P25.06 15: own folder, Archive', OWN, archive, inIn, all('stays')],
+      ['P25.06 15: own folder, Delete', OWN, trash, inIn, all('leaves')],
+      ['P25.06 15: own folder, Delete, archived mail', OWN, trash, inAr, all('leaves')],
+      ['P25.06 15: own folder, Report spam', OWN, to('ju', true), inIn, all('leaves')],
+      ['P25.06 15: own folder, to Vergi', OWN, to('ve'), inIn, all('stays')],
+      ['P25.06 15: own folder, star', OWN, { kind: 'set_flagged', value: true }, inIn, all('stays')],
+      ['P25.06 15: own folder, read', OWN, { kind: 'set_read', value: true }, inIn, all('stays')],
       ['13: Sent, to Faturalar', SENT, to('fa'), [['a-se'], ['g-all', 'g-se'], ['j-se']], ['leaves', 'stays', 'leaves']],
       ['13: Starred, Archive', STARRED, archive, [['a-in'], ['g-all', 'g-in'], ['j-in']], all('stays')],
       ['13: Starred, Delete', STARRED, trash, [['a-in'], ['g-all', 'g-in'], ['j-in']], all('leaves')],
@@ -746,8 +756,14 @@ describe('a selection over several mailboxes (P24.04)', () => {
       for (const [i, m] of inTable.entries()) {
         await store.upsertMessages(m.x, [message(m.id, iso(20 + i), m.at, { flags: flags({ flagged: list === STARRED }) })]);
       }
+      if ('userFolder' in list) {
+        await store.applyUserFolders([{ folder_id: list.userFolder, name: 'Own', icon: 'folder', color: 0, position: 1, notify: false, revision: 1,
+          definition: '{"version":1,"senders":[{"kind":"domain","value":"firma.example"}],"cards":[],"except":{"senders":[],"rows":[]}}' }]);
+        await store.putEnvelopes(inTable.map((m) => ({ messageId: m.id, envelope: { sender: 'ayse@firma.example', subject: '', snippet: '' } })));
+      }
       const folders = await store.listMailboxFolders();
-      const shown = async () => ('view' in list ? await store.listInbox(list) : await store.listMessages(list)).map((m) => m.messageId);
+      const shown = async () => ('view' in list ? await store.listInbox(list) : 'userFolder' in list ? await store.listUserFolder({ folderId: list.userFolder }) : await store.listMessages(list))
+        .map((m) => m.messageId);
       const before = await shown();
       const rows = inTable.map((m) => m.id);
       expect(before.filter((id) => rows.includes(id)).sort()).toEqual([...rows].sort());

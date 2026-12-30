@@ -181,6 +181,7 @@ export function timeKey(db: SqlDb, receivedAt: string): number | null {
 const MESSAGE_CHILDREN = [
   'message_locations', 'participants', 'body_cache', 'attachment_cache', 'classifications', 'user_overrides',
   'message_overlay', 'overlay_locations', 'attachments', 'message_correspondents', 'folder_placements',
+  'folder_matches', 'folder_dirty',
 ] as const;
 
 /**
@@ -217,6 +218,8 @@ export function rekeyStaleTx(db: SqlDb, reindexKey: string): number {
         WHERE ${col} < 0`);
     }
     run(db, `INSERT INTO settings (k, v) VALUES (?, X'01') ON CONFLICT (k) DO UPDATE SET v = excluded.v`, [reindexKey]);
+    // a scan of the folders that is under way walks by ID: a row that changed its place would be left out
+    run(db, 'INSERT OR IGNORE INTO folder_dirty (message) SELECT new FROM temp.rekey WHERE EXISTS (SELECT 1 FROM folder_scans WHERE done = 0)');
   }
   run(db, 'DROP TABLE temp.rekey');
   return moved;

@@ -40,6 +40,8 @@
 // P25.05: the queue of the user's own folders belongs to the user, not to a mailbox: one dispatcher per open profile runs with
 // every pass, on `online`, when a feed says the folders changed and after something was queued (`kickFolders`). A server that
 // does not name `user_folders` gets no request.
+// P25.06: one scanner per open profile tests the mail against the filters of these folders (src/sync/folderScan.ts): after every
+// change of the mail, the folders or a filter.
 // P20.18: a wipe is marked in the record first (`KnownProfiles.mark`) and only its success forgets the profile. A marked
 // profile is wiped before it is opened; `finishWipes` wipes all of them (at the app's start, and when a session ended
 // before this module was loaded).
@@ -62,6 +64,7 @@ import { LiveChannel, type LiveOptions } from '../sync/live';
 import type { MailHint } from '../sync/hints';
 import type { OutboxApi } from '../sync/outbox';
 import { FolderOpDispatcher, type FolderOpResult, type UserFolderApi } from '../sync/userFolders';
+import { FolderScanner } from '../sync/folderScan';
 import { createWakeUpHandler, parseWakeUp, type WakeUpSource } from '../sync/push';
 import { type NewMailHost, NewMailNotifier, type NewMailStore } from './newMail';
 import { NEW_MAIL_SETTING } from '../features/settings/notificationMode';
@@ -140,6 +143,8 @@ export interface MailRuntimes {
   kick(accountId?: string): Promise<void>;
   /** Sends what the user did with their folders (P25.05): it was just queued. */
   kickFolders(): void;
+  /** Envelopes are being fetched, or a scan of the user's folders runs (P25.06): the numbers are not final and change often. */
+  readonly filling: boolean;
   /** The messages on screen now (P20.08): each account's runtime fills their previews first. */
   showing(messageIds: readonly string[]): void;
   /**
@@ -287,9 +292,11 @@ export function startMailRuntimes(o: MailRuntimesOptions): MailRuntimes {
   const withFolders = o.userFolders ?? (() => offers(o.server, 'user_folders'));
   /** The dispatcher of the open profile, while the server keeps folders. */
   const foldersNow = (): FolderOpDispatcher | null => (folders && withFolders() ? folders : null);
+  let scanner: FolderScanner | null = null;
   const onChange = (): void => {
     notifier?.changed();
     o.onChange?.();
+    void scanner?.run();
   };
   let pass: Promise<boolean> | null = null;
   let again = false;
@@ -359,6 +366,8 @@ export function startMailRuntimes(o: MailRuntimesOptions): MailRuntimes {
     notifier = null;
     folders?.stop();
     folders = null;
+    scanner?.stop();
+    scanner = null;
   };
 
   const openFolders = (organization: string): void => {
@@ -367,6 +376,8 @@ export function startMailRuntimes(o: MailRuntimesOptions): MailRuntimes {
       api: o.api as UserFolderApi, store: profileStore as unknown as MailStoreCaller, organizationId: organization, onChange,
       ...(o.onFolderResult ? { onResult: o.onFolderResult } : {}),
     });
+    scanner = new FolderScanner({ store: profileStore as unknown as MailStoreCaller, onChange: () => o.onChange?.() });
+    void scanner.run();
     void foldersNow()?.run();
   };
 
@@ -521,7 +532,13 @@ export function startMailRuntimes(o: MailRuntimesOptions): MailRuntimes {
     },
     closed,
     kick,
-    kickFolders: () => void foldersNow()?.run(),
+    kickFolders() {
+      void scanner?.run();
+      void foldersNow()?.run();
+    },
+    get filling() {
+      return runtimes.some((rt) => rt.fills) || scanner?.running === true;
+    },
     showing(messageIds) {
       for (const rt of runtimes) rt.showing(messageIds);
     },

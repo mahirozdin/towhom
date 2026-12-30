@@ -38,7 +38,7 @@
 | P22 | IN_PROGRESS | Live MVP: design, direction B | P22.27 |
 | P23 | IN_PROGRESS | Live MVP: live acceptance | P23.08 |
 | P24 | IN_PROGRESS | Folders: shared boxes, sidebar | P24.09 |
-| P25 | IN_PROGRESS | Folders: folders and filters | P25.06 |
+| P25 | IN_PROGRESS | Folders: folders and filters | P25.07 |
 | P26 | NOT_STARTED | Folders: Primary, strip, moving | P26.01 |
 | P27 | NOT_STARTED | Folders: extras, Gmail tabs | P27.01 (⏸M25) |
 
@@ -734,7 +734,7 @@ Full specification per task: [p25-folders-and-filters.md](docs/development/folde
 - [x] ⛓P25.01 **P25.03 — Folders on the server.** Encrypted per user, at most 8 pins also from two devices at once, invisible to others and agents. [Spec](docs/development/folders/p25-folders-and-filters.md#p2503--folders-on-the-server). Kritik yol.
 - [x] ⛓P25.03 **P25.04 — Operations, history, undo, sync.** A permanent move is whole or absent; undo keeps what came later. Parts a, b. [Spec](docs/development/folders/p25-folders-and-filters.md#p2504--operations-history-undo-sync). Kritik yol.
 - [x] ⛓P25.02,P25.04 **P25.05 — Folders in the local store.** Folders open offline; one queue sends operations and settings in order. [Spec](docs/development/folders/p25-folders-and-filters.md#p2505--folders-in-the-local-store). Kritik yol.
-- [ ] ⛓P25.05 **P25.06 — Membership, scan, counts.** Index walk, scan in chunks, progress and "at least"; speed and a new device are measured. Parts a, b. [Spec](docs/development/folders/p25-folders-and-filters.md#p2506--membership-scan-counts). Kritik yol.
+- [x] ⛓P25.05 **P25.06 — Membership, scan, counts.** Index walk, scan in chunks, progress and "at least"; speed and a new device are measured. Parts a, b. [Spec](docs/development/folders/p25-folders-and-filters.md#p2506--membership-scan-counts). Kritik yol.
 - [ ] ⛓P25.06 **P25.07 — Folders in the sidebar.** "+" makes a folder, with a suggestion from its name; rename, colour, order, delete with Undo. [Spec](docs/development/folders/p25-folders-and-filters.md#p2507--folders-in-the-sidebar).
 - [ ] ⛓P25.07 **P25.08 — Filter editor with live preview.** A readable sentence; what comes in and goes out is seen before saving. Parts a, b. [Spec](docs/development/folders/p25-folders-and-filters.md#p2508--filter-editor-with-live-preview).
 - [ ] ⛓P25.08 **P25.09 — The folder's page.** The filter under the title, edited in place; empty, scanning and paused states; list of changes. [Spec](docs/development/folders/p25-folders-and-filters.md#p2509--the-folders-page).
@@ -879,8 +879,8 @@ The trial address moves to the new version only with the owner's word. What come
 | MV-06 | P10.08 | Real-device push: opaque lock screen, preview opt-in, delta on open | iOS, Android | OPEN |
 | MV-07 | P17.02 | Mobile scroll/start budgets on mid-range Android, older iPhone | iOS, Android | OPEN |
 | MV-08 | P23.04 | Handover of the trial after P23.03: first real `trial.sh up`, valid certificate and live updates on a second device, desktop app, no answer from outside the private network | Web, desktop | OPEN |
-| MV-09 | P25.06 | Mid-range Android phone, test mailbox of 20,000 messages, empty device: fill time, first page of a folder, lock 10 min and return; ask the owner at the end of P25 ([steps](docs/development/folders/p27-extras-gmail-tabs.md#p2709--measurement-at-100000-messages-and-on-phones)) | Android | OPEN |
-| MV-10 | P25.06 | Older iPhone, the same in Safari and as installed web app, plus a return after more than 7 days ([steps](docs/development/folders/p27-extras-gmail-tabs.md#p2709--measurement-at-100000-messages-and-on-phones)) | iOS | OPEN |
+| MV-09 | P25.06 | Mid-range Android phone, test mailbox of 20,000 messages, empty device: fill time, first page of a folder, lock 10 min and return; ask the owner at the end of P25. Ready since P25.06; desktop numbers: [bench](docs/benchmarks/client-perf.md#the-users-own-folders-p2506) ([steps](docs/development/folders/p27-extras-gmail-tabs.md#p2709--measurement-at-100000-messages-and-on-phones)) | Android | OPEN |
+| MV-10 | P25.06 | Older iPhone, the same in Safari and as installed web app, plus a return after more than 7 days. Ready since P25.06; desktop numbers: [bench](docs/benchmarks/client-perf.md#the-users-own-folders-p2506) ([steps](docs/development/folders/p27-extras-gmail-tabs.md#p2709--measurement-at-100000-messages-and-on-phones)) | iOS | OPEN |
 | MV-11 | P26.09 | Long press, move sheet and question on real phones: no text loupe or link preview, the list still scrolls and swipes, the keyboard hides nothing | iOS, Android | OPEN |
 | MV-12 | P27.07 | Move a read message to another tab in Gmail: time until the app shows it, and whether `MODSEQ` reported it (ADR-0038) | Web, phone | OPEN |
 | MV-13 | P24.08 | Step 33 of the live kit: Archive on a real Gmail account: ToWhom's number equals All Mail without inbox, Sent, Drafts, Spam and Trash; read-only, counts only | Web | OPEN |

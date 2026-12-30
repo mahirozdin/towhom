@@ -55,6 +55,24 @@ import { createAttachmentLister, createAttachmentSource, createBodySource } from
 import { createTaskCorrector } from '../sync/taskCorrection';
 import { createUserFolderSource } from '../sync/userFolders';
 
+/** This profile asked the browser to keep its storage (P25.06). */
+const KEEP_ASKED_SETTING = 'storage.keep_asked';
+
+/**
+ * Asks the browser once per profile not to clear the store by itself (ADR-0037 measure 5): with folders a cleared store costs
+ * minutes, because every message is read and tested again. Whatever it answers, it is not asked twice.
+ */
+function askToKeepStorage(store: MailStoreCaller, surface: Pick<PlatformAdapter, 'requestPersistentStorage'>): () => void {
+  let asked: Promise<unknown> | null = null;
+  return () => {
+    asked ??= (async () => {
+      if (await store.call('getSetting', KEEP_ASKED_SETTING) === true) return;
+      await store.call('setSetting', KEEP_ASKED_SETTING, true);
+      await surface.requestPersistentStorage();
+    })().catch(() => undefined);
+  };
+}
+
 // Before the area renders: this module is loaded right before it (P22.01).
 installStyles('mail', mailCss);
 
@@ -86,7 +104,7 @@ export interface MailAreaProps {
   /** P22.02: new mail came in this session; what the button of the question about notifications does. */
   notifyAsk?: { enable(): Promise<boolean> };
   /** This surface: capability flags, notifications, push for Settings, and the save dialog of an attachment (P21.04). */
-  surface: Pick<PlatformAdapter, 'capabilities' | 'subscribePush' | 'unsubscribePush' | 'pushSubscribed' | 'devicePlatform' | 'appleBrowser' | 'saveFile' | 'copyText' | 'notify' | 'notificationsDenied'>;
+  surface: Pick<PlatformAdapter, 'capabilities' | 'subscribePush' | 'unsubscribePush' | 'pushSubscribed' | 'devicePlatform' | 'appleBrowser' | 'saveFile' | 'copyText' | 'requestPersistentStorage' | 'notify' | 'notificationsDenied'>;
   /** P21.05: a public computer: its drafts are gone with the page, and the composer says so. */
   publicComputer?: boolean;
   /** P12.10: what decides whether the server can push to this device; omitted = no push. */
@@ -142,7 +160,8 @@ export function MailArea({ shell, api, organizationId, store, features, refreshK
     };
   }, [api, organizationId, canPush, surface, publicComputer, identities, classification, hints]);
   const withFolders = offers({ features }, 'user_folders');
-  const folders = useMemo(() => (withFolders ? createUserFolderSource(store, () => kickFolders?.()) : undefined), [store, withFolders, kickFolders]);
+  const folders = useMemo(() => (withFolders ? createUserFolderSource(store, () => kickFolders?.(), publicComputer ? undefined : askToKeepStorage(store, surface)) : undefined),
+    [store, withFolders, kickFolders, publicComputer, surface]);
   const actions = useMemo<WorkspaceActions>(() => ({ onQueued: (accountIds) => accountIds.forEach((id) => kick?.(id)) }), [kick]);
   const commands = useMemo<WorkspaceCommands>(() => {
     const device = surface.devicePlatform();

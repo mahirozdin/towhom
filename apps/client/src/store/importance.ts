@@ -278,9 +278,27 @@ export function belongsTo(view: InboxView, m: PlacedMessage, folders: readonly R
   }
 }
 
+const NEVER_IN_FOLDERS = ['junk', 'trash'] as const;
+const OUTGOING = ['sent', 'drafts'] as const;
+
+/**
+ * Whether the user's own folders can hold the message (P25.06, docs/product/folders.md "What a folder can contain"): never in Spam
+ * or Trash; what is in no inbox and in Sent or Drafts neither (All Mail of Gmail holds sent mail too). Which folder: the filters.
+ */
+export function belongsToUserFolders(m: Pick<PlacedMessage, 'accountId' | 'folderIds'>, folders: readonly RoleFolder[]): boolean {
+  const roles = folders.filter((f) => f.accountId === m.accountId && m.folderIds.includes(f.folderId)).map((f) => f.role);
+  const has = (list: readonly (FolderRole | null)[]) => list.some((r) => roles.includes(r));
+  return !has(NEVER_IN_FOLDERS) && (has(['inbox']) || (m.folderIds.length > 0 && !has(OUTGOING)));
+}
+
 // The unary + makes SQLite look the folders of the one message up instead of every folder of the role.
 const HAS_ROLE = (table: 'overlay_locations' | 'message_locations', roles: readonly string[]) =>
   `EXISTS (SELECT 1 FROM ${table} l WHERE l.message = m.id AND +l.folder_id IN (SELECT folder_id FROM folders WHERE role IN (${roles.map((r) => `'${r}'`).join(', ')})))`;
+
+const PLACED_FOR_FOLDERS = (table: 'overlay_locations' | 'message_locations') => `(NOT ${HAS_ROLE(table, NEVER_IN_FOLDERS)} AND (${HAS_ROLE(table, ['inbox'])}
+    OR (EXISTS (SELECT 1 FROM ${table} l WHERE l.message = m.id) AND NOT ${HAS_ROLE(table, OUTGOING)})))`;
+/** Mail that the user's own folders can hold (`belongsToUserFolders`), pending moves included. */
+export const IN_USER_FOLDER = `(CASE WHEN o.has_locations = 1 THEN ${PLACED_FOR_FOLDERS('overlay_locations')} ELSE ${PLACED_FOR_FOLDERS('message_locations')} END)`;
 
 /**
  * In Archive (S2), pending moves included. One rule per mailbox: one of `allMail` = in All Mail and in no folder of

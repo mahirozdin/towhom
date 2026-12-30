@@ -1,6 +1,6 @@
 # Client performance benches
 
-> Last updated: 2026-12-29 — P24.03, P24.01, P22.03, P17.26, P17.02 (reference-device run is TODO P17.14)
+> Last updated: 2026-12-30 — P25.06, P24.03, P24.01, P22.03, P17.26, P17.02 (reference-device run is TODO P17.14)
 > Source: [performance budget](performance-budget.md) (blueprint §16.1), TODO P11.10/P11.11, E19 in the [acceptance matrix](../quality/acceptance-matrix.md) · Owner of: the client bench scenarios, their setup, the regression gate and its baseline, and the bench numbers measured on the development host
 
 **Question:** with 100,000 messages in the local store, how fast are the warm inbox list, opening a cached and an
@@ -73,6 +73,27 @@ Not covered here: the complex-search scope of the budget is a **1M-message deskt
 Worker protocol would take over 20 minutes per surface, so `searchComplex` runs on the 100k corpus — the 1M
 measurement belongs to the reference-device run (TODO P17.14). Keyboard navigation frames and the 120 Hz track are not
 measured. Mobile surfaces (Android WebView, iOS) are not part of this bench: [G-01](g01-mobile-scroll-startup.md) and MV-07.
+
+### The user's own folders (P25.06)
+
+Measured in the store of the gate when its other measurements are over, so the 100,000 messages all have their envelope: `folderMany` holds 50,000 of them (everybody at one domain), `folderFew` 50 (their
+numbers in the subject, spread over the older half), `folderNone` none. Timed is **the store's answer**; no screen shows a folder before P25.07. `listWhileScan` asks for a page every 50 ms, in turn of All Inbox and of the
+folder, while the scanner of the app runs one filter over all mail. The four are metrics of the gate, with a baseline since this run; the goals are those of
+[P25.06](../development/folders/p25-folders-and-filters.md#p2506--membership-scan-counts). 2026-12-30, development host, median / p95 in ms, 20 samples (50 to 100 lists during a scan); the store is in memory, as in the whole bench (on OPFS: the trial in [ADR-0037](../adr/0037-user-folders-and-filters.md#where-membership-is-computed)):
+
+| Surface | `folderMany`, goal 50 | `folderFew`, goal 50 | `folderNone`, goal 50 | `listWhileScan`, goal 100 | One filter with the lists / two more together | Numbers of the folders and their progress | All numbers of the sidebar | Load factor, load average |
+|---|---|---|---|---|---|---|---|---|
+| Chromium | 4.6 / 5.1 | 4.7 / 5 | 0.9 / 1 | 14.7 / 34.5 | 3.8 s / 3.0 s | 145.6 / 150.1 | 704.7 / 715.1 | 1, 6.4 |
+| Firefox | 8 / 11 | 8 / 9 | 1 / 2 | 13 / 20 | 6.6 s / 5.0 s | 167 / 185 | 798 / 887 | 1.12, 17.1 |
+| WebKit | 5 / 6 | 5 / 9 | 1 / 1 | 11 / 21 | 3.1 s / 2.4 s | 149 / 152 | 701 / 710 | 1, 3.8 |
+| Electron | 4.9 / 5.2 | 5.3 / 5.7 | 1 / 1.1 | 14.8 / 33.6 | 3.7 s / 3.1 s | 150.7 / 161.1 | 734.6 / 761 | 1, 2.5 |
+
+- **Every goal with a verdict is met.** One filter over all mail has a goal of 20 s.
+- **All numbers of the sidebar are over their goal of 300 ms** (recorded, no verdict). The folders are about 150 ms of it; the rest is `listMailboxFolders` and `boxCounts`, which were there before. During a fill or a scan they are read
+  every 2 s at most.
+- **A hidden tab** gets one turn of `setTimeout(0)` a second (Chromium 156 with a window, measured over 20 s with a bare timer loop): a scan of 100,000 messages takes about 200 s there instead of 4. Longer than five minutes hidden,
+  the browser may allow one turn a minute: NOT RUN.
+- **NOT RUN:** a new device on a live mailbox (end of the phase, `live.sh` is started by a person), a phone and Safari (MV-09, MV-10).
 
 ## Gate
 

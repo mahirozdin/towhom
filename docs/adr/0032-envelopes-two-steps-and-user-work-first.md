@@ -51,6 +51,7 @@ User work waits in two queues:
 - **[DECISION] With the field "Newsletter" (P27)** step 1 also reads `List-Id` and `List-Unsubscribe` and answers only whether the message is list mail and its list
   identifier. As with the rest, nothing is stored on the backend. A message whose envelope is older than the field is unknown, never "no newsletter".
 - **[DESIGN] Filling order (P25):** visible rows, then senders in the filters of pinned folders, then newest first. The middle step stays only if a live measurement shows a gain.
+  **Not built (P25.06, 2026-12-30):** the measurement needs a real mailbox, and `live.sh` is started by a person only. Without a measured gain the app fills visible rows, then newest first.
 
 ### User work first
 

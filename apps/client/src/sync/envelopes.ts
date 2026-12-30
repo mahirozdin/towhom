@@ -2,8 +2,8 @@
 // Envelope filler (P16.22, ADR-0028): the production source of the message list's sender, subject, snippet and
 // attachment metadata. The change feed is metadata only (I-06), so after each sync the runtime asks the backend
 // (POST /v1/accounts/{account}/envelopes, through the generated client, I-03) for the envelopes of the messages the
-// local store holds without one and seals each into the store (putEnvelope: search index, attachment explorer,
-// correspondents). The backend reads the provider transiently and keeps nothing.
+// local store holds without one and seals each answer into the store in one step (putEnvelopes: search index, attachment
+// explorer, correspondents, the user's folders). The backend reads the provider transiently and keeps nothing.
 // Two steps (P20.08, ADR-0032), one request at a time, except that new mail asks for its headers beside a running preview
 // request (`fillNew`, P23.17):
 //   1. `headers`: addresses, subject and date of up to 50 messages, the rows on screen first (P22.32), then newest first; the list shows them at once. The store
@@ -19,28 +19,29 @@
 import type { ApiClient, AttachmentPart, ContextParticipant, MessageEnvelope as WireEnvelope } from '../generated/api';
 import { MAX_ATTACHMENTS, type AttachmentMeta } from '../store/attachments';
 import type { RemoteEnvelopeReader } from '../features/mail/mailSearch';
-import type { EnvelopeState, EnvelopeStep, MessageEnvelope, Participant } from '../store/localStore';
+import type { EnvelopeInput, EnvelopeStep, MessageEnvelope, Participant } from '../store/localStore';
 
 export type EnvelopeApi = Pick<ApiClient, 'getMessageEnvelopes'>;
 
 /** The store side: the LocalStore itself, or the Worker client (storeClientEnvelopeStore). */
 export interface EnvelopeStore {
   listMissingEnvelopes(accountId: string, limit: number, exclude: readonly string[], step: EnvelopeStep, first?: readonly string[]): Promise<string[]>;
-  putEnvelope(messageId: string, envelope: MessageEnvelope, participants: Participant[], state: EnvelopeState): Promise<void>;
+  /** Resolves to the messages whose envelope it refuses. */
+  putEnvelopes(items: readonly EnvelopeInput[]): Promise<string[]>;
   markEnvelopesMissing(accountId: string, messageIds: readonly string[]): Promise<number>;
 }
 
 /** Minimal shape of the Worker client (store/client.ts LocalStoreClient.call). */
 export interface EnvelopeStoreCaller {
   call(method: 'listMissingEnvelopes', accountId: string, limit: number, exclude: readonly string[], step: EnvelopeStep, first?: readonly string[]): Promise<string[]>;
-  call(method: 'putEnvelope', messageId: string, envelope: MessageEnvelope, participants: Participant[], state: EnvelopeState): Promise<void>;
+  call(method: 'putEnvelopes', items: readonly EnvelopeInput[]): Promise<string[]>;
   call(method: 'markEnvelopesMissing', accountId: string, messageIds: readonly string[]): Promise<number>;
 }
 
 export function storeClientEnvelopeStore(client: EnvelopeStoreCaller): EnvelopeStore {
   return {
     listMissingEnvelopes: (a, l, x, s, f) => client.call('listMissingEnvelopes', a, l, x, s, f),
-    putEnvelope: (m, e, p, s) => client.call('putEnvelope', m, e, p, s),
+    putEnvelopes: (items) => client.call('putEnvelopes', items),
     markEnvelopesMissing: (a, m) => client.call('markEnvelopesMissing', a, m),
   };
 }
@@ -181,24 +182,22 @@ export class EnvelopeFiller {
     const res = await untilAborted(api.getMessageEnvelopes({
       ...org, accountId, idempotencyKey: newKey(), body: { message_ids: [...ids], parts: step }, ...(signal ? { signal } : {}),
     }), signal);
-    let stored = 0;
     const asked = new Set(ids);
     const answered = new Set<string>();
+    const items: EnvelopeInput[] = [];
     for (const w of res.envelopes) {
       if (!asked.has(w.message_id) || answered.has(w.message_id)) continue;
       answered.add(w.message_id);
-      const { envelope, participants } = envelopeFromWire(w);
-      const state = w.attachments !== undefined ? 'complete' : step === 'headers' ? 'headers' : 'preview_unavailable';
-      try {
-        await store.putEnvelope(w.message_id, envelope, participants, state);
-        stored++;
-      } catch {
-        signal?.throwIfAborted(); // the store is closing: that says nothing about the message
-        // A message removed meanwhile, or metadata the store refuses: skip it, never fail the others.
-        this.missing.add(w.message_id);
-      }
-      signal?.throwIfAborted();
+      items.push({
+        messageId: w.message_id, ...envelopeFromWire(w), state: w.attachments !== undefined ? 'complete' : step === 'headers' ? 'headers' : 'preview_unavailable',
+      });
     }
+    // A message removed meanwhile, or metadata the store refuses: left out, never fails the others. A store that is closing
+    // says nothing about the messages: that fails the fill.
+    const refused = items.length === 0 ? [] : await store.putEnvelopes(items);
+    signal?.throwIfAborted();
+    for (const id of refused) this.missing.add(id);
+    const stored = items.length - refused.length;
     // Everything asked and not answered (listed missing, or left out) is not asked again.
     for (const id of ids) if (!answered.has(id)) this.missing.add(id);
     const gone = ids.filter((id) => this.missing.has(id));

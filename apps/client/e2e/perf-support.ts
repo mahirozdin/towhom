@@ -10,6 +10,10 @@
 //               with Gmail's labels; and `boxCounts` of the same stores (P24.01): recorded, without a verdict
 //   groupFew, groupMost   the store's answer with the first page of one folder row over three mailboxes, 100 or 90,000 of 100,000 messages in it (P24.03):
 //               recorded, without a verdict
+//   folderMany, folderFew, folderNone   the store's answer with the first page of one of the user's own folders with half the mail, 50
+//               messages or none in it (P25.06)                                                             ≤ 50 ms
+//   listWhileScan   the store's answer to a list while a filter is run over all mail (P25.06)                ≤ 100 ms
+//               beside them, without a verdict: how long one filter and two together take, and all numbers of the sidebar
 //   openCached  click a row whose body is cached → its body frame loaded, next frame                         ≤ 100 ms
 //   openHtml    click a row the device has no body for → realistic HTML (golden-corpus newsletter) fetched
 //               from an instant source, cached, sanitized, laid out in the sandboxed frame, next frame       ≤ 100 ms
@@ -38,7 +42,9 @@ export const ROWS = Number(process.env['PERF_ROWS'] ?? GATE_ROWS);
 const here = dirname(fileURLToPath(import.meta.url));
 export const BASELINE_FILE = join(here, 'perf-baseline.json');
 
-type Samples = Record<Metric, number[]>;
+type FolderMetric = 'folderMany' | 'folderFew' | 'folderNone' | 'listWhileScan';
+/** What `pageBench` measures. */
+type Samples = Record<Exclude<Metric, FolderMetric>, number[]>;
 
 export function readBaselines(): Baselines {
   return existsSync(BASELINE_FILE) ? (JSON.parse(readFileSync(BASELINE_FILE, 'utf8')) as Baselines) : {};
@@ -335,6 +341,18 @@ export async function measureGroups(page: Page, runs: number): Promise<Record<'f
   return { few: await one('few'), most: await one('most') };
 }
 
+interface OwnFolders extends Record<FolderMetric, number[]> {
+  counts: number[]; ownCounts: number[]; scanAloneMs: number; scanTwoMs: number; rows: Record<string, number>; progress: { complete: boolean; done: number }[];
+}
+
+/** The user's own folders (P25.06), in the store of the gate after everything else in it was measured (`userFolders`, harness/perf.tsx). */
+export async function measureOwnFolders(page: Page, runs: number): Promise<OwnFolders> {
+  const raw = await page.evaluate((n) => (globalThis as unknown as { __towhomE2E: { userFolders(runs: number): Promise<OwnFolders> } }).__towhomE2E.userFolders(n), runs);
+  expect(raw.rows, 'rows of the first pages').toEqual({ folderMany: 50, folderFew: 50, folderNone: 0 });
+  expect(raw.progress.every((p) => p.complete && p.done === ROWS), 'every filter saw all mail').toBe(true);
+  return raw;
+}
+
 /** Measures, records (attachment + JSON in the output dir + console line) and gates one surface. */
 export async function runBench(page: Page, surface: string, runtime: string, url: string, info: TestInfo): Promise<void> {
   const { errors, seedMs } = await openHarness(page, url);
@@ -346,7 +364,9 @@ export async function runBench(page: Page, surface: string, runtime: string, url
   const opts = { enforceBudget: process.env['PERF_ENFORCE_BUDGET'] === '1', requireBaseline: gate && !recordBaseline };
   const base = gate && !recordBaseline ? baselines[surface] : undefined;
   const measure = async () => {
-    const raw = await page.evaluate(pageBench, BENCH);
+    const bench = await page.evaluate(pageBench, BENCH);
+    const own = await measureOwnFolders(page, BENCH.listRuns);
+    const raw = { ...bench, ...own };
     const metrics = Object.fromEntries(METRICS.map((m) => [m, stats(raw[m])])) as Record<Metric, ReturnType<typeof stats>>;
     const calibration = stats(raw.calibration);
     const factor = loadFactor(calibration.median, base?.calibrationMs);
@@ -370,14 +390,15 @@ export async function runBench(page: Page, surface: string, runtime: string, url
     surface, date: new Date().toISOString(), rows: ROWS, seedMs: Math.round(seedMs), env: environment(runtime),
     searchRowsShown: { min: Math.min(...raw.searchHits), max: Math.max(...raw.searchHits) },
     starred: stats(raw.starred), archive: boxes.archive.list, gmailArchive: boxes.gmailArchive.list,
-    boxCounts: { archive: boxes.archive.boxCounts, gmailArchive: boxes.gmailArchive.boxCounts }, groupFew: groups.few, groupMost: groups.most, calibration, baselineCalibrationMs: base?.calibrationMs ?? null, loadFactor: factor, metrics, verdicts,
+    boxCounts: { archive: boxes.archive.boxCounts, gmailArchive: boxes.gmailArchive.boxCounts }, groupFew: groups.few, groupMost: groups.most,
+    ownFolders: { scanAloneMs: Math.round(raw.scanAloneMs), scanTwoMs: Math.round(raw.scanTwoMs), counts: stats(raw.counts), ownCounts: stats(raw.ownCounts) }, calibration, baselineCalibrationMs: base?.calibrationMs ?? null, loadFactor: factor, metrics, verdicts,
     secondRun: second ? { calibration: second.calibration, loadFactor: second.factor, metrics: second.metrics, verdicts: second.verdicts } : null,
   };
   const json = JSON.stringify(record, null, 2);
   writeFileSync(info.outputPath(`perf-${surface}.json`), json);
   await info.attach(`perf-${surface}.json`, { body: json, contentType: 'application/json' });
   const rerun = second ? `; second run for the metrics over the limit: calibration ${second.calibration.median} ms, load factor ${second.factor}` : '';
-  console.log(`perf ${surface} (${ROWS} rows, ${record.env.background}, calibration ${calibration.median} ms, load factor ${factor}${rerun}): starred ${record.starred.median} / ${record.starred.p95} ms, archive ${record.archive.median} / ${record.archive.p95} ms, gmailArchive ${record.gmailArchive.median} / ${record.gmailArchive.p95} ms, boxCounts ${record.boxCounts.archive.median} and ${record.boxCounts.gmailArchive.median} ms, groupFew ${record.groupFew.median} / ${record.groupFew.p95} ms, groupMost ${record.groupMost.median} / ${record.groupMost.p95} ms; ${verdicts.map((v) =>
+  console.log(`perf ${surface} (${ROWS} rows, ${record.env.background}, calibration ${calibration.median} ms, load factor ${factor}${rerun}): starred ${record.starred.median} / ${record.starred.p95} ms, archive ${record.archive.median} / ${record.archive.p95} ms, gmailArchive ${record.gmailArchive.median} / ${record.gmailArchive.p95} ms, boxCounts ${record.boxCounts.archive.median} and ${record.boxCounts.gmailArchive.median} ms, groupFew ${record.groupFew.median} / ${record.groupFew.p95} ms, groupMost ${record.groupMost.median} / ${record.groupMost.p95} ms, one filter over all mail ${record.ownFolders.scanAloneMs} ms, two together ${record.ownFolders.scanTwoMs} ms, all numbers ${record.ownFolders.counts.median} / ${record.ownFolders.counts.p95} ms (folders ${record.ownFolders.ownCounts.median}); ${verdicts.map((v) =>
     `${v.metric} median ${v.median} / p95 ${v.p95} ms (budget ${v.budget}${v.overBudget ? ' OVER' : ''}, limit ${v.regressionLimit ?? '-'})`).join(' · ')}`);
   if (recordBaseline) {
     const next = readBaselines();

@@ -1,6 +1,6 @@
 # Client architecture — one codebase, six surfaces
 
-> Last updated: 2026-12-30 — P25.05, P25.02, P24.07, P24.04, P24.03, P24.01, P23.17, P22.43, P22.41, P22.37, P22.35, P22.32, P22.31, P22.30, P22.29, P22.25, P22.19, P22.17, P22.13, P22.12, P22.08, P22.07, P22.06, P22.04, P22.03, P22.02, P22.01, P21.18, P21.14, P20.18, P21.12, P21.10, P21.09, P21.03, P21.08, P21.05
+> Last updated: 2026-12-30 — P25.06, P25.05, P25.02, P24.07, P24.04, P24.03, P24.01, P23.17, P22.43, P22.41, P22.37, P22.35, P22.32, P22.31, P22.30, P22.29, P22.25, P22.19, P22.17, P22.13, P22.12, P22.08, P22.07, P22.06, P22.04, P22.03, P22.02, P22.01, P21.18, P21.14, P20.18, P21.12, P21.10, P21.09, P21.03, P21.08, P21.05
 > Source: blueprint §6.1–§6.6 · Owner of: ToWhom's single TypeScript/React client, its shells, surface matrix, client rules, local storage/offline, HTML mail rendering and notifications.
 
 Related: [system overview](overview.md) · [sync](sync.md) · [data model (client SQLite schema)](data-model.md) · [threat model](../security/threat-model.md) · [performance budget](../benchmarks/performance-budget.md)
@@ -281,7 +281,7 @@ The mobile shell choice (Capacitor) and the local store on mobile web views rema
 
 ADR: [ADR-0002 Local store: SQLite WASM/OPFS, FTS tokenizer, encryption per surface](../adr/0002-local-store.md) (Accepted — G-02 pass on web, Electron, Android; iOS pending MV-01)
 
-- SQLite WASM with FTS5 in a dedicated Worker. Web uses the OPFS-backed VFS; the app requests persistent storage and shows actual quota. Browsers can evict storage: the cache is always rebuildable from the backend, and the UI states this.
+- SQLite WASM with FTS5 in a dedicated Worker. Web uses the OPFS-backed VFS; the app asks the browser once per profile to keep the storage, when the user makes the first folder or opens one (P25.06; never on a public computer), and shows actual quota. Browsers can evict storage: the cache is always rebuildable from the backend, and the UI states this.
 - **Offline cache scope** is user-controlled: 7 / 30 / 90 / 365 days or full, per mailbox. Default is conservative on web and mobile **[PROPOSED: 30 days web/mobile, 90 days desktop]** (tracked in [open items](../reference/open-items.md)). Narrowing the scope purges local data only.
 - Bodies and attachments are encrypted at rest with a key held in the surface's secret storage. On web this protects against casual disk access, not against a compromised browser profile; the UI says so. The FTS index holds only keyed hashes of tokens and the Turkish/CJK tokenizer runs in TypeScript on every surface (decided from gate G-02 in ADR-0002).
 - Changing the server address creates a separate encrypted local profile namespaced by backend instance ID. Data from one instance is never sent to another.
@@ -309,7 +309,7 @@ ADR: [ADR-0002 Local store: SQLite WASM/OPFS, FTS tokenizer, encryption per surf
   outbox action), `enforceOfflineScopes` (the window moves: run by `MailRuntime` after each successful run);
   `putBody` does not keep a body outside the scope (returns false). The app shell states the surface default when it
   opens the profile (TODO P6.11 wiring). Storage status comes from `PlatformAdapter.storageStatus()`, which only reads
-  it (P21.02); `requestPersistentStorage()` asks the browser to keep the storage.
+  it (P21.02); `requestPersistentStorage()` asks the browser to keep the storage; only `askToKeepStorage` in `src/app/mailArea.tsx` calls it.
 - **Sync health (P11.09, UX-13):** `MailRuntime` classifies a failed run (`classifySyncError`: no response → offline,
   5xx/429/retryable → server unavailable, 401/403 → signed out, else error), exposes `health` + `subscribe`, and
   records each run per mailbox (`LocalStore.recordSyncResult` → v7 `sync_health`; the last success survives failed
@@ -378,7 +378,7 @@ ADR: [ADR-0002 Local store: SQLite WASM/OPFS, FTS tokenizer, encryption per surf
 ## Folders
 
 ADR: [ADR-0037 A folder is a definition plus a filter that lives in ToWhom](../adr/0037-user-folders-and-filters.md) · meaning: [folders](../product/folders.md).
-**Built so far: the meaning (P25.02), the store and the queue (P25.05).** Nothing says yet which mail matches (P25.06), and no screen shows a folder (P25.07).
+**Built so far: the meaning (P25.02), the store and the queue (P25.05), what is in a folder (P25.06).** No screen shows a folder yet (P25.07).
 
 - **`src/store/folderFilter.ts`** reads a definition of [`folder-definition.v1`](../../contracts/folder-schema/folder-definition.v1.schema.json), says whether it lets a
   message in and by which entry (`evaluate` over `mailFacts`), and whether it can take a sender (`takesSender`). `parseDefinition` reads what the server stored;
@@ -394,6 +394,18 @@ ADR: [ADR-0037 A folder is a definition plus a filter that lives in ToWhom](../a
 - **`src/store/mailDomains.ts`** answers `registrableDomain`, `isPublicMailDomain` and `isSharedEnding`. It is a module of its own because its list has 95 KB.
 - **Both sides run the same example files** (`contracts/folder-schema/examples/`): `apps/client/tests/folder-filter.test.ts` and `backend/crates/domain/tests/folder_definition.rs`.
   `verify:task -- contracts` runs both.
+- **`src/store/folderMembers.ts`** (P25.06) says which mail is in a folder. `folder_matches` holds the plain result of every filter, whatever the place or the provider folder of a
+  message, so mail that comes back from Trash needs no scan. A message is tested when its envelope is stored (`putEnvelopes`, up to 50 in one transaction), and again in the next step of
+  the scan when its time or size changed (`folder_dirty`, written by a trigger). Without an envelope it is in no folder.
+- **The list** (`listUserFolder`, `MessagePager` with `{ userFolder }`) walks `(folder_id, message)` from its end and stops at the page: what matches and was put nowhere, merged with what the user
+  put there. **The number** (`userFolderCounts`) uses the same clause (`IN_USER_FOLDER` in `importance.ts`): never Spam or Trash, nothing that is only in Sent or Drafts, the Screener as in All
+  Inbox, active mailboxes only. The store does not know the live snoozes: the caller hands them in as `snoozed`.
+- **The scan** (`src/sync/folderScan.ts`, one per open profile, run by `mailRuntimes.ts`) begins when a filter changed: 500 messages a step, the newest first, pinned folders first, then
+  `setTimeout(0)`, so a list waits for one step at most. Each step replaces the matches of its own part; its place is in the store (`folder_scans`), so a restart goes on from there. A browser gives the timer
+  of a hidden tab one turn a second, so a scan is slow there and ends when the tab is back ([measured](../benchmarks/client-perf.md#the-users-own-folders-p2506)).
+- **`folderScanProgress`** says how much of the mail each filter has seen. Until it is `complete`, a number reads "at least" and an empty folder is not called empty. It is not while a mailbox takes its
+  snapshot; a filter that asks for attachments waits for the second envelope step.
+- **The numbers of the sidebar** are read at once after anything the user did, and at most every 2 s while a fill or a scan runs (`features/mail/countReads.ts`).
 - **A definition of a newer version** is kept byte for byte and is not `editable`. What is not known makes the smallest part around it unknown: a value its row, a row
   its card, a key of an entry that entry, a key of the filter itself or of "Except" the whole filter. Unknown lets nothing in; under "Except" it lets nothing through.
 - **Where the engine matters:** the mapping of an international domain is that of the engine's `URL`. A label `xn--…` is checked here again, because Node accepts broken ones.

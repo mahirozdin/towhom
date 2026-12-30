@@ -23,7 +23,7 @@ import { LocalStore } from '../src/store/localStore';
 import type { LocalProfile } from '../src/store/profile';
 import { EnvelopeFiller, envelopeFromWire, formatMailbox } from '../src/sync/envelopes';
 import { MailRuntime, type RuntimeStoreCaller } from '../src/sync/runtime';
-import { account, folder, type MemDb, memDb, message } from './store-support';
+import { account, folder, type MemDb, memDb, message, wrapDb } from './store-support';
 import { FakeBackend, rng } from './sync-support';
 
 const P: LocalProfile = { instanceId: 'https://mail.example.org', organizationId: 'org-1' };
@@ -258,7 +258,7 @@ describe('EnvelopeFiller', () => {
           }
           return ids;
         },
-        putEnvelope: s.putEnvelope.bind(s), markEnvelopesMissing: s.markEnvelopesMissing.bind(s),
+        putEnvelopes: s.putEnvelopes.bind(s), markEnvelopesMissing: s.markEnvelopesMissing.bind(s),
       },
     });
     const filled = filler.fill();
@@ -286,6 +286,45 @@ describe('EnvelopeFiller', () => {
     expect((await reopened.getMessage('m001'))?.envelope).toEqual({ sender: '', subject: 'Büyük dosya', snippet: '' });
     expect(await new EnvelopeFiller({ api: b.api, store: reopened, accountId: ACC }).fill()).toBe(0);
     expect(b.calls).toHaveLength(1);
+  });
+
+  it('writes the 50 envelopes of an answer in one transaction; one the store refuses is left out alone and not asked for again (P25.06)', async () => {
+    const db = await memDb();
+    const sql: string[] = [];
+    const s = await store(50, { db: wrapDb(db, { exec: ((q: string, o?: { bind?: never }) => {
+      sql.push(q);
+      return o ? db.exec(q, o) : db.exec(q);
+    }) as never }), keyStore: new MemoryKeyStore() });
+    // more attachments' worth of nonsense than the store takes: a size that is no number of octets
+    const b = backend((id) => (id === 'm030' ? { ...ayse(id), attachments: [{ part_id: '2', filename: 'x', content_type: 'a/b', size: -1, inline: false }] } : ayse(id)), true);
+    const filler = new EnvelopeFiller({ api: b.api, store: s, accountId: ACC });
+    sql.length = 0;
+    const seen: number[] = [];
+    expect(await filler.fill({ onStored: (n) => seen.push(n) })).toBe(49);
+    expect(seen).toEqual([49]);
+    expect(sql.filter((q) => q.startsWith('DELETE FROM correspondents'))).toHaveLength(1);
+    const from = sql.findIndex((q) => q.startsWith('UPDATE messages SET envelope'));
+    const last = sql.findLastIndex((q) => q.startsWith('UPDATE messages SET envelope ='));
+    expect(sql.filter((q) => q.startsWith('UPDATE messages SET envelope ='))).toHaveLength(49);
+    expect(sql.slice(from, last)).not.toContain('COMMIT');
+    expect((await s.getMessage('m030'))?.envelope).toBeNull();
+    expect((await s.getMessage('m031'))?.envelope?.subject).toBe('Yenileme özeti');
+    await filler.fill();
+    expect(b.calls).toHaveLength(1);
+  });
+
+  it('a store that is closing fails the fill: no message is taken for one without an envelope', async () => {
+    const at = { db: await memDb(), keyStore: new MemoryKeyStore() };
+    const s = await store(2, { ...at, db: wrapDb(at.db, { close: () => undefined }) });
+    const b = backend(ayse);
+    const api = { getMessageEnvelopes: async (o: GetMessageEnvelopesOptions) => {
+      const res = await b.api.getMessageEnvelopes(o);
+      await s.close();
+      return res;
+    } };
+    await expect(new EnvelopeFiller({ api, store: s, accountId: ACC }).fill()).rejects.toThrow('closed');
+    const again = await LocalStore.open({ ...at, profile: P });
+    expect(await again.listMissingEnvelopes(ACC)).toEqual(['m001', 'm000']);
   });
 
   it('headers that arrive late never replace a full envelope', async () => {

@@ -9,7 +9,7 @@ import { asBytes, type SqlDb } from './sql';
 
 /** LocalStore methods callable over the protocol. */
 export const STORE_METHODS = [
-  'upsertAccount', 'applyAccountList', 'accountRenewed', 'upsertFolders', 'listFolders', 'upsertMessages', 'removeMessages', 'putEnvelope', 'listMissingEnvelopes', 'markEnvelopesMissing', 'putBody',
+  'upsertAccount', 'applyAccountList', 'accountRenewed', 'upsertFolders', 'listFolders', 'upsertMessages', 'removeMessages', 'putEnvelope', 'putEnvelopes', 'listMissingEnvelopes', 'markEnvelopesMissing', 'putBody',
   'getBody', 'getParticipants', 'listMessages', 'getMessage', 'listThread', 'search', 'setCursor', 'getCursor', 'setSetting',
   'getSetting', 'purgeAccount', 'purgeAll', 'getSyncState', 'requestResync', 'applySnapshotPage', 'applyChangePage',
   'enqueueAction', 'listActions', 'claimNextActions', 'settleAction', 'wakeActions', 'dropConfirmed', 'retryAction', 'dismissAction', 'undoAction',
@@ -21,6 +21,7 @@ export const STORE_METHODS = [
   'recordSyncResult', 'listSyncHealth',
   'getScreener', 'setScreener', 'recordScreenerChoice', 'recordPriority',
   'applyUserFolders', 'listUserFolders', 'enqueueFolderOp', 'listFolderOps', 'claimFolderOp', 'settleFolderOp',
+  'listUserFolder', 'userFolderCounts', 'scanFolderChunk', 'folderScanProgress',
 ] as const;
 export type StoreMethod = (typeof STORE_METHODS)[number];
 export type StoreApi = Pick<LocalStore, StoreMethod>;

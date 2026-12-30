@@ -44,17 +44,23 @@ export interface UserFolderSource {
   change(op: FolderOp): Promise<EnqueuedFolderOp>;
   /** Null until the server's list was read once on this device. */
   offer(): Promise<FolderOffer | null>;
+  /** The user opened one of the folders. */
+  opened(): void;
 }
 
-/** `onQueued`: something waits to be sent. */
-export function createUserFolderSource(store: MailStoreCaller, onQueued: () => void): UserFolderSource {
+/** `onQueued`: something waits to be sent. `onUsed`: the user made a folder or opened one (P25.06). */
+export function createUserFolderSource(store: MailStoreCaller, onQueued: () => void, onUsed: () => void = () => undefined): UserFolderSource {
   return {
     list: () => store.call('listUserFolders'),
     async change(op) {
       const r = await store.call('enqueueFolderOp', op);
-      if (r.refused === undefined) onQueued();
+      if (r.refused === undefined) {
+        onQueued();
+        if (op.kind === 'create') onUsed();
+      }
       return r;
     },
+    opened: onUsed,
     offer: async () => (await store.call('getSetting', OFFER_SETTING)) as FolderOffer | null,
   };
 }

@@ -1,6 +1,6 @@
 # P25 — Folders and filters: task specifications
 
-> Last updated: 2026-12-30 — P25.05, P25.04, P25.03, P25.02, P25.01, P24.00
+> Last updated: 2026-12-30 — P25.06, P25.05, P25.04, P25.03, P25.02, P25.01, P24.00
 > Source: owner-approved plan of 2026-12-29 (stage 2); [ADR-0037](../../adr/0037-user-folders-and-filters.md); [folders](../../product/folders.md); code reading at `5ab2953c` · Owner of: the task specifications P25.01–P25.09, the order and shape of their code, and the measures of the folder list, the filter editor and the folder page
 
 P25 lets a user create a folder, write its filter and open it. The meaning, the [scenarios](../../product/folders.md#scenarios) and the [texts](../../product/folders.md#texts)
@@ -473,6 +473,12 @@ addresses).
   (`T/app-health.test.tsx` keeps it out of the health dialog: guard).
 - **b. Senders of pinned folders first (measure 6), as a trial:** `POST /v1/search` with `from`, its IDs into `first` of `listMissingEnvelopes`. Measure on a live mailbox with and without. No gain → remove the code in this task and
   strike the row in [ADR-0032](../../adr/0032-envelopes-two-steps-and-user-work-first.md). `complete: false` is never "all found".
+
+- **As built:** migration 26; the SQL is in `C/store/folderMembers.ts`. Filters that stand at the same message are scanned together (at most 20), so many folders on a new device cost one walk. `folder_dirty` is written
+  by a trigger, whoever changes a message. `scanFolderChunk` answers `more`, `scanned`, `changed`; the screen hears of a scan at most every 2 s. `folder_scans` has a row for every folder with a filter.
+- **As built, what P25.07 connects:** `MailWorkspace` has no list of a folder yet, so it reads neither `userFolderCounts` nor `folderScanProgress`. P25.07 hands both, and the pager, the IDs of `hiddenBySnooze` as `snoozed`, in the
+  read of `CountReads`; calls `opened()` of the source when a folder is opened (the first one asks for storage); and names the list `{ userFolder }` to `leavesShown`.
+- **Senders of pinned folders first: not built.** The live measurement is NOT RUN ([ADR-0032](../../adr/0032-envelopes-two-steps-and-user-work-first.md#envelopes-in-two-steps)), and a step without a measured gain does not stay.
 
 **Out of scope.** The list of Primary and its count (P26). A faster path for filters with senders only: the chunked scan is inside its budget.
 

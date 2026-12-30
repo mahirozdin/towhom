@@ -110,6 +110,7 @@ import { folderIcon } from './MoveMenu';
 import { WhyImportant, mailboxLabels } from './ImportantInbox';
 import { InboxList, type ListPlace } from './InboxList';
 import { rowMarks } from './markMatches';
+import { CountReads } from './countReads';
 import { ENTRY_TITLE, type LibraryEntry, type ListEntry, MailboxTree, type MailboxSelection, VIEW_ICON, VIEW_TITLE, buildMailboxTree, needsModel } from './MailboxTree';
 import { EMPTY_FIELDS, SearchCoverageBar, type SearchFields, SearchForm, fieldsToQuery } from './MailSearch';
 import { MailSearch, type RemoteEnvelope, type RemoteEnvelopeReader, type SearchView, type ServerSearchSource, unavailableServerSearch } from './mailSearch';
@@ -193,7 +194,10 @@ export interface MailWorkspaceProps {
   waiting?: number | null;
 }
 
-export type WorkspaceHealth = Omit<SyncHealthProps, 'store' | 'labels' | 'refreshKey' | 'onChanged'>;
+export type WorkspaceHealth = Omit<SyncHealthProps, 'store' | 'labels' | 'refreshKey' | 'onChanged'> & {
+  /** P25.06: a fill or a scan of the user's folders runs, so the numbers change several times a second. */
+  filling?(): boolean;
+};
 
 export interface WorkspaceArrivals {
   /** What a clicked notification asks for: that message, or (`messageId: null`) all inboxes; `done` once it was taken. */
@@ -642,19 +646,35 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
   }, [pager]);
   const loadMore = useCallback(() => void pager.loadMore(), [pager]);
 
+  const filling = health?.filling;
+  const countReads = useRef<CountReads | null>(null);
   useEffect(() => {
+    let asked = 0;
+    let shown = 0;
     let live = true;
-    // P10.11: every Focus and Smart count from one store read
-    Promise.all([store.call('listAccounts'), store.call('listMailboxFolders'), store.call('boxCounts')]).then(([a, f, c]) => {
-      if (!live) return;
-      setAccounts(a);
-      setFolders(f);
-      setCounts(c);
-    }, () => undefined);
+    const reads = new CountReads(() => {
+      const turn = ++asked;
+      // P10.11: every Focus and Smart count from one store read
+      Promise.all([store.call('listAccounts'), store.call('listMailboxFolders'), store.call('boxCounts')]).then(([a, f, c]) => {
+        if (!live || turn < shown) return;
+        shown = turn;
+        setAccounts(a);
+        setFolders(f);
+        setCounts(c);
+      }, () => undefined);
+    }, () => filling?.() === true);
+    countReads.current = reads;
     return () => {
       live = false;
+      reads.stop();
     };
-  }, [store, refreshKey, metaKey]);
+  }, [store, filling]);
+  // P25.06: what the user did is counted at once (its rows left the list in the same event), a fill or a scan in its turn
+  const countedMeta = useRef(-1);
+  useEffect(() => {
+    countReads.current?.changed(countedMeta.current !== metaKey);
+    countedMeta.current = metaKey;
+  }, [store, filling, refreshKey, metaKey]);
 
   useEffect(() => {
     if (!actions) return undefined;

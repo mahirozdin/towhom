@@ -1,6 +1,6 @@
 # Sync and message operations
 
-> Last updated: 2026-12-30 — P25.05, P25.04, P24.05, P24.02, P23.18, P23.17, P22.45, P22.39, P23.06, P22.36, P22.34, P22.33, P22.32, P20.31, P20 root cause
+> Last updated: 2026-12-30 — P25.06, P25.05, P25.04, P24.05, P24.02, P23.18, P23.17, P22.45, P22.39, P23.06, P22.36, P22.34, P22.33, P22.32, P20.31, P20 root cause
 > Source: blueprint §8.1–§8.6 · Owner of: the two sync planes, initial and delta sync, jobs/idempotency, offline commands and conflicts, sending/scheduled send/snooze, local cache/search/threading/attachments
 
 Related decisions: [ADR-0006 canonical IDs, threading, draft and sync protocol](../adr/0006-canonical-ids-threading-sync-protocol.md) ·
@@ -456,7 +456,7 @@ The feed never carries sender, subject, snippet or attachment metadata (I-06), s
 [ADR-0032](../adr/0032-envelopes-two-steps-and-user-work-first.md)): after every successful run the mail runtime
 ([`sync/runtime.ts`](../../apps/client/src/sync/runtime.ts)) starts the envelope filler
 ([`sync/envelopes.ts`](../../apps/client/src/sync/envelopes.ts)), which asks `POST /v1/accounts/{id}/envelopes` one request
-at a time and seals each answer with `putEnvelope` (sender `"Name" <address>` from From, else Sender; participants per role).
+at a time and seals each answer with `putEnvelopes`, in one transaction (P25.06; an envelope the store refuses is left out alone) (sender `"Name" <address>` from From, else Sender; participants per role).
 
 - **Step 1, `parts: headers` (P20.08):** the messages without an envelope, 50 per request: the rows on screen first
   (P22.32), then newest first. The list shows
