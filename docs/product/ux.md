@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-30 — P26.03, P26.02, P25.09, P25.08, P25.07, P24.08, P24.07, P24.06, P24.05, P24.04, P24.02, P24.00, P22.47, P22.46, P22.44, P22.43, P22.41, P22.40, P22.38, P23.06, P22.37, P22.36, P22.35, P22.34, P22.33, P22.32, P22.31, P22.30, P22.22, P20.26, P22.21, P22.20, P22.19, P22.18, P22.17, P22.16, P22.15, P22.13, P22.12, P22.10, P20.25, P22.08, P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
+> Last updated: 2026-12-30 — P26.04, P26.03, P26.02, P25.09, P25.08, P25.07, P24.08, P24.07, P24.06, P24.05, P24.04, P24.02, P24.00, P22.47, P22.46, P22.44, P22.43, P22.41, P22.40, P22.38, P23.06, P22.37, P22.36, P22.35, P22.34, P22.33, P22.32, P22.31, P22.30, P22.22, P20.26, P22.21, P22.20, P22.19, P22.18, P22.17, P22.16, P22.15, P22.13, P22.12, P22.10, P20.25, P22.08, P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -552,6 +552,12 @@ number of unread messages ([counts](folders.md#counts)). It is a navigation with
 with a dot, and words for a screen reader, when one of those has unread mail; the open folder is always in view. A name is cut after 16 characters; the tooltip and a screen reader have all of it. Opening a
 folder moves no other item, and nothing moves under the mouse when a number goes. On a phone the strip stands with the list only, not in the search, and scrolls sideways while Primary stands still. The drawer covers it (`inert`).
 Locked by `apps/client/tests/app-strip.test.tsx`, `apps/client/e2e/{overflow,a11y}.spec.ts` and the pictures `strip-*` of `design-visual.spec.ts`.
+
+**Pinning (P26.04):** every folder of the user has a pin at the end of its row in the sidebar, always in view: filled = pinned, and its name says what a press does ("Pin {folder}", "Unpin {folder}"). The menu button of the row
+comes beside it with the pointer or the keyboard, and always on a touch screen. When all eight places are taken, or another device took the last one meanwhile, a question beside the pin (a sheet on a phone) lists the eight; the chosen one
+gives its place, and Escape, Back, the close button or a press outside change nothing. Unpinning has no undo; a notice says how many messages of the filter show in Primary again, also for a folder that gave its place. An item of the strip has a
+menu with "Move earlier", "Move later" and "Unpin {folder}": right button, menu key, `Shift+F10`, or a finger that rests on it. The filter editor has the box "Pin above Primary", saved with the rest. Locked by
+`apps/client/tests/app-pin.test.tsx`, `apps/client/e2e/{a11y,back}.spec.ts` and the pictures `ninth-pin-*`.
 
 **Names of mailboxes and folders (P21.12):** a mailbox is named by its own address in the tree, the filter, the rows, the
 search, Settings and the agent consent page. The address is read once per mailbox and kept on the device, so it is there

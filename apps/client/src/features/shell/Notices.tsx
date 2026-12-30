@@ -8,7 +8,7 @@ import { restFocus } from '../../design/controls/layer';
 import { x } from '../../design/icons/entry';
 import { type Translate, useLocale, useT } from '../../i18n/I18nProvider';
 import { DraftNoticeBar } from '../mail/DraftsView';
-import { type FolderNotice, failureText as folderFailureText, undoneText } from '../folders/refusals';
+import { type FolderNotice, failureText as folderFailureText, undoneText, unpinnedText } from '../folders/refusals';
 import { ActionNoticeBar, noticeRequest } from '../mail/MailActions';
 import { useLeaveAfter } from './useLeaveAfter';
 import type { MailNotices, ReminderFailure, ReminderNotice } from './useMailNotices';
@@ -85,6 +85,21 @@ function ReminderNoticeBar({ notice, closeAfterMs = 10_000, onUndo, onDismiss }:
   );
 }
 
+const folderText = (t: Translate, notice: FolderNotice): string => {
+  switch (notice.phase) {
+    case 'failed':
+      return folderFailureText(t, notice);
+    case 'undone':
+      return undoneText(t, notice);
+    case 'unpinned':
+      return unpinnedText(t, notice);
+    case 'gone':
+      return t('folders.goneElsewhere', { folder: notice.name });
+    case 'deleted':
+      return t('folders.deleted', { folder: notice.name });
+  }
+};
+
 /** "{folder} deleted" with Undo, or what the server did not do to a folder and why (P25.07); that stays until the user has seen it. */
 function FolderNoticeBar({ notice, closeAfterMs = 10_000, onUndo, onDismiss }: { notice: FolderNotice; closeAfterMs?: number | undefined; onUndo(): void; onDismiss(): void }) {
   const t = useT();
@@ -94,7 +109,7 @@ function FolderNoticeBar({ notice, closeAfterMs = 10_000, onUndo, onDismiss }: {
   const { held } = useLeaveAfter(card, leaves, notice, onDismiss);
   return (
     <div className="mail-notice" ref={card} data-notice="folder" data-phase={notice.phase}>
-      <p role={failed ? 'alert' : 'status'} className="mail-notice-text">{notice.phase === 'failed' ? folderFailureText(t, notice) : notice.phase === 'undone' ? undoneText(t, notice) : t('folders.deleted', { folder: notice.name })}</p>
+      <p role={failed ? 'alert' : 'status'} className="mail-notice-text">{folderText(t, notice)}</p>
       <IconButton icon={x} data-action="dismiss-notice" label={t('mail.actions.dismiss')} tooltip="end" onClick={onDismiss} />
       {notice.phase !== 'deleted' ? null : <div className="mail-notice-actions"><button type="button" className="btn btn-quiet" data-action="undo" onClick={onUndo}>{t('mail.actions.undo')}</button></div>}
       {leaves === null ? null : <span className="mail-notice-time" aria-hidden="true" data-held={held} style={{ animationDuration: `${leaves}ms` }} />}

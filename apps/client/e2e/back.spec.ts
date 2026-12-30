@@ -7,7 +7,7 @@
 //   * Back ends a selection and closes the reconnect form, and closing an answer leaves its message where it was read (P22.44);
 //   * the address stays "/", and an entry holds nothing but a number.
 import { expect, type Page } from '@playwright/test';
-import { BOXES, DesignBackend, TIME_ZONE, openDesign, row } from './design-support';
+import { BOXES, DesignBackend, NINE_FOLDERS, TIME_ZONE, openDesign, row } from './design-support';
 import { test } from './own-profile';
 
 const NEWEST = 'Marangoz teklifi geldi';
@@ -230,6 +230,24 @@ test('one more mailbox: Back is the way back of each screen, then Settings, then
   await expect(page.locator('.settings')).toHaveCount(0);
   await expect(page.locator('.inbox-row').first()).toBeVisible();
 });
+
+for (const width of [390, 1440]) {
+  test(`the question for the ninth pin: Back closes it and nothing changes, ${width} px (P26.04)`, async ({ page }) => {
+    await page.setViewportSize({ width, height: width < 640 ? 844 : 900 });
+    await openDesign(page, new DesignBackend(BOXES()).withFolders(NINE_FOLDERS()));
+    await page.evaluate(() => { Object.assign(globalThis, { stayed: true }); });
+    const under = width < 640 ? 1 : 0;
+    if (under === 1) await page.locator('[data-action="boxes"]').click();
+    const pin = page.locator('[data-pin="uf-9"]');
+    await pin.click();
+    await expect(page.locator('.pin-swap')).toBeVisible();
+    await opened(page, under + 1);
+    await back(page, under);
+    await expect(page.locator('.pin-swap')).toHaveCount(0);
+    await expect(pin).toBeFocused();
+    await expect(pin).toHaveAttribute('aria-pressed', 'false');
+  });
+}
 
 test('the images of a message add no entry, and a reload leaves none behind', async ({ page }) => {
   await start(page, 1440);

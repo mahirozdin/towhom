@@ -5,7 +5,7 @@
 // (html-corpus.spec.ts). Baselines are Chromium on Linux; after a wanted change update the named file only
 // (`playwright test e2e/design-visual.spec.ts --update-snapshots -g "<name>"`), look at it and say why in the commit.
 import { expect, type Page } from '@playwright/test';
-import { DesignBackend, type Mailbox, BOXES, EIGHT_FOLDERS, FOLDERS, TIME_ZONE, openDesign, pinned, row, settled } from './design-support';
+import { DesignBackend, type Mailbox, BOXES, EIGHT_FOLDERS, FOLDERS, NINE_FOLDERS, TIME_ZONE, openDesign, pinned, row, settled } from './design-support';
 import { test } from './network-change';
 
 const press = (page: Page, selector: string) => page.locator(selector).filter({ visible: true }).first().click();
@@ -220,6 +220,20 @@ for (const [width, height, theme, n] of [[1440, 900, 'light', 4], [1440, 900, 'd
     await page.emulateMedia({ colorScheme: theme });
     await page.setViewportSize({ width, height });
     await shoot(page, strip(n === 8 ? EIGHT_FOLDERS : () => pinned(FOLDERS())), width < 640, `strip-${n}-${width}-${theme}`);
+  });
+}
+
+// P26.04: eight are pinned and the pin of the ninth was pressed: the question stands beside it.
+for (const [width, height] of [[1440, 900], [390, 844]] as const) {
+  test(`the question for the ninth pin, light, ${width}`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme: 'light' });
+    await page.setViewportSize({ width, height });
+    await shoot(page, { name: 'ninth-pin', boxes: BOXES, folders: NINE_FOLDERS, async show(p, phone) {
+      if (phone) await press(p, '.list-bar [data-action="boxes"]');
+      await expect(p.locator('[data-user-folder="uf-1"] .tree-count')).toHaveText('3');
+      await press(p, '[data-pin="uf-9"]');
+      await expect(p.locator('[data-replace="uf-1"]')).toBeFocused();
+    } }, width < 640, `ninth-pin-${width}-light`);
   });
 }
 

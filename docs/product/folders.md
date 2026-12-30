@@ -1,9 +1,9 @@
 # Folders, filters and Primary
 
-> Last updated: 2026-12-30 — P26.03, P26.02, P26.01, P25.09, P25.08, P25.07, P25.01, P24.00
+> Last updated: 2026-12-30 — P26.04, P26.03, P26.02, P26.01, P25.09, P25.08, P25.07, P25.01, P24.00
 > Source: owner decisions 2026-12-29 (KR46–KR51), [ADR-0037](../adr/0037-user-folders-and-filters.md), [ADR-0038](../adr/0038-gmail-tabs-as-provider-facts.md) · Owner of: folders of the user, filters, Primary, pins and the question after a move: their meaning, scenarios and texts
 
-**Status: folders and filters are built (P25), and Primary as list, number and start view with the notifications by place (P26.01, P26.02) and the strip with its keys (P26.03); pinning and moving by hand are not (P26).** Phases P24–P27 build it. The sidebar has folders since P25.07 ([UX](ux.md), UX-02): make, rename, icon and color, order, delete, open. The filter is written in an editor that shows what comes in and goes out before it is saved (P25.08). The folder has its page with the filter, its states and its changes (P25.09). There is no move by hand yet (P26) and no "Why here?" (P27). Where data lives, where membership is computed,
+**Status: folders and filters are built (P25), and Primary as list, number and start view with the notifications by place (P26.01, P26.02) the strip with its keys (P26.03) and pinning (P26.04); moving by hand is not (P26).** Phases P24–P27 build it. The sidebar has folders since P25.07 ([UX](ux.md), UX-02): make, rename, icon and color, order, delete, open. The filter is written in an editor that shows what comes in and goes out before it is saved (P25.08). The folder has its page with the filter, its states and its changes (P25.09). There is no move by hand yet (P26) and no "Why here?" (P27). Where data lives, where membership is computed,
 how undo works and all limits are in [ADR-0037](../adr/0037-user-folders-and-filters.md). Values marked [PROPOSED] can change without a new decision.
 
 ## The rule in three sentences
@@ -210,7 +210,7 @@ Everything dragging does can be done without it, with one pointer or with keys (
 | Undo | In the panel or the notice | `Z` | In the panel or the notice |
 | Cancel a drag | Let go outside a target | `Esc` | — |
 | Open Primary or a pinned folder | The strip | `1` is Primary, `2`–`9` the pinned folders | The strip scrolls; also in Boxes |
-| Order of folders and pins | Drag | "Move earlier" and "Move later" in the folder's menu | The same menu |
+| Order of folders and pins | Drag | "Move earlier" and "Move later": for the sidebar in the folder's menu there, for the pins in the menu of the strip item (right button, menu key or `Shift+F10`) | The same menus; that of a strip item by a finger that rests on it |
 | Everything about one sender | The name in the reader | The same button with `Enter` | The same, as a sheet |
 
 - **The Move menu** has a search, the last used folders, the other folders, "New folder", and apart from them, under "Moves in your account", Archive, Spam, Trash and the provider's folders.
@@ -260,7 +260,7 @@ Every text in English and Turkish (I-14). The word is **filter / filtre**; the u
 | Kept edit | Your change to this filter waits: the same condition was changed on another device. · Open filter | Bu filtredeki değişikliğiniz bekliyor: aynı koşul başka bir cihazda değişti. · Filtreyi aç |
 | Changing all the time | This folder keeps changing on another device. Your filter is not saved yet, and nothing is lost. · Try again | Bu klasör başka bir cihazda sürekli değişiyor. Filtreniz henüz kaydedilmedi, hiçbir şey kaybolmadı. · Yeniden dene |
 | Deleted while editing | This folder was deleted on another device. · Create as new folder | Bu klasör başka bir cihazda silindi. · Yeni klasör olarak oluştur |
-| Pin | Pin above Primary · {used} of 8 used | Birincil'in üstüne sabitle · 8 yerin {used} tanesi dolu |
+| Pin | Pin above Primary · {used} of {limit} used | Birincil'in üstüne sabitle · {limit} yerin {used} tanesi dolu |
 | Preview | {count} messages in the folder after saving, {now} now | Kaydedince klasörde {count} ileti, şimdi {now} |
 | Preview scope | All accounts, all mail | Bütün hesaplar, bütün geçmiş |
 | Preview changes | All · {in} come in · {out} go out | Hepsi · {in} girecek · {out} çıkacak |
@@ -310,8 +310,10 @@ Every text in English and Turkish (I-14). The word is **filter / filtre**; the u
 | Strip | Primary and pinned folders · {n} more · {n} more, with unread messages · unread messages: {count} | Birincil ve sabit klasörler · Diğer {n} · Diğer {n}, okunmamış ileti var · okunmamış ileti: {count} |
 | Commands: shortcut list, palette | Pinned folder {n} · Go to {folder} | {n}. sabit klasör · Git: {folder} |
 | Pin button | Pin {folder} · Unpin {folder} | {folder} klasörünü sabitle · {folder} klasörünün sabitlemesini kaldır |
-| Ninth pin | You can pin up to 8 folders. Which one should it replace? | En çok 8 klasör sabitlenir. Hangisinin yerine geçsin? |
+| Ninth pin | You can pin up to {limit} folders. Which one should it replace? | En çok {limit} klasör sabitlenir. Hangisinin yerine geçsin? |
 | Unpinned | {folder} is no longer pinned. {count} messages show in Primary again. | {folder} artık sabit değil. {count} ileti yeniden Birincil'de görünüyor. |
+| Unpinned, nothing comes back | {folder} is no longer pinned. | {folder} artık sabit değil. |
+| Pinned after it was deleted elsewhere | {folder} was deleted on another device. | {folder} klasörü başka bir cihazda silinmiş. |
 | Notifications | Notify about new messages in {folder} | {folder} klasörüne yeni ileti gelince bildir |
 | Gmail offer | Make folders from Gmail's Promotions, Social and Updates tabs? · Add · Not now | Gmail'in Tanıtımlar, Sosyal ve Güncellemeler sekmeleri klasör olsun mu? · Ekle · Şimdi değil |
 | Gmail tabs in the form | From Gmail · Add {tab} · {count} messages | Gmail'den · {tab} klasörünü ekle · {count} ileti |

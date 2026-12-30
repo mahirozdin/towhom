@@ -6,6 +6,7 @@ import type { Translate } from '../../i18n/I18nProvider';
 import { FOLDER_LIMITS } from '../../store/folderFilter';
 import type { FolderOp, FolderRefusal } from '../../store/userFolders';
 import type { UserFolderSource } from '../../sync/userFolders';
+import { counted } from './counts';
 
 /** What the user wanted. */
 export type FolderWish = 'create' | 'rename' | 'delete' | 'undelete' | 'change' | 'undo';
@@ -15,6 +16,10 @@ export type FolderNotice =
   | { readonly phase: 'deleted'; readonly name: string; undo(): void }
   /** An operation of the history was taken back (P25.09). `filter`: it had changed one. */
   | { readonly phase: 'undone'; readonly filter: boolean; readonly back: number; readonly stayed: number }
+  /** The pin is off (P26.04). `count`: mail of its filter that Primary shows again; `partial`: at least so much. */
+  | { readonly phase: 'unpinned'; readonly folderId: string; readonly name: string; readonly count: number; readonly partial: boolean }
+  /** Another device deleted the folder that was to be pinned. */
+  | { readonly phase: 'gone'; readonly name: string }
   /** `name`: null when nobody here knows it any more. */
   | { readonly phase: 'failed'; readonly wish: FolderWish; readonly name: string | null; readonly code: FolderRefusal };
 
@@ -51,6 +56,14 @@ export function undoneText(t: Translate, { filter, back, stayed }: Extract<Folde
   return stayed > 0 ? t('folders.undone.stayed', { count: stayed }) : back > 0 ? t('folders.undone.back', { count: back }) : `${t('mail.actions.undone')}.`;
 }
 
+export const unpinnedText = (t: Translate, { name, count, partial }: Extract<FolderNotice, { phase: 'unpinned' }>): string =>
+  `${t('folders.unpinned', { folder: name })}${count === 0 ? '' : ` ${counted(t, 'folders.unpinned.back', count, partial)}`}`;
+
+/** The change of a pin that the server refused is asked again (`usePins`): no place was free, or the folder that was to give its own is gone. */
+export const pinAsksAgain = ({ set }: Extract<FolderOp, { kind: 'setting' }>, code: FolderRefusal): boolean =>
+  set.pinned === true && (code === 'too_many_pins' || (set.replaces !== undefined && code === 'not_found'));
+const aboutPin = (op: FolderOp) => op.kind === 'setting' && (op.set.pinned !== undefined || op.set.pin_position !== undefined);
+
 const wishOf = (op: FolderOp): FolderWish =>
   op.kind === 'create' || op.kind === 'delete' || op.kind === 'undelete' ? op.kind : op.kind === 'setting' && op.set.name !== undefined ? 'rename' : 'change';
 
@@ -59,7 +72,8 @@ export function useFolderRefusals(source: UserFolderSource | undefined, tell: (n
   useEffect(() => source?.onResult((r) => {
     if (r.type !== 'refused' || r.op.kind === 'undo') return; // an undo is told by the list of changes (useOwnFolders)
     const { op, code } = r;
-    const say = (name: string | null) => tell({ phase: 'failed', wish: wishOf(op), name, code });
+    if (op.kind === 'setting' && pinAsksAgain(op, code)) return;
+    const say = (name: string | null) => tell(name !== null && aboutPin(op) && code === 'not_found' ? { phase: 'gone', name } : { phase: 'failed', wish: wishOf(op), name, code });
     if (op.kind === 'create') say(op.name);
     else if (op.kind === 'undelete') say(op.was.name);
     else if (op.kind === 'operation') say(null);

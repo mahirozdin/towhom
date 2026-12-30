@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // What can be done with a folder of the user, in its row of the sidebar (P25.07) and on its page (P25.09).
-import type { MenuEntry } from '../../design/controls/Menu';
-import { chevronDown, chevronUp, circlePause, funnel, history, palette, pencil, trash2 } from '../../design/icons/mail';
+import type { MenuEntry, MenuItem } from '../../design/controls/Menu';
+import { chevronDown, chevronUp, circlePause, funnel, history, palette, pencil, pin, trash2 } from '../../design/icons/mail';
 import type { Translate } from '../../i18n/I18nProvider';
 import type { UserFolderView } from '../../store/userFolders';
 
@@ -15,11 +15,21 @@ export interface FolderCommands {
   /** To this place; 1 is the first. */
   move(folder: UserFolderView, position: number): void;
   remove(folder: UserFolderView): void;
+  /** Pins the folder, or takes its pin off (P26.04). */
+  pin(folder: UserFolderView): void;
+  /** To this place among the pinned folders; 1 is the first. */
+  movePin(folder: UserFolderView, place: number): void;
   /** Stops the filter for new mail, or lets it go on; omitted while the server does not offer it. */
   pause?(folder: UserFolderView): void;
   /** The list of what was done to it; omitted without a way to the server. */
   changes?(folder: UserFolderView): void;
 }
+
+/** "Move earlier" and "Move later", where there is somewhere to go. */
+const order = (t: Translate, at: number, last: number, to: (place: number) => void): MenuItem[] => [
+  ...(at > 1 ? [{ key: 'earlier', label: t('folders.earlier'), icon: chevronUp, onSelect: () => to(at - 1) }] : []),
+  ...(at < last ? [{ key: 'later', label: t('folders.later'), icon: chevronDown, onSelect: () => to(at + 1) }] : []),
+];
 
 export function folderMenu(t: Translate, folder: UserFolderView, last: number, c: FolderCommands): MenuEntry[] {
   const at = folder.position;
@@ -30,9 +40,16 @@ export function folderMenu(t: Translate, folder: UserFolderView, last: number, c
     { key: 'rename', label: t('folders.rename'), icon: pencil, onSelect: () => c.rename(folder) },
     { key: 'look', label: t('folders.look'), icon: palette, onSelect: () => c.look(folder) },
     ...(changes ? [{ key: 'changes', label: t('folders.changes'), icon: history, onSelect: () => changes(folder) }] : []),
-    ...(at > 1 ? [{ key: 'earlier', label: t('folders.earlier'), icon: chevronUp, onSelect: () => c.move(folder, at - 1) }] : []),
-    ...(at < last ? [{ key: 'later', label: t('folders.later'), icon: chevronDown, onSelect: () => c.move(folder, at + 1) }] : []),
+    ...order(t, at, last, (to) => c.move(folder, to)),
     'separator',
     { key: 'delete', label: t('folders.delete'), hint: t('folders.delete.hint'), icon: trash2, danger: true, onSelect: () => c.remove(folder) },
+  ];
+}
+
+/** The menu of a pinned folder in the strip (P26.04): the order there is its own, not that of the sidebar. */
+export function stripMenu(t: Translate, folder: UserFolderView, last: number, c: Pick<FolderCommands, 'pin' | 'movePin'>): MenuEntry[] {
+  return [
+    ...order(t, folder.pinPosition ?? 1, last, (to) => c.movePin(folder, to)),
+    { key: 'unpin', label: t('folders.unpin', { folder: folder.name }), icon: pin, onSelect: () => c.pin(folder) },
   ];
 }

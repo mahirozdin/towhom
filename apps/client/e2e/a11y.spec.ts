@@ -188,6 +188,53 @@ for (const [query, width] of [['', 1024], ['&theme=dark', 1024], ['&locale=tr', 
   });
 }
 
+// P26.04: the pin of a row, the question for the ninth pin and the menu of a strip item, by keyboard: axe, sizes, and inside the window.
+for (const [query, width, height] of [['', 1440, 900], ['&locale=tr&theme=dark', 1440, 900], ['&theme=dark', 700, 420], ['', 390, 844], ['&locale=tr&theme=dark', 390, 844]] as const) {
+  test(`axe: the pin and the question for the ninth${query} at ${width}px (P26.04)`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    const errors = await harness(page, 'workspace', `?folders=ninth${query}`);
+    if (width < 1024) await page.locator('[data-action="boxes"], [data-action="toggle-sidebar"]').filter({ visible: true }).first().click();
+    const pin = page.locator('[data-pin="uf-9"]');
+    await pin.scrollIntoViewIfNeeded();
+    const box = async (of: typeof pin) => (await of.boundingBox()) ?? { x: 0, y: 0, width: 0, height: 0 };
+    const size = await box(pin);
+    if (width < 640) expect(Math.min(size.width, size.height)).toBeGreaterThanOrEqual(44);
+    else expect([size.width, size.height]).toEqual([32, 32]);
+    await pin.focus();
+    await page.keyboard.press('Enter');
+    const swap = page.locator('.pin-swap');
+    await expect(page.locator('[data-replace="uf-1"]')).toBeFocused();
+    expect(await serious(page), 'question').toEqual([]);
+    await swap.evaluate((x) => Promise.all(x.getAnimations().map((a) => a.finished)));
+    const [q, close] = [await box(swap), await box(page.locator('[data-action="pin-swap-close"]'))];
+    expect(q.x >= 0 && q.y >= 0 && q.x + q.width <= width && q.y + q.height <= height, JSON.stringify(q)).toBe(true);
+    if (width < 640) expect([q.x, q.width, q.y + q.height]).toEqual([0, width, height]); // a sheet
+    else {
+      expect([q.width, close.width, close.height]).toEqual([272, 32, 32]);
+      expect(q.x).toBeGreaterThanOrEqual(size.x + size.width);
+      expect(await page.locator('.pin-swap .menu-item').evaluateAll((all) => all.map((x) => x.getBoundingClientRect().height))).toEqual(Array(8).fill(36));
+    }
+    for (let i = 0; i < 9; i++) await page.keyboard.press('Tab'); // the eight and the close button, then the first again
+    await expect(page.locator('[data-replace="uf-1"]')).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(swap).toHaveCount(0);
+    await expect(pin).toBeFocused();
+    if (width === 1440) {
+      const item = page.locator('[data-strip="uf-2"]');
+      await item.focus();
+      await page.keyboard.press('Shift+F10');
+      await expect(page.locator('.strip-menu [data-menu-item="earlier"]')).toBeFocused();
+      expect(await serious(page), 'menu of the strip').toEqual([]);
+      const [menu, own] = [await box(page.locator('.strip-menu .menu')), await box(item)];
+      expect([Math.round(menu.x), menu.y >= own.y + own.height]).toEqual([Math.round(own.x), true]);
+      await page.keyboard.press('Enter');
+      await expect(page.locator('.folder-strip li').nth(1).locator('[data-strip]')).toHaveAttribute('data-strip', 'uf-2');
+      await expect(item).toBeFocused();
+    }
+    expect(errors).toEqual([]);
+  });
+}
+
 // P25.09: the other states of a folder's page. A state without its own look is still another text and another control.
 for (const [query, width] of [['', 1280], ['&locale=tr&theme=dark', 1280], ['&locale=tr', 390], ['&theme=dark', 390]] as const) {
   test(`axe: every state of a folder's page${query} at ${width}px (P25.09)`, async ({ page }) => {

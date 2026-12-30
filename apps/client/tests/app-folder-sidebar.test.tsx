@@ -276,7 +276,6 @@ describe('the sidebar', () => {
     }, 5000);
     expect(a.selection()).toBe('view:primary');
     expect(a.seen.some((s) => s.path === '/v1/actions')).toBe(false); // I-07
-    expect(a.q('[data-section="folders"]')?.textContent).not.toMatch(/pin/i); // row 10
   }, TIMEOUT);
 
   it('8: Z brings the folder back too, not the mail action before it', async () => {

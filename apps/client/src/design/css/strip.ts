@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The strip with Primary and the pinned folders over list and reader (P26.03), and its one scrolling row on a phone.
 export const stripCss = `
-.folder-strip { display: flex; grid-row: 1; grid-column: -3 / -1; min-inline-size: 0; min-block-size: 2.75rem; padding-inline: 0.8125rem 0.5rem; border-block-end: 1px solid var(--color-border); background: var(--color-bg); }
+.folder-strip { position: relative; display: flex; grid-row: 1; grid-column: -3 / -1; min-inline-size: 0; min-block-size: 2.75rem; padding-inline: 0.8125rem 0.5rem; border-block-end: 1px solid var(--color-border); background: var(--color-bg); }
 .workspace[data-layout="three"] > .folder-strip { border-start-start-radius: var(--radius-lg); border-start-end-radius: var(--radius-lg); }
 .workspace[data-layout="three"] > .folder-strip ~ :is(.mail-list, .mail-detail) { border-start-start-radius: 0; border-start-end-radius: 0; }
 /* clipped sideways only, for a name wider than everything there is */
@@ -22,6 +22,9 @@ export const stripCss = `
 .strip-item[aria-current="page"] > :is(.icon, .folder-ink) { color: var(--color-accent-text); }
 .strip-item[aria-current="page"] > .strip-count { font-weight: var(--font-weight-medium); color: var(--color-text); }
 .strip-items > li:has(> [aria-current="page"])::after { content: ""; position: absolute; inset: auto 0.4375rem 0; block-size: 2px; background: var(--color-accent-text); }
+/* the menu of an item, under its start or its end: outside the row, which clips */
+.strip-menu { position: absolute; inset-block: 0; inline-size: 0; }
+.strip-items > li:not(:first-child) > .strip-item { -webkit-touch-callout: none; user-select: none; }
 .strip-more { flex: none; align-items: center; }
 .strip-more > .strip-item { font-variant-numeric: tabular-nums; }
 .strip-more > .strip-item > .icon { inline-size: 0.875rem; block-size: 0.875rem; }

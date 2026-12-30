@@ -10,7 +10,7 @@
 // `deliver(n)` puts n newer ones on top, as a sync does), and `density(name)` switches the density in place; P24.07 adds `labels=1` (40 folders
 // more, some with awkward names, and the third mailbox) and `textScale(n)`; P25.07 adds `folders=1` (three folders of the user, one of them with a
 // filter, and the offline source over them); P25.09 adds `folders=states` (one folder more for each state of its page) and `folders=public` (the
-// same on a public computer); P26.03 adds `folders=pinned` (eight pinned folders for the strip); P17.07 adds `commands=1` (the command layer: shortcuts, palette) for the keyboard-only journey of e2e/a11y.spec.ts.
+// same on a public computer); P26.03 adds `folders=pinned` (eight pinned folders for the strip) and P26.04 `folders=ninth` (one more without a pin); P17.07 adds `commands=1` (the command layer: shortcuts, palette) for the keyboard-only journey of e2e/a11y.spec.ts.
 import { StrictMode, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { MailWorkspace } from '../../src/features/mail/MailWorkspace';
@@ -158,9 +158,9 @@ async function seedFolders(): Promise<void> {
   });
   await store.call('applyUserFolders', [own(1, 'Faturalar', 4, ['can@example.org', 'mehmet@example.com.tr']), own(2, 'Projeler/2026', 1), own(3, 'Sonra', 0)]);
   await store.call('setSetting', 'user_folders.offer', { fields: ['from', 'to_cc', 'subject', 'has_attachment', 'size', 'account'], changes: ['place', 'add', 'close', 'pause', 'resume', 'pin'], limits: {}, history_days: 90 });
-  if (folderMode === 'pinned') {
+  if (folderMode === 'pinned' || folderMode === 'ninth') {
     await store.call('applyUserFolders', [own(1, 'Faturalar', 4, ['can@example.org']), own(2, 'Projeler/2026', 1), own(3, 'Uzun adlı bir müşteri klasörü', 2), own(4, 'Seyahat planları', 5),
-      own(5, 'Banka ve kartlar', 3), own(6, 'Bültenler', 0), own(7, 'Site yönetimi', 6), own(8, 'Servisler', 0, ['noreply@service.example'])].map((f, i) => ({ ...f, pin_position: i + 1 })));
+      own(5, 'Banka ve kartlar', 3), own(6, 'Bültenler', 0), own(7, 'Site yönetimi', 6), own(8, 'Servisler', 0, ['noreply@service.example']), ...(folderMode === 'ninth' ? [own(9, 'Okul', 2)] : [])].map((f, i) => (i < 8 ? { ...f, pin_position: i + 1 } : f)));
   }
   if (withStates) await seedStates();
   while ((await store.call('scanFolderChunk', 500)).more);

@@ -95,6 +95,8 @@ export const EIGHT_FOLDERS = () => pinned([
   userFolder('uf-5', 'Banka ve kartlar', 5), userFolder('uf-6', 'Bültenler', 0), userFolder('uf-7', 'Seyahat planları ve biletler', 1),
   userFolder('uf-8', 'Site yönetimi', 6, ['ayse.demirtas@posta.example']),
 ]);
+/** One more, without a pin (P26.04). */
+export const NINE_FOLDERS = () => [...EIGHT_FOLDERS(), userFolder('uf-9', 'Okul', 2)];
 /** What breaks the sidebar and the strip: a name of 80 characters, mail with a count, and many of them. */
 export const LONG_FOLDERS = () => pinned([
   userFolder('uf-long', LONG_WORD.slice(0, 80), 4, [LONG_ADDRESS]),

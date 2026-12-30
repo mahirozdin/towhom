@@ -456,9 +456,9 @@ describe('the other controls', () => {
 });
 
 describe('icons', () => {
-  it('18 for the entry and 62 for the mail area, none in both', () => {
+  it('18 for the entry and 63 for the mail area, none in both', () => {
     const [a, b] = [Object.keys(entryIcons), Object.keys(mailIcons)];
-    expect([a.length, b.length]).toEqual([18, 62]);
+    expect([a.length, b.length]).toEqual([18, 63]);
     expect(a.filter((n) => b.includes(n))).toEqual([]);
   });
 

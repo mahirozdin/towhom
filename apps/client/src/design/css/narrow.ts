@@ -57,8 +57,10 @@ export const narrowCss = `
 .workspace[data-layout="one"] .sidebar-head .btn-icon.btn-primary { inline-size: 3rem; color: var(--color-on-accent); }
 .workspace[data-layout="one"] .sidebar-head .btn-icon.btn-primary:hover { background: var(--color-accent-hover); }
 .workspace[data-layout="one"] :is(.tree-item, .tree-fold, .account-row) { min-block-size: 2.75rem; }
-.workspace[data-layout="one"] :is(.folder-heading .btn-icon, .folder-more) { inline-size: 2.75rem; block-size: 2.75rem; opacity: 1; }
-.workspace[data-layout="one"] .folder-row > .tree-item { padding-inline-end: 3rem; }
+.workspace[data-layout="one"] :is(.folder-heading .btn-icon, .folder-more, .folder-pin) { inline-size: 2.75rem; block-size: 2.75rem; opacity: 1; }
+.workspace[data-layout="one"] .folder-row > .tree-item { padding-inline-end: 5.5rem; }
+.workspace[data-layout="one"] .folder-more { inset-inline-end: 2.75rem; }
+.workspace[data-layout="one"] .folder-pin { inset-block-start: 0; }
 .workspace[data-layout="one"] .tree-item { font-size: var(--font-size-md); }
 .workspace[data-layout="one"] .account-row { gap: 0.5rem; font-size: var(--font-size-base); }
 .workspace[data-layout="one"] .sidebar-scroll::after { border-block-end: 0; }
@@ -104,6 +106,9 @@ export const narrowCss = `
   .menu-search > [role="listbox"] { max-block-size: 50dvh; }
   .dialog-backdrop { place-items: end stretch; padding: 0; }
   .dialog { inline-size: 100%; max-block-size: 92dvh; padding: 1.5rem 1.25rem max(1.5rem, env(safe-area-inset-bottom)); border-end-start-radius: 0; border-end-end-radius: 0; }
+  .pin-swap h2 { padding-inline-end: 2.5rem; }
+  .pin-swap > .dialog-body > .tooltip-anchor { inset-block-start: 1rem; inset-inline-end: 0.5rem; }
+  .pin-swap-close { inline-size: 2.75rem; block-size: 2.75rem; }
   .dialog-actions .btn { flex: 1 1 auto; white-space: normal; }
   .dialog-backdrop:has(> .file-preview) { padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom); background: var(--color-surface-raised); }
   .file-preview { inline-size: 100%; block-size: 100%; border-radius: 0; box-shadow: none; }

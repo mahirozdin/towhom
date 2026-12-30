@@ -33,9 +33,11 @@ import { folderShape } from './folderLook';
 import { type FolderFields, LookChoices } from './FolderNameForm';
 import { useFolderPreview } from './folderPreview';
 import { amount, counted } from './counts';
+import { PinSwap } from './PinSwap';
 import { PreviewCount, PreviewPane } from './PreviewPane';
 import { nameProblem, refusalText } from './refusals';
 import { suggestDomain } from './suggest';
+import type { PinWish } from './usePins';
 import { TypedContext, type TypedFields } from './ValueInput';
 
 // Before the editor renders: this module is loaded right before it (P22.01).
@@ -50,6 +52,10 @@ export interface FilterEditorProps {
   opened: UserFolderView | null;
   /** The saved filters of this folder that wait for the user's answer. */
   kept: readonly QueuedFolderOp[];
+  /** The pinned folders in the order of their pins. */
+  pins: readonly UserFolderView[];
+  /** Pins the folder or takes its pin off, and tells or asks what follows (`usePins`). */
+  onPin(folder: Pick<UserFolderView, 'folderId' | 'name'>, wish: PinWish): void;
   /** The mailboxes of the user, in their order. */
   accounts: readonly FilterAccount[];
   /** A new value whenever the mail or the folders changed. */
@@ -104,7 +110,7 @@ function start(now: string | undefined, edits: readonly { readonly base: string;
 
 type Failure = { readonly kind: 'refused'; readonly code: FolderRefusal } | { readonly kind: 'busy'; readonly id: string } | { readonly kind: 'conflict' | 'full' | 'big' };
 
-export function FilterEditor({ store, source, folder, opened, kept, accounts, version, change, onSaved, onRemove, onClose, frame = 'dialog', slot = null, onFrame, onReturn, onMessage }: FilterEditorProps) {
+export function FilterEditor({ store, source, folder, opened, kept, pins, onPin, accounts, version, change, onSaved, onRemove, onClose, frame = 'dialog', slot = null, onFrame, onReturn, onMessage }: FilterEditorProps) {
   const t = useT();
   const id = useId();
   const phone = usePhone();
@@ -126,6 +132,10 @@ export function FilterEditor({ store, source, folder, opened, kept, accounts, ve
   const [wrongName, setWrongName] = useState<string | null>(null);
   const [problem, setProblem] = useState<DraftProblem | null>(null);
   const [failure, setFailure] = useState<Failure | null>(null);
+  /** The pin as Save is to leave it (P26.04); null: as it is. */
+  const [pin, setPin] = useState<PinWish | null>(null);
+  const [swapping, setSwapping] = useState(false);
+  const isPinned = folder !== null && folder.pinPosition !== null;
   const [saving, setSaving] = useState(false);
   const [leaving, setLeaving] = useState(false);
   const [offer, setOffer] = useState<FolderOffer | null>(null);
@@ -182,7 +192,7 @@ export function FilterEditor({ store, source, folder, opened, kept, accounts, ve
 
   const words = (key: string) => accounts.find((a) => a.accountId === key)?.address;
   const changed = editable && (isChanged(draft, since) || conflicts.length > 0);
-  const dirty = changed || (opened ? fields.name !== opened.name || fields.icon !== opened.icon || fields.color !== opened.color : fields.name !== '');
+  const dirty = changed || pin !== null || (opened ? fields.name !== opened.name || fields.icon !== opened.icon || fields.color !== opened.color : fields.name !== '');
   const change1 = (a: Parameters<typeof dispatch>[0]) => {
     setProblem(null);
     setFailure(null);
@@ -275,9 +285,13 @@ export function FilterEditor({ store, source, folder, opened, kept, accounts, ve
   };
   const create = async (filter: string) => {
     const made = newDraftId(); // a UUIDv7, as every ID the client makes
-    const { refused } = await change({ kind: 'create', folder: made, name, icon: fields.icon, color: fields.color, ...(filter === NO_FILTER ? {} : { definition: filter }) });
-    if (refused === undefined) onClose(made);
-    else refuse(() => setWrongName(nameProblem(t, refused, fields.name)));
+    // with a free place the pin goes along; a change of places is a setting of the folder that is there
+    const along = pin?.on === true && pin.replaces === undefined && pins.length < FOLDER_LIMITS.max_pinned;
+    const { refused } = await change({ kind: 'create', folder: made, name, icon: fields.icon, color: fields.color, ...(along ? { pinned: true } : {}), ...(filter === NO_FILTER ? {} : { definition: filter }) });
+    if (refused === undefined) {
+      if (pin?.on && !along) onPin({ folderId: made, name }, pin);
+      onClose(made);
+    } else refuse(() => setWrongName(nameProblem(t, refused, fields.name)));
   };
   const save = async (now: FilterDraft) => {
     const wanted = editable ? definitionOf(now, since) : definition;
@@ -296,6 +310,10 @@ export function FilterEditor({ store, source, folder, opened, kept, accounts, ve
       if (refused !== undefined) return refuse(() => setWrongName(nameProblem(t, refused, fields.name)));
     }
     if (fields.icon !== opened.icon || fields.color !== opened.color) await set({ icon: fields.icon, color: fields.color });
+    if (pin !== null) {
+      onPin({ folderId: opened.folderId, name }, pin);
+      setPin(null);
+    }
     if (!editable || (mine === baseText && answers.length === 0)) return onClose();
     await ended(await source.save({ kind: 'filter', folder: opened.folderId, base: baseText, definition: mine }, answers), mine);
   };
@@ -362,14 +380,27 @@ export function FilterEditor({ store, source, folder, opened, kept, accounts, ve
       </div>
       <FilterSentence definition={definition} accountName={words} />
       {!editable ? <Notice>{t('folders.newer')}</Notice> : offered.length === 0 ? null : (
-        <>
-          <FilterCards draft={draft} change={change1} fields={offered} accounts={accounts} problem={problem} conflicts={conflicts} onAnswer={answer} />
+        <FilterCards draft={draft} change={change1} fields={offered} accounts={accounts} problem={problem} conflicts={conflicts} onAnswer={answer} />
+      )}
+      <div className="folder-editor-checks">
+        {editable && offered.length > 0 ? (
           <label className="check-row folder-editor-past">
             <input type="checkbox" className="checkbox" data-action="earlier-mail" checked={draft.earlier} disabled={isBlank(draft) && draft.except.length === 0 && !changed} onChange={(e) => change1({ type: 'earlier', on: e.currentTarget.checked })} />
             <span>{t('folders.past')}<small className="muted">{t('folders.past.hint')}</small></span>
           </label>
-        </>
-      )}
+        ) : null}
+        <label className="check-row folder-editor-past">
+          <input type="checkbox" className="checkbox" id={`${id}-pin`} data-action="pin-box" checked={pin?.on ?? isPinned} onChange={(e) => {
+            const on = e.currentTarget.checked;
+            if (on === isPinned) setPin(null);
+            else if (on && pins.length >= FOLDER_LIMITS.max_pinned) {
+              e.currentTarget.focus(); // the question gives the focus back to what has it
+              setSwapping(true);
+            } else setPin({ on });
+          }} />
+          <span>{t('folders.pin.box')}<small className="muted">{t('folders.pin.used', { used: pins.length, limit: FOLDER_LIMITS.max_pinned })}</small></span>
+        </label>
+      </div>
     </section>
   );
   const trouble = said === null || failure === null ? null : (
@@ -467,6 +498,12 @@ export function FilterEditor({ store, source, folder, opened, kept, accounts, ve
           {trouble}
         </form>
       </Dialog>}
+      {swapping && here ? (
+        <PinSwap pins={pins} beside={`[id="${id}-pin"]`} onClose={() => setSwapping(false)} onChoose={(replaces) => {
+          setSwapping(false);
+          setPin({ on: true, replaces });
+        }} />
+      ) : null}
       {leaving || (at === 'away' && dirty) ? (
         <Dialog title={t('folders.unsaved')} role="alertdialog" onClose={stay} actions={(
           <>

@@ -216,7 +216,7 @@ function shownWhere(screenerSince: string | null, snoozed: HiddenMail | undefine
 }
 
 /** The user put the message somewhere that is there. */
-const PLACED = `EXISTS (SELECT 1 FROM folder_placements p WHERE p.message = m.id AND ${PLACE_COUNTS})`;
+export const PLACED = `EXISTS (SELECT 1 FROM folder_placements p WHERE p.message = m.id AND ${PLACE_COUNTS})`;
 
 /** The two ways into a folder. The CROSS JOIN keeps the index of the folder outside, so its order is the order of the walk. */
 const WAYS = [

@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // "Folders" in the sidebar (P25.07, docs/development/folders/p25-folders-and-filters.md): the user's own folders in their order, "+"
-// for a new one, and a menu on every row. They are no provider folders and no views: the hidden badge tells them apart.
+// for a new one, and on every row a menu and, always in view, its pin (P26.04). They are no provider folders and no views: the hidden badge tells them apart.
 import { type FocusEvent, useEffect, useId, useRef, useState } from 'react';
 import { currentAppearance } from '../../design/appearance';
 import { IconButton } from '../../design/controls/IconButton';
 import { Menu } from '../../design/controls/Menu';
 import { Icon } from '../../design/Icon';
-import { ellipsis, plus } from '../../design/icons/mail';
+import { ellipsis, pin, plus } from '../../design/icons/mail';
 import { useT } from '../../i18n/I18nProvider';
 import type { UserFolderView } from '../../store/userFolders';
 import { TreeCount } from '../mail/TreeCount';
@@ -30,6 +30,7 @@ function FolderRow({ item: { folder, unread, partial }, last, current, commands,
   const t = useT();
   const more = useRef<HTMLButtonElement>(null);
   const [menu, setMenu] = useState<'end' | 'up-end' | null>(null);
+  const pinned = folder.pinPosition !== null;
   const label = t('folders.more', { folder: folder.name });
   return (
     <li className="folder-row">
@@ -50,6 +51,8 @@ function FolderRow({ item: { folder, unread, partial }, last, current, commands,
           }} />
         <Menu open={menu !== null} onClose={() => setMenu(null)} opener={more} label={label} placement={menu ?? 'end'} entries={folderMenu(t, folder, last, commands)} />
       </span>
+      <IconButton icon={pin} className="folder-pin" data-action="pin" data-pin={folder.folderId} pressed={pinned} label={t(pinned ? 'folders.unpin' : 'folders.pin', { folder: folder.name })}
+        tooltip="end" onClick={() => commands.pin(folder)} />
     </li>
   );
 }

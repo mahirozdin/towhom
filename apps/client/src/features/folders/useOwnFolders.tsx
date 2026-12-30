@@ -18,6 +18,7 @@ import type { TreeFolder } from './FolderList';
 import type { FolderCommands } from './folderMenu';
 import type { FilterAccount } from './FilterCards';
 import { DeleteFolder, FolderNameForm } from './FolderNameForm';
+import { pinnedOf, usePins } from './usePins';
 import { type FolderNotice, failureText, undoneText } from './refusals';
 
 const loadEditor = () => import('./FilterEditor');
@@ -31,6 +32,8 @@ export interface OwnFoldersOptions {
   source: UserFolderSource | undefined;
   store: MailStoreCaller;
   tell(notice: FolderNotice): void;
+  /** A folder is pinned: "no longer pinned" is over. */
+  onPinned(folderId: string): void;
   /** The mailboxes of the user, in their order. */
   accounts: readonly FilterAccount[];
   /** The open folder. */
@@ -114,8 +117,10 @@ export function useOwnFolders(o: OwnFoldersOptions): OwnFolders {
     };
   }, []);
   const counting = o.counted ? o.currentId : null;
+  const hiddenNow = useRef<HiddenMail | undefined>(undefined);
   const read = useCallback((hidden: HiddenMail): Promise<() => void> => (source
     ? Promise.all([readList(source), store.call('userFolderCounts', hidden), store.call('folderScanProgress'), source.offer(), counting === null ? null : store.call('countUserFolder', counting)]).then(([show, unread, progress, offered, n]) => () => {
+      hiddenNow.current = hidden;
       show();
       setNumbers({ unread, progress: new Map(progress.map((p) => [p.folderId, p])), count: counting === null || n === null ? null : { folder: counting, n } });
       setOffer((was) => (JSON.stringify(was) === JSON.stringify(offered) ? was : offered));
@@ -137,6 +142,10 @@ export function useOwnFolders(o: OwnFoldersOptions): OwnFolders {
     o.onChanged();
     return done;
   };
+  const pins = usePins({
+    source, store, list, change, tell, onPinned: o.onPinned, reread: async () => { if (source) (await readList(source))(); }, hidden: () => hiddenNow.current,
+    partial: (folderId) => list?.some((f) => f.folderId === folderId && scanning(f) !== null) === true,
+  });
   const set = async (folder: UserFolderView, fields: Extract<FolderOp, { kind: 'setting' }>['set']) => {
     const { refused } = await change({ kind: 'setting', folder: folder.folderId, set: fields });
     if (refused === undefined) setAsking(null);
@@ -221,9 +230,9 @@ export function useOwnFolders(o: OwnFoldersOptions): OwnFolders {
     }
   };
 
-  const now = useRef({ set, askDelete, openFilter, open, pause });
+  const now = useRef({ set, askDelete, openFilter, open, pause, pins });
   useEffect(() => {
-    now.current = { set, askDelete, openFilter, open, pause };
+    now.current = { set, askDelete, openFilter, open, pause, pins };
   });
   const pausable = offer !== null && ['pause', 'resume'].every((c) => (offer.changes as readonly string[]).includes(c));
   const history = source?.history;
@@ -234,6 +243,8 @@ export function useOwnFolders(o: OwnFoldersOptions): OwnFolders {
     look: (folder) => setAsking({ kind: 'look', folder }),
     move: (folder, position) => void now.current.set(folder, { position }).catch(nothing),
     remove: (folder) => void now.current.askDelete(folder),
+    pin: (folder) => now.current.pins.toggle(folder),
+    movePin: (folder, place) => now.current.pins.move(folder, place),
     ...(pausable ? { pause: (folder: UserFolderView) => void now.current.pause(folder).catch(nothing) } : {}),
     ...(history ? { changes: (folder: UserFolderView) => {
       setSaid(null);
@@ -255,7 +266,7 @@ export function useOwnFolders(o: OwnFoldersOptions): OwnFolders {
     <>
       {editor === null ? null : (
         <Suspense>
-          <FilterEditor key={editor.turn} store={store} source={source} opened={editor.folder} folder={edited} kept={editor.kept} accounts={o.accounts}
+          <FilterEditor key={editor.turn} store={store} source={source} opened={editor.folder} folder={edited} kept={editor.kept} pins={pinnedOf(list ?? [])} onPin={pins.set} accounts={o.accounts}
             version={numbers} change={change} onSaved={() => {
               void readList(source).then((show) => show(), nothing);
               o.onChanged();
@@ -281,6 +292,7 @@ export function useOwnFolders(o: OwnFoldersOptions): OwnFolders {
       {deleting === null ? null : (
         <DeleteFolder name={deleting.folder.name} count={deleting.count} partial={deleting.partial} onDelete={() => void remove(deleting.folder).catch(nothing)} onClose={() => setDeleting(null)} />
       )}
+      {pins.question}
     </>
   );
   return {

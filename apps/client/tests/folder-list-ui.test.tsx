@@ -92,12 +92,11 @@ describe('the order of the folders', () => {
     expect((await ui.store.call('listFolderOps')).map((q) => q.op)).toEqual([{ kind: 'setting', folder: 'C', set: { position: 2 } }]);
   });
 
-  it('10: pins of another device change neither the order nor any text', async () => {
+  it('10: pins of another device do not change the order; each row has its pin (P26.04)', async () => {
     const ui = await show([of('A', 1), of('B', 2, { pin_position: 1 }), of('C', 3, { pin_position: 2 })]);
     expect(ui.names()).toEqual(['A', 'B', 'C']);
-    await act(async () => ui.q('li:has([data-user-folder="B"]) [data-action="folder-more"]')?.click());
-    expect(ui.q('[data-section="folders"]')?.innerHTML).not.toMatch(/pin/i);
-    expect(ui.el.querySelector('[data-section="folders"] [aria-pressed]')).toBeNull();
+    expect([...ui.el.querySelectorAll('[data-section="folders"] [data-action="pin"]')].map((x) => [x.getAttribute('aria-label'), x.getAttribute('aria-pressed')]))
+      .toEqual([['Pin A', 'false'], ['Unpin B', 'true'], ['Unpin C', 'true']]);
   });
 });
 

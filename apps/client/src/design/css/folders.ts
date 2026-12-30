@@ -41,7 +41,7 @@ export const foldersCss = `
 .folder-editor-heading > h3 { display: flex; align-items: center; gap: 0.5rem; font-size: 0.9375rem; font-weight: var(--font-weight-semibold); }
 .filter-sentence { margin-block-start: -0.375rem; font-size: var(--font-size-sm); color: var(--color-text-muted); overflow-wrap: anywhere; }
 .filter-sentence b { font-weight: var(--font-weight-semibold); color: var(--color-text); }
-.folder-editor-past { margin-block-start: 0.5rem; }
+.folder-editor-checks { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(15rem, 100%), 1fr)); gap: 0.5rem 1rem; margin-block-start: 0.5rem; }
 .folder-editor-past small { font-size: var(--font-size-xs); }
 .filter-cards, .filter-part { display: grid; gap: 0.5rem; min-inline-size: 0; }
 .filter-part { gap: 0.25rem; }

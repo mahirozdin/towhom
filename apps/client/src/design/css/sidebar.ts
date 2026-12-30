@@ -25,18 +25,37 @@ export const sidebarCss = `
 [aria-current="page"]:not([data-tone]) > .tree-count { color: var(--color-text); font-weight: var(--font-weight-semibold); }
 .tree-group { position: relative; }
 .tree-group > .tree-item { scroll-margin-block: 3rem 1rem; }
-/* The user's own folders (P25.07): one ground lies under name, count and menu button. */
+/* The user's own folders (P25.07): one ground lies under name, count, menu button and pin. The pin is always in view; the menu button takes its room when it comes. */
 .folder-heading { display: flex; align-items: center; justify-content: space-between; padding-inline-end: 0.25rem; }
 .folder-heading .btn-icon { inline-size: 2rem; block-size: 2rem; margin-block: -0.125rem; border-radius: 0.5rem; }
 .folder-row { position: relative; display: flex; }
 .folder-row > .tree-item { padding-inline-end: 2.375rem; }
 .folder-row:is(:hover, :has([aria-expanded="true"])) > .tree-item:not([aria-current="page"]) { background: color-mix(in srgb, var(--color-text) 6%, transparent); }
-.folder-row > .menu-layer, .folder-row > .menu-layer > .tooltip-anchor { position: static; }
+.folder-row > :is(.menu-layer, .tooltip-anchor), .folder-row > .menu-layer > .tooltip-anchor { position: static; }
 .folder-row .tooltip { max-inline-size: 100%; white-space: normal; overflow-wrap: anywhere; }
-.folder-row .folder-more { position: absolute; inset-block-start: 0; inset-inline-end: 0; inline-size: 2rem; block-size: 2.125rem; border-radius: 0.625rem; opacity: 0; }
-.folder-row .folder-more:hover { background: none; color: var(--color-text); }
-.folder-row:is(:hover, :focus-within) .folder-more { opacity: 1; }
-@media (hover: none) { .folder-row .folder-more { opacity: 1; } }
+.folder-row .folder-more { position: absolute; inset-block-start: 0; inset-inline-end: 2rem; inline-size: 2rem; block-size: 2.125rem; border-radius: 0.625rem; opacity: 0; }
+.folder-row :is(.folder-more, .folder-pin):hover { background: none; color: var(--color-text); }
+.folder-row:is(:hover, :has(:focus-visible, [aria-expanded="true"])) .folder-more { opacity: 1; }
+.folder-row:is(:hover, :has(:focus-visible, [aria-expanded="true"])) > .tree-item { padding-inline-end: 4.125rem; }
+@media (hover: none) {
+  .folder-row .folder-more { opacity: 1; }
+  .folder-row > .tree-item { padding-inline-end: 4.125rem; }
+}
+.folder-row .folder-pin { position: absolute; inset-block-start: 0.0625rem; inset-inline-end: 0; inline-size: 2rem; block-size: 2rem; border-radius: 0.625rem; }
+.folder-pin > .icon { inline-size: 0.9375rem; block-size: 0.9375rem; }
+.folder-row .folder-pin[aria-pressed="true"] > .icon { fill: currentColor; stroke: currentColor; }
+/* the question for the ninth pin (P26.04) */
+.pin-swap h2 { font-size: var(--font-size-sm); }
+.dialog.pin-swap { position: relative; }
+.pin-swap > .dialog-body > .tooltip-anchor { position: absolute; inset-block-start: 0.375rem; inset-inline-end: 0.375rem; }
+.pin-swap-close { inline-size: 2rem; block-size: 2rem; }
+.pin-swap > .dialog-body { gap: 0; }
+@media (min-width: 40rem) {
+  .dialog.pin-swap { gap: 0; inline-size: 17rem; padding: 0.375rem; border: 1px solid var(--color-border); border-radius: var(--radius-md); }
+  .dialog.pin-swap[data-beside] { position: fixed; inset-block-start: var(--swap-y); inset-inline-start: var(--swap-x); max-block-size: calc(100dvh - 1rem); }
+  .dialog-backdrop:has(> .pin-swap[data-beside]) { background: none; }
+  .pin-swap h2 { padding-block: 0.375rem 0.5rem; padding-inline: 0.625rem 2.25rem; line-height: 1.4; text-wrap: balance; }
+}
 .folder-row > .menu-layer > .menu { inset-inline: 0; inline-size: auto; min-inline-size: 0; font-weight: var(--font-weight-regular); }
 .folder-ink { display: inline-flex; flex: none; color: var(--color-text-muted); }
 .tree-item[aria-current="page"] > .folder-ink[data-ink="0"] { color: var(--color-accent-text); }

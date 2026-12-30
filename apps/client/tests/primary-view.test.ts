@@ -264,3 +264,15 @@ describe('where a message is, for its notification (P26.02)', () => {
     expect(await where(d, 'x')).toEqual([false, ['A'], true]);
   });
 });
+
+describe('what a pin kept away (P26.04)', () => {
+  it('counts the mail of the filter that Primary shows, not what the user placed, another pin holds, a snooze hides or lies in Archive', async () => {
+    const d = await mailboxes(own('A', filterOf(S, M), 1), own('B', filterOf(M), 2, 1));
+    await mail(d, { x: {}, y: { over: { flags: read } }, z: {}, hand: {}, back: {}, other: { from: M }, filed: { at: ['a-ar'] }, else: { from: 'can@baska.example' } });
+    await d.does(operation(place('A', 'hand'), place('primary', 'back')));
+    expect(await d.store.countFolderInPrimary('A')).toBe(3);
+    expect(await d.store.countFolderInPrimary('A', { messages: ['z'], threads: [] })).toBe(2);
+    expect(await d.store.countFolderInPrimary('B')).toBe(0);
+    expect(await d.store.countFolderInPrimary('gone')).toBe(0);
+  });
+});

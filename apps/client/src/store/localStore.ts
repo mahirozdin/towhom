@@ -58,7 +58,7 @@ import { parseMailbox } from '../reader/sender';
 import { evaluate, mailFacts } from './folderFilter';
 import {
   type FolderFilter, type FolderScanProgress, type HiddenMail, type InUserFolders, type MailPlace, type PreviewChunk, type PreviewRow, type ScanChunk, type UserFolderQuery, PREVIEW_ROWS, asksForAttachments, filterChangedTx, folderFilter,
-  foldersOfMail, foldersOfMessage, foldersOfPage, hasFilter, mailArrives, messagesInFolder, nextScanStep, previewOf, previewStep, scanProgress, unreadByFolder, userFolderPage, writeMatchesTx, writeScanStepTx,
+  PLACED, foldersOfMail, foldersOfMessage, foldersOfPage, hasFilter, mailArrives, messagesInFolder, nextScanStep, previewOf, previewStep, scanProgress, unreadByFolder, userFolderPage, writeMatchesTx, writeScanStepTx,
 } from './folderMembers';
 import {
   type EnqueuedFolderOp, type FolderOp, type FolderOpOutcome, type Folders, type QueuedFolderOp, type SealedOp, type UndoneMessages, type UserFolderView,
@@ -1401,6 +1401,15 @@ export class LocalStore {
   /** How many messages lie in one of the user's folders, read ones and snoozed ones too, over every active mailbox. */
   countUserFolder(folderId: string): Promise<number> {
     return this.serial(async () => messagesInFolder(this.db, folderId, (await this.readScreener()).since));
+  }
+
+  /** How many messages the filter of this folder holds that Primary shows now (P26.04): what its pin kept away. `snoozed` as in `listInbox`. */
+  countFolderInPrimary(folderId: string, snoozed?: HiddenMail): Promise<number> {
+    return this.serial(async () => {
+      const { where, bind } = inboxWhere(snoozed ? { snoozed } : {}, 'primary', (await this.readScreener()).since);
+      return Number(this.db.selectValue(`SELECT count(*) FROM ${MSG_FROM} WHERE m.id IN (SELECT message FROM folder_matches WHERE folder_id = ?)
+        AND NOT ${PLACED} AND ${where}`, [folderId, ...bind]));
+    });
   }
 
   /** Who wrote the mail that the user's folders can hold, with the number of messages: what a new folder is suggested from. */

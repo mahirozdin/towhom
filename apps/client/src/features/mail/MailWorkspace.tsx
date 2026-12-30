@@ -555,7 +555,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
   /** A row of the preview opens its message beside the editor. */
   const openPreviewed = useRef<(m: StoredMessage) => void>(() => undefined);
   const own = useOwnFolders({
-    source: userFolders, store, tell: notices.folderTold, accounts: named, currentId: selection.kind === 'user-folder' ? selection.folderId : null,
+    source: userFolders, store, tell: notices.folderTold, onPinned: notices.folderPinned, accounts: named, currentId: selection.kind === 'user-folder' ? selection.folderId : null,
     onOpen: (folderId) => openOwn.current(folderId), onChanged: () => setMetaKey((n) => n + 1),
     inPlace: layout !== 'one', counted: layout === 'one',
     onMessage: (messageId) => void store.call('getMessage', messageId).then((m) => { if (m) openPreviewed.current(m); }, () => undefined),
@@ -1911,7 +1911,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
         </aside>
       ) : null}
       {pins.length > 0 && (layout !== 'one' || (panes.list && !searchOpen)) ? (
-        <Strip folders={pins} primaryUnread={tree.views.find((v) => v.view === 'primary')?.count ?? 0} phone={layout === 'one'} behind={drawerOpen} onOpen={select}
+        <Strip folders={pins} primaryUnread={tree.views.find((v) => v.view === 'primary')?.count ?? 0} phone={layout === 'one'} behind={drawerOpen} onOpen={select} commands={own.commands}
           current={entry !== null ? null : current.kind === 'user-folder' ? current.folderId : inPrimary ? 'primary' : null} />
       ) : null}
       {panes.list ? (

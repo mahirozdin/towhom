@@ -130,6 +130,9 @@ export const SCENARIOS: Scenario[] = [
       await expect(more).toHaveCSS('opacity', '1');
       const size = async (of: typeof more) => { const b = await of.boundingBox(); return [Math.round(b?.width ?? 0), Math.round(b?.height ?? 0)]; };
       expect([await size(more), await size(page.locator('[data-action="folder-new"]'))]).toEqual([[32, 34], [32, 32]]);
+      // the pin is in view at rest, and the menu button beside it covers neither it nor the count (P26.04)
+      const [p, m, c] = await Promise.all([row.locator('[data-action="pin"]'), more, row.locator('.tree-count')].map((x) => x.boundingBox()));
+      expect([(c?.x ?? 0) + (c?.width ?? 0) <= (m?.x ?? 0), (m?.x ?? 0) + (m?.width ?? 0) <= (p?.x ?? 0)]).toEqual([true, true]);
       const tops = await page.locator('[data-section="folders"] .tree-item').evaluateAll((all) => all.map((x) => Math.round(x.getBoundingClientRect().top)));
       expect([(tops[1] ?? 0) - (tops[0] ?? 0), (tops[2] ?? 0) - (tops[1] ?? 0)]).toEqual([34, 34]); // the hidden button takes no line of its own
       const ground = () => row.locator('.tree-item').evaluate((el) => getComputedStyle(el).backgroundColor);
@@ -166,7 +169,7 @@ export const SCENARIOS: Scenario[] = [
       await page.setViewportSize({ width: 390, height: 844 });
       await page.locator('[data-action="boxes"]').click();
       await expect(more).toHaveCSS('opacity', '1');
-      for (const target of [more, page.locator('[data-action="folder-new"]'), row.locator('.tree-item')]) for (const n of await size(target)) expect(n).toBeGreaterThanOrEqual(44);
+      for (const target of [more, row.locator('[data-action="pin"]'), page.locator('[data-action="folder-new"]'), row.locator('.tree-item')]) for (const n of await size(target)) expect(n).toBeGreaterThanOrEqual(44);
       await more.click();
       await expect.poll(async () => { const b = await row.locator('.menu').boundingBox(); return [b?.x, b?.width, Math.round((b?.y ?? 0) + (b?.height ?? 0))]; }).toEqual([0, 390, 844]); // a sheet
       expect(await actions(page)).toEqual([]);

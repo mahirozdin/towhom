@@ -4,9 +4,10 @@
 // always in view; a phone has one row that scrolls sideways, with Primary standing still. No tab list: the arrow keys do nothing here.
 //   - Every item stays in the document, `hidden` while it does not fit: so all of them can be measured in one step before the screen is
 //     drawn, and the order never changes.
+//   - The menu of a pinned folder (P26.04) has its place in the strip: the right button, the menu key or Shift+F10, or a finger that rests.
 //   - Nothing moves under the pointer: an item has the width of its bold name from the start (css), and while the mouse is over the strip
 //     no item becomes narrower because its number went.
-import { type FocusEvent, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { type FocusEvent, type KeyboardEvent, type PointerEvent, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Menu } from '../../design/controls/Menu';
 import { Icon } from '../../design/Icon';
 import { chevronDown, inbox } from '../../design/icons/mail';
@@ -16,6 +17,7 @@ import { MOST_SHOWN } from '../mail/TreeCount';
 import { amount } from './counts';
 import type { TreeFolder } from './FolderList';
 import { folderShape } from './folderLook';
+import { type FolderCommands, stripMenu } from './folderMenu';
 import { overflowing, shortName } from './stripFit';
 
 const PRIMARY = 'primary';
@@ -32,7 +34,12 @@ export interface FolderStripProps {
   /** The drawer lies over it. */
   behind: boolean;
   onOpen(selection: MailboxSelection): void;
+  commands: Pick<FolderCommands, 'pin' | 'movePin'>;
 }
+
+/** How long a finger rests on an item for its menu, and how far it may move meanwhile, in px. */
+const REST_MS = 500;
+const REST_PX = 10;
 
 const widthOf = (x: Element) => x.getBoundingClientRect().width;
 
@@ -50,7 +57,7 @@ function reveal(li: Element | null | undefined): void {
   else if (over > 0) row.scrollLeft += rtl ? over : Math.min(over, -under);
 }
 
-export function FolderStrip({ folders, primaryUnread, current, phone, behind, onOpen }: FolderStripProps) {
+export function FolderStrip({ folders, primaryUnread, current, phone, behind, onOpen, commands }: FolderStripProps) {
   const t = useT();
   const strip = useRef<HTMLElement>(null);
   const row = useRef<HTMLUListElement>(null);
@@ -104,6 +111,57 @@ export function FolderStrip({ folders, primaryUnread, current, phone, behind, on
     if (phone) showCurrent();
   }, [phone, current, showCurrent]);
 
+  /** The folder whose menu is open, and where its item is. */
+  const [own, setOwn] = useState<{ id: string; from: number; end: boolean } | null>(null);
+  const opener = useRef<HTMLButtonElement>(null);
+  const owner = folders.find((f) => f.folder.folderId === own?.id)?.folder;
+  const openMenu = (id: string, button: HTMLButtonElement) => {
+    const nav = strip.current?.getBoundingClientRect();
+    if (id === PRIMARY || !nav) return;
+    const box = button.getBoundingClientRect();
+    const rtl = getComputedStyle(button).direction === 'rtl';
+    const [from, to] = rtl ? [nav.right - box.right, nav.right - box.left] : [box.left - nav.left, box.right - nav.left];
+    const end = from + to > nav.width; // past the middle it ends where the item ends
+    opener.current = button;
+    button.focus();
+    setOwn({ id, from: Math.max(0, end ? to : from), end });
+  };
+  /** A finger on an item: `done` once its menu came, and then lifting it is no press. */
+  const rest = useRef<{ x: number; y: number; timer: ReturnType<typeof setTimeout>; done: boolean } | null>(null);
+  const endRest = () => clearTimeout(rest.current?.timer);
+  useEffect(() => () => clearTimeout(rest.current?.timer), []);
+  const hold = (id: string) => (id === PRIMARY ? {} : {
+    'aria-keyshortcuts': 'Shift+F10',
+    onContextMenu: (e: React.MouseEvent<HTMLButtonElement>) => {
+      e.preventDefault();
+      openMenu(id, e.currentTarget);
+    },
+    onKeyDown: (e: KeyboardEvent<HTMLButtonElement>) => {
+      if (e.key !== 'ContextMenu' && !(e.key === 'F10' && e.shiftKey)) return;
+      e.preventDefault(); // not every system makes a menu of it
+      openMenu(id, e.currentTarget);
+    },
+    onPointerDown: (e: PointerEvent<HTMLButtonElement>) => {
+      endRest();
+      rest.current = null;
+      if (e.pointerType !== 'touch') return;
+      const button = e.currentTarget;
+      const mine = { x: e.clientX, y: e.clientY, done: false, timer: setTimeout(() => {
+        mine.done = true;
+        openMenu(id, button);
+      }, REST_MS) };
+      rest.current = mine;
+    },
+    onPointerMove: (e: PointerEvent<HTMLButtonElement>) => {
+      if (rest.current && Math.hypot(e.clientX - rest.current.x, e.clientY - rest.current.y) > REST_PX) endRest();
+    },
+    onPointerUp: endRest,
+    onPointerCancel: endRest,
+    onTouchEnd: (e: React.TouchEvent) => {
+      if (rest.current?.done) e.preventDefault(); // no press on what lies under the finger now
+    },
+  });
+
   const spoken = (unread: number, partial: boolean) => t('folders.strip.unread', { count: amount(t, unread, partial) });
   const written = (unread: number, partial: boolean) => (unread > MOST_SHOWN ? `${MOST_SHOWN}+` : amount(t, unread, partial));
   const item = (id: string, name: string, unread: number, partial: boolean, icon: React.ReactNode, to: MailboxSelection) => {
@@ -111,7 +169,14 @@ export function FolderStrip({ folders, primaryUnread, current, phone, behind, on
     return (
       <li key={id} data-item={id} hidden={hidden.includes(id) && id !== current} {...(held?.[id] === undefined ? {} : { style: { minInlineSize: held[id] } })}>
         <button type="button" className="strip-item" data-strip={id} title={name} {...(id === current ? { 'aria-current': 'page' as const } : {})}
-          onClick={() => onOpen(to)}>
+          {...hold(id)}
+          onClick={() => {
+            const rested = rest.current?.done === true;
+            rest.current = null;
+            if (rested) return;
+            setOwn(null);
+            onOpen(to);
+          }}>
           {icon}
           <span className="strip-name" dir="auto" data-bold={short} aria-hidden={short !== name}>{short}</span>
           {short === name ? null : <span className="visually-hidden">{name}</span>}
@@ -135,6 +200,11 @@ export function FolderStrip({ folders, primaryUnread, current, phone, behind, on
         {folders.map(({ folder, unread, partial }) => item(folder.folderId, folder.name, unread, partial,
           <span className="folder-ink" data-ink={folder.color}><Icon of={folderShape(folder.icon)} /></span>, { kind: 'user-folder', folderId: folder.folderId }))}
       </ul>
+      {own && owner ? (
+        <span className="menu-layer strip-menu" style={{ insetInlineStart: own.from }}>
+          <Menu open onClose={() => setOwn(null)} opener={opener} label={t('folders.more', { folder: owner.name })} placement={own.end ? 'end' : 'start'} entries={stripMenu(t, owner, folders.length, commands)} />
+        </span>
+      ) : null}
       {phone ? null : (
         <span ref={tail} className="menu-layer strip-more" hidden={n === 0}>
           <button ref={more} type="button" className="strip-item" data-action="strip-more" aria-haspopup="menu" aria-expanded={menu && n > 0} {...(unreadOut ? { 'data-unread': '', 'aria-label': t('folders.strip.moreUnread', { n }) } : {})}
