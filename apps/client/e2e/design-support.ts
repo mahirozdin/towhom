@@ -5,7 +5,7 @@
 // at NOW; every name, address and text is invented (`.example`). `long` puts in what breaks a layout: a word without a place
 // to break, a 64-character address part and a five-digit count.
 import { expect, type Page, type Route, test } from '@playwright/test';
-import type { AttachmentPart, ConnectionState, MailActionRequest, MessageMeta, ScheduledSend } from '../src/generated/api';
+import type { AttachmentPart, ConnectionState, MailActionRequest, MessageMeta, ScheduledSend, UserFolder } from '../src/generated/api';
 import { FakeBackend, rng } from '../tests/sync-support';
 import { SessionBackend } from './session-support';
 
@@ -75,6 +75,24 @@ const CLUB: Mail[] = [
   { from: ['Kıyı Derneği', 'yonetim@kiyidernegi.example'], subject: 'Yönetim kurulu gündemi, 29 Aralık', snippet: 'Bütçe, gönüllü takvimi ve depo taşınması.', ago: 1100, unread: true },
   { from: ['Zeynep Ulusoy', 'zeynep@kiyidernegi.example'], subject: 'Gönüllü listesi güncellendi', snippet: 'On dört kişi kesinleşti.', ago: 7000 },
 ];
+/** A folder of the user whose filter takes these senders. */
+export const userFolder = (id: string, name: string, color = 0, senders: string[] = [], icon = 'folder'): Omit<UserFolder, 'position'> => ({
+  folder_id: id, name, icon, color, notify: false, revision: 1,
+  definition: JSON.stringify({ version: 1, senders: senders.map((value) => ({ kind: 'address', value })), cards: [], except: { senders: [], rows: [] } }),
+});
+/** Folders over the mail of BOXES (P25.07). */
+export const FOLDERS = () => [
+  userFolder('uf-1', 'Sergi', 3, ['selin@arikanmimarlik.example', 'marcus.hale@halelegal.example', 'priya@nairlighting.example', 'emre@kocakahsap.example']),
+  userFolder('uf-2', 'Faturalar', 4, ['fatura@liman.example', 'post@nordlys.example'], 'file-text'),
+  userFolder('uf-3', 'Dernek', 6, ['yonetim@kiyidernegi.example', 'zeynep@kiyidernegi.example']),
+  userFolder('uf-4', 'Okunacaklar', 0, [], 'book-open'),
+];
+/** What breaks the sidebar: a name of 80 characters, mail with a count, and many of them. */
+export const LONG_FOLDERS = () => [
+  userFolder('uf-long', LONG_WORD.slice(0, 80), 4, [LONG_ADDRESS]),
+  ...Array.from({ length: 30 }, (_, i) => userFolder(`uf-${i}`, `Klasör ${i + 1}`, i % 7)),
+];
+
 /** The mailboxes, each call with mail of its own: a test may change it, and the next test of the worker sees nothing of that. */
 export const BOXES = (): Mailbox[] => structuredClone<Mailbox[]>([
   { address: 'deniz@kuzeyatolye.example', preset: 'google_workspace', state: 'connected', mails: WORK },
@@ -95,6 +113,8 @@ export const LONG_BOXES = (): Mailbox[] => structuredClone<Mailbox[]>([
 export class DesignBackend {
   readonly session = new SessionBackend();
   readonly boxes: { b: FakeBackend; of: Mailbox; mails: Map<string, Mail> }[];
+  /** The folders of the user in their order; null: the server keeps none (P25.07). */
+  private folders: Omit<UserFolder, 'position'>[] | null = null;
   /** The text of a message answers with this status. */
   bodyStatus: number | null = null;
 
@@ -126,6 +146,13 @@ export class DesignBackend {
     });
   }
 
+  /** The server keeps folders from now on, and has these; before the sign-in. */
+  withFolders(folders: Omit<UserFolder, 'position'>[]): this {
+    this.folders = folders;
+    this.session.features = ['user_folders'];
+    return this;
+  }
+
   get online(): boolean {
     return this.session.online;
   }
@@ -142,6 +169,9 @@ export class DesignBackend {
     if (path === '/v1/accounts' && req.method() === 'GET') return reply(200, { accounts: this.boxes.map((x) => x.b.account) });
     if (path === '/v1/sends/scheduled' && this.long) {
       return reply(200, { sends: Array.from({ length: LONG_COUNT }, (_, i): ScheduledSend => ({ operation_id: `op-${i}`, account_id: 'acc-1', draft_id: `draft-${i}`, send_at: '2027-01-04T06:00:00Z', send_state: 'scheduled', can_cancel: true })) });
+    }
+    if (this.folders && path === '/v1/user-folders' && req.method() === 'GET') {
+      return reply(200, { folders: this.folders.map((f, i) => ({ ...f, position: i + 1 })), limits: {}, history_days: 90, fields: ['from'], changes: [] });
     }
     if (path === '/v1/search') return reply(200, { hits: [], complete: true });
     if (path === '/v1/actions' && req.method() === 'POST') {

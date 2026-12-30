@@ -2,6 +2,7 @@
 // Test support for the user's own folders (P25.05): a backend that keeps folders, places and idempotency keys as
 // `backend/crates/service` does (docs/api/rest.md), with two devices, lost answers and a connection that goes away.
 import { ApiError, type FolderOperation, type UserFolder, type UserFolderList } from '../src/generated/api';
+import type { Net, Seen } from './app-support';
 import type { StoreApi, StoreMethod } from '../src/store/host';
 import { MemoryKeyStore } from '../src/store/keyStore';
 import { LocalStore } from '../src/store/localStore';
@@ -37,6 +38,8 @@ export class FakeFolderServer implements UserFolderApi {
   failWith: ApiError[] = [];
   /** Runs when a request arrives, before it is applied: another device is faster. */
   before: ((r: SeenRequest) => void) | null = null;
+  /** The deletions that can be taken back, by operation. */
+  private readonly deleted = new Map<string, { folder: UserFolder; messages: string[] }>();
   private readonly keys = new Map<string, { digest: string; answer: () => unknown }>();
   private n = 0;
 
@@ -106,8 +109,11 @@ export class FakeFolderServer implements UserFolderApi {
   });
 
   deleteUserFolder: UserFolderApi['deleteUserFolder'] = ({ idempotencyKey, folderId }) => this.handle(`delete ${folderId}`, idempotencyKey, null, () => {
+    const folder = this.read(folderId);
+    const messages = [...this.state.placements].filter(([, to]) => to === folderId).map(([id]) => id);
     this.commit({ kind: 'delete', folder: folderId });
     const operation_id = `op-${++this.n}`;
+    this.deleted.set(operation_id, { folder, messages });
     return () => ({ folder_id: folderId, operation_id });
   });
 
@@ -117,6 +123,32 @@ export class FakeFolderServer implements UserFolderApi {
     this.commit({ kind: 'filter', folder: folderId, base: now.definition, definition: body.definition });
     return () => this.read(folderId);
   }, ifMatch);
+
+  /** Deletions only: the folder is back in its place, under a free name, with what lay in it and was put nowhere else since. */
+  undoFolderOperation: UserFolderApi['undoFolderOperation'] = ({ idempotencyKey, operationId }) => this.handle(`undo ${operationId}`, idempotencyKey, null, () => {
+    const gone = this.deleted.get(operationId);
+    if (!gone) throw apiError(404, 'not_found', 'Not found');
+    const { folder, messages } = gone;
+    if (!this.folder(folder.folder_id)) {
+      const list = numbered(this.state);
+      if (list.length >= 200) throw apiError(422, 'invalid_policy', 'too_many_folders');
+      const used = list.some((f) => f.name.toLowerCase() === folder.name.toLowerCase());
+      const { pin_position: _pin, ...rest } = folder;
+      void _pin;
+      list.splice(folder.position - 1, 0, { ...rest, name: used ? `${folder.name} (2)` : folder.name, revision: folder.revision + 2 });
+      this.state = {
+        ...foldersOf(list.map((f, i) => ({ ...f, position: i + 1 }))),
+        placements: new Map([...messages.map((id) => [id, folder.folder_id] as const), ...this.state.placements]),
+      };
+    }
+    return (): FolderOperation => ({
+      operation_id: operationId, applied_at: '2026-12-29T09:20:00Z', undone_at: '2026-12-29T09:21:00Z', skipped: [], not_pinned: [], folders: numbered(this.state),
+      placements: messages.map((message_id) => {
+        const placement = this.state.placements.get(message_id);
+        return { message_id, ...(placement === undefined ? {} : { placement }) };
+      }),
+    });
+  });
 
   applyFolderOperation: UserFolderApi['applyFolderOperation'] = ({ idempotencyKey, body }) => this.handle('operation', idempotencyKey, body, () => {
     const changes = body.changes as unknown as FolderPatch[];
@@ -177,3 +209,22 @@ export async function device(server: FakeFolderServer) {
 export const place = (to: string, ...messages: string[]): FolderPatch => ({ place: { messages, to } });
 export const add = (folder: string, value: string): FolderPatch => ({ add: { folder, sender: { kind: 'address', value } } });
 export const operation = (...changes: FolderPatch[]): FolderOp => ({ kind: 'operation', changes });
+
+/** Puts the fake server of folders behind the HTTP routes of the fake backend; a refusal is worded as the server does. */
+export function folderRoutes(net: Net, server: FakeFolderServer): void {
+  const key = (s: Seen) => s.headers.get('Idempotency-Key') ?? '';
+  const id = (s: Seen) => s.path.split('/')[3] ?? '';
+  const route = (method: string, path: string | RegExp, run: (s: Seen) => Promise<unknown>) => ({ method, path, answer: (s: Seen) => run(s).catch((e: unknown) => {
+    if (!(e instanceof ApiError)) throw e;
+    return new Response(JSON.stringify({ error: { code: e.code, message: e.message, retryable: e.retryable, request_id: 'req_fake' } }), { status: e.status });
+  }) });
+  (net.routes ??= []).push(
+    route('GET', '/v1/user-folders', () => server.listUserFolders({})),
+    route('POST', '/v1/user-folders', (s) => server.createUserFolder({ idempotencyKey: key(s), body: s.body as never })),
+    route('PATCH', /^\/v1\/user-folders\/[^/]+$/, (s) => server.updateUserFolder({ idempotencyKey: key(s), folderId: id(s), body: s.body as never })),
+    route('DELETE', /^\/v1\/user-folders\/[^/]+$/, (s) => server.deleteUserFolder({ idempotencyKey: key(s), folderId: id(s) })),
+    route('PUT', /^\/v1\/user-folders\/[^/]+\/filter$/, (s) => server.saveUserFolderFilter({ idempotencyKey: key(s), folderId: id(s), ifMatch: s.headers.get('If-Match') ?? '', body: s.body as never })),
+    route('POST', '/v1/folder-operations', (s) => server.applyFolderOperation({ idempotencyKey: key(s), body: s.body as never })),
+    route('POST', /^\/v1\/folder-operations\/[^/]+\/undo$/, (s) => server.undoFolderOperation({ idempotencyKey: key(s), operationId: id(s) })),
+  );
+}

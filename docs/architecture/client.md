@@ -1,6 +1,6 @@
 # Client architecture — one codebase, six surfaces
 
-> Last updated: 2026-12-30 — P25.06, P25.05, P25.02, P24.07, P24.04, P24.03, P24.01, P23.17, P22.43, P22.41, P22.37, P22.35, P22.32, P22.31, P22.30, P22.29, P22.25, P22.19, P22.17, P22.13, P22.12, P22.08, P22.07, P22.06, P22.04, P22.03, P22.02, P22.01, P21.18, P21.14, P20.18, P21.12, P21.10, P21.09, P21.03, P21.08, P21.05
+> Last updated: 2026-12-30 — P25.07, P25.06, P25.05, P25.02, P24.07, P24.04, P24.03, P24.01, P23.17, P22.43, P22.41, P22.37, P22.35, P22.32, P22.31, P22.30, P22.29, P22.25, P22.19, P22.17, P22.13, P22.12, P22.08, P22.07, P22.06, P22.04, P22.03, P22.02, P22.01, P21.18, P21.14, P20.18, P21.12, P21.10, P21.09, P21.03, P21.08, P21.05
 > Source: blueprint §6.1–§6.6 · Owner of: ToWhom's single TypeScript/React client, its shells, surface matrix, client rules, local storage/offline, HTML mail rendering and notifications.
 
 Related: [system overview](overview.md) · [sync](sync.md) · [data model (client SQLite schema)](data-model.md) · [threat model](../security/threat-model.md) · [performance budget](../benchmarks/performance-budget.md)
@@ -378,7 +378,7 @@ ADR: [ADR-0002 Local store: SQLite WASM/OPFS, FTS tokenizer, encryption per surf
 ## Folders
 
 ADR: [ADR-0037 A folder is a definition plus a filter that lives in ToWhom](../adr/0037-user-folders-and-filters.md) · meaning: [folders](../product/folders.md).
-**Built so far: the meaning (P25.02), the store and the queue (P25.05), what is in a folder (P25.06).** No screen shows a folder yet (P25.07).
+**Built so far: the meaning (P25.02), the store and the queue (P25.05), what is in a folder (P25.06), folders in the sidebar (P25.07).** The editor of a filter is P25.08, moving by hand P26.
 
 - **`src/store/folderFilter.ts`** reads a definition of [`folder-definition.v1`](../../contracts/folder-schema/folder-definition.v1.schema.json), says whether it lets a
   message in and by which entry (`evaluate` over `mailFacts`), and whether it can take a sender (`takesSender`). `parseDefinition` reads what the server stored;
@@ -405,6 +405,10 @@ ADR: [ADR-0037 A folder is a definition plus a filter that lives in ToWhom](../a
   of a hidden tab one turn a second, so a scan is slow there and ends when the tab is back ([measured](../benchmarks/client-perf.md#the-users-own-folders-p2506)).
 - **`folderScanProgress`** says how much of the mail each filter has seen. Until it is `complete`, a number reads "at least" and an empty folder is not called empty. It is not while a mailbox takes its
   snapshot; a filter that asks for attachments waits for the second envelope step.
+- **On the screen (P25.07):** `src/features/folders/`. `useOwnFolders` holds the list, the numbers and the dialogs for `MailWorkspace`: the list is read again right after a change, both together with the other
+  numbers (`CountReads`). `FolderList` is the section of the sidebar, `FolderNameForm.tsx` has the dialogs, `suggest.ts` finds the company a name stands for (`LocalStore.listSenders`; shown from P25.08 on). The
+  pager reads what the live snoozes hide with every page, and list and number are read again when that changes. `refusals.ts` puts a refusal into words; `FolderResults` (`src/sync/hints.ts`) carries the
+  dispatcher's results from the runtimes to the notice.
 - **The numbers of the sidebar** are read at once after anything the user did, and at most every 2 s while a fill or a scan runs (`features/mail/countReads.ts`).
 - **A definition of a newer version** is kept byte for byte and is not `editable`. What is not known makes the smallest part around it unknown: a value its row, a row
   its card, a key of an entry that entry, a key of the filter itself or of "Except" the whole filter. Unknown lets nothing in; under "Except" it lets nothing through.

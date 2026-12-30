@@ -1,6 +1,6 @@
 # P26 — Primary, pinned strip, moving mail: task specifications
 
-> Last updated: 2026-12-29 — P24.00
+> Last updated: 2026-12-30 — P25.07, P24.00
 > Source: owner decisions 2026-12-29 (KR46–KR51), [ADR-0037](../../adr/0037-user-folders-and-filters.md), [folders](../../product/folders.md); code reading at `5ab2953c` · Owner of: the task specifications P26.01–P26.09 and the measures of the strip, the move question, the drag and the phone sheets
 
 P26 makes Primary the start view, puts the pinned folders above it and lets the user move mail into a folder by keyboard, mouse and finger, once or for good.
@@ -290,7 +290,7 @@ carries operations; it does not yet know one that waits for an answer, nor its u
   retry, refusal and "server state plus queue" stay as P25.05 built them; there is no second table and no second dispatcher. Membership is tested again in the chunks of P25.06.
 - **Held** [PROPOSED]: while the question of .06 is open the move stands on this device but is not sent, so the answer makes **one** operation of it. It is released when the panel ends in any way,
   when another folder operation begins, and at the next start of the app; released without an answer it is "only this message".
-- **Undo:** held or queued → the operation leaves the queue and nothing is sent. Sending or done → the P25 undo endpoint, queued like the rest. The local result equals the state without that operation.
+- **Undo:** the undo of a deletion is in the queue since P25.07 (`undelete`); a move gets the same way here. Held or queued → the operation leaves the queue and nothing is sent. Sending or done → the P25 undo endpoint, queued like the rest. The local result equals the state without that operation.
 - **Refusal:** the message is back where it was, with the text of the reason. Operations behind it that need it (an undo of it) go with it; others stay.
 - No provider command and no row in the provider outbox is ever written (I-07).
 

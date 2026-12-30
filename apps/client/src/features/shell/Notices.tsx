@@ -8,6 +8,7 @@ import { restFocus } from '../../design/controls/layer';
 import { x } from '../../design/icons/entry';
 import { type Translate, useLocale, useT } from '../../i18n/I18nProvider';
 import { DraftNoticeBar } from '../mail/DraftsView';
+import { type FolderNotice, failureText as folderFailureText } from '../folders/refusals';
 import { ActionNoticeBar, noticeRequest } from '../mail/MailActions';
 import { useLeaveAfter } from './useLeaveAfter';
 import type { MailNotices, ReminderFailure, ReminderNotice } from './useMailNotices';
@@ -84,9 +85,26 @@ function ReminderNoticeBar({ notice, closeAfterMs = 10_000, onUndo, onDismiss }:
   );
 }
 
+/** "{folder} deleted" with Undo, or what the server did not do to a folder and why (P25.07); that stays until the user has seen it. */
+function FolderNoticeBar({ notice, closeAfterMs = 10_000, onUndo, onDismiss }: { notice: FolderNotice; closeAfterMs?: number | undefined; onUndo(): void; onDismiss(): void }) {
+  const t = useT();
+  const card = useRef<HTMLDivElement>(null);
+  const failed = notice.phase === 'failed';
+  const leaves = closeAfterMs > 0 && !failed ? closeAfterMs : null;
+  const { held } = useLeaveAfter(card, leaves, notice, onDismiss);
+  return (
+    <div className="mail-notice" ref={card} data-notice="folder" data-phase={notice.phase}>
+      <p role={failed ? 'alert' : 'status'} className="mail-notice-text">{failed ? folderFailureText(t, notice) : t('folders.deleted', { folder: notice.name })}</p>
+      <IconButton icon={x} data-action="dismiss-notice" label={t('mail.actions.dismiss')} tooltip="end" onClick={onDismiss} />
+      {failed ? null : <div className="mail-notice-actions"><button type="button" className="btn btn-quiet" data-action="undo" onClick={onUndo}>{t('mail.actions.undo')}</button></div>}
+      {leaves === null ? null : <span className="mail-notice-time" aria-hidden="true" data-held={held} style={{ animationDuration: `${leaves}ms` }} />}
+    </div>
+  );
+}
+
 export function Notices({ notices, closeAfterMs, outgoing, onScheduled, onDraft, prompt }: NoticesProps) {
   const [sends, setSends] = useState(false);
-  const { action, deleted, undoFailed, scheduled, notSent, reminded } = notices;
+  const { action, deleted, undoFailed, scheduled, notSent, reminded, folder } = notices;
   // the notice on screen may be older than the last action: its Undo names its own (P22-R0-1)
   const card = action ? (
     <ActionNoticeBar notice={action} folders={notices.folders} onUndo={() => notices.undo(noticeRequest(action))} onDismiss={notices.dismissAction}
@@ -95,6 +113,8 @@ export function Notices({ notices, closeAfterMs, outgoing, onScheduled, onDraft,
     <DraftNoticeBar deleted={deleted} failed={undoFailed} onUndo={notices.undoDrafts} onDismiss={notices.dismissDrafts} />
   ) : reminded ? (
     <ReminderNoticeBar notice={reminded} closeAfterMs={closeAfterMs} onUndo={() => reminded.phase !== 'failed' && notices.undo(reminded.request)} onDismiss={notices.dismissReminded} />
+  ) : folder ? (
+    <FolderNoticeBar notice={folder} closeAfterMs={closeAfterMs} onUndo={notices.undoFolder} onDismiss={notices.dismissFolder} />
   ) : scheduled !== null ? (
     <ScheduledNotice at={scheduled} closeAfterMs={closeAfterMs} onDismiss={notices.dismissScheduled} onShow={() => {
       notices.dismissScheduled();

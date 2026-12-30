@@ -222,6 +222,13 @@ export function userFolderPage(db: SqlDb, q: UserFolderQuery, limit: number, scr
   return page.sort((a, b) => less(a.at, b.at) || less(a.messageId, b.messageId)).slice(0, limit).map((m) => m.id);
 }
 
+/** All messages of one folder, by the clause of its list; what a live snooze hides is in it too. */
+export function messagesInFolder(db: SqlDb, folderId: string, screenerSince: string | null): number {
+  const shown = shownWhere(screenerSince, undefined);
+  return WAYS.reduce((n, way) => n + Number(db.selectValue(`SELECT count(*) FROM ${way.from} LEFT JOIN message_overlay o ON o.message = m.id
+    WHERE f.folder_id = ? AND ${way.where} AND ${shown.sql}`, [folderId, ...shown.bind])), 0);
+}
+
 /** Unread messages of every folder of the user, over every active mailbox: what the lists show, from one statement. */
 export function unreadByFolder(db: SqlDb, screenerSince: string | null, snoozed: HiddenMail | undefined): Record<string, number> {
   const shown = shownWhere(screenerSince, snoozed);

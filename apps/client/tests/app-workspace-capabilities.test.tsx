@@ -21,6 +21,7 @@ import type { MailStoreCaller } from '../src/store/mailbox';
 import {
   ACC, ORG, mailbox, notifications, openApp, cleanUpApps, type Mail, type MountedApp, type Net, type Route, type Seen, type SignInOptions,
 } from './app-support';
+import { EMPTY } from './folder-support';
 import { folder } from './store-support';
 
 cleanUpApps();
@@ -221,7 +222,13 @@ const REGISTRY: Record<Capability | ReaderCapability | AreaCapability, Entry> = 
     await tap(app, '[data-library="boxes"]');
     await sent(app, 'GET', /^\/v1\/smart-boxes$/);
   } },
-  folders: { notWired: 'the sidebar shows the user\'s folders', until: 'P25.07' },
+  userFolders: { features: ['user_folders'], routes: [{ method: 'GET', path: '/v1/user-folders', answer: () => ({ folders: [], limits: {}, history_days: 90, fields: [], changes: [] }) }, { method: 'POST', path: '/v1/user-folders', answer: (s) => ({ icon: 'folder', color: 0, definition: EMPTY, position: 1, notify: false, revision: 1, ...(s.body as object) }) }], async probe(app) {
+    await tap(app, '[data-action="folder-new"]');
+    await app.type('#folder-name', 'Faturalar');
+    await app.submit('#folder-name');
+    expect((await sent(app, 'POST', /^\/v1\/user-folders$/)).body).toMatchObject({ name: 'Faturalar' });
+    await need(app, '[data-kind="user-folder"][aria-current="page"]');
+  } },
   senders: { async probe(app) {
     await tap(app, '[data-action="compose"]');
     await sent(app, 'GET', new RegExp(`^/v1/accounts/${ACC}/sender-addresses$`));

@@ -5,7 +5,7 @@
 // (html-corpus.spec.ts). Baselines are Chromium on Linux; after a wanted change update the named file only
 // (`playwright test e2e/design-visual.spec.ts --update-snapshots -g "<name>"`), look at it and say why in the commit.
 import { expect, type Page } from '@playwright/test';
-import { DesignBackend, type Mailbox, BOXES, TIME_ZONE, openDesign, row, settled } from './design-support';
+import { DesignBackend, type Mailbox, BOXES, FOLDERS, TIME_ZONE, openDesign, row, settled } from './design-support';
 import { test } from './network-change';
 
 const press = (page: Page, selector: string) => page.locator(selector).filter({ visible: true }).first().click();
@@ -18,6 +18,8 @@ interface Screen {
   name: string;
   /** Without it the app is not signed in by the test. */
   boxes?: () => Mailbox[];
+  /** The server keeps the user's folders. */
+  folders?: true;
   show(page: Page, phone: boolean, fake: DesignBackend): Promise<void>;
   mask?: string;
   /** Default: both. */
@@ -39,6 +41,15 @@ const SCREENS: Screen[] = [
   { name: 'boxes', boxes: refused, widths: [390], async show(page) {
     await press(page, '.list-bar [data-action="boxes"]');
     await expect(page.locator('[data-section="accounts"] [data-state="auth_required"]')).toBeVisible();
+  } },
+  // the open folder has a coloured icon and its row the menu; on a phone the boxes stand alone (P25.07)
+  { name: 'folders', boxes: BOXES, folders: true, async show(page, phone) {
+    if (phone) await press(page, '.list-bar [data-action="boxes"]');
+    await expect(page.locator('[data-user-folder="uf-1"] .tree-count')).toHaveText('3');
+    if (phone) return;
+    await press(page, '[data-user-folder="uf-1"]');
+    await expect(page.locator('.mail-list .inbox-row')).toHaveCount(4);
+    await page.locator('.folder-row:has([data-user-folder="uf-2"]) [data-action="folder-more"]').click();
   } },
   { name: 'reading', boxes: BOXES, async show(page) {
     await row(page, 'Sergi').click();
@@ -112,6 +123,7 @@ test.use({ locale: 'tr-TR', timezoneId: TIME_ZONE, reducedMotion: 'reduce' });
 async function shoot(page: Page, s: Screen, phone: boolean, file: string, look: Record<string, unknown> = {}): Promise<void> {
   test.setTimeout(90_000);
   const fake = new DesignBackend(s.boxes?.() ?? []);
+  if (s.folders) fake.withFolders(FOLDERS());
   await openDesign(page, fake, look, s.boxes !== undefined);
   await s.show(page, phone, fake);
   // nothing under the pointer, no blinking edge of the last click

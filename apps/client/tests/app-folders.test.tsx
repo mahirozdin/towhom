@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // P25.06 through the real <App/> (docs/development/folders/p25-folders-and-filters.md, rows 2, 10 and 14): the envelopes the app
 // fetches and the scan it starts put mail into the user's folders by themselves, the numbers of the sidebar are read in turns
-// meanwhile, and the browser is asked once per profile to keep the store. The sidebar shows folders from P25.07 on: until then the
-// source that the app hands to the mail screen is read on its way.
+// meanwhile, and the browser is asked once per profile to keep the store. Where the test itself has to act on the source of the
+// folders, it is read on its way to the mail screen. The sidebar and the list of a folder (P25.07): app-folder-sidebar.test.tsx.
 import { act } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { UserFolder } from '../src/generated/api';
@@ -18,7 +18,7 @@ const handed = vi.hoisted(() => ({ folders: undefined as unknown }));
 vi.mock('../src/features/mail/SignedInMail', async (original) => {
   const real = await original<typeof import('../src/features/mail/SignedInMail')>();
   return { ...real, SignedInMail: (props: SignedInMailProps) => {
-    handed.folders = props.folders;
+    handed.folders = props.userFolders;
     return <real.SignedInMail {...props} />;
   } };
 });

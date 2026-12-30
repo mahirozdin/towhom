@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-29 — P24.08, P24.07, P24.06, P24.05, P24.04, P24.02, P24.00, P22.47, P22.46, P22.44, P22.43, P22.41, P22.40, P22.38, P23.06, P22.37, P22.36, P22.35, P22.34, P22.33, P22.32, P22.31, P22.30, P22.22, P20.26, P22.21, P22.20, P22.19, P22.18, P22.17, P22.16, P22.15, P22.13, P22.12, P22.10, P20.25, P22.08, P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
+> Last updated: 2026-12-30 — P25.07, P24.08, P24.07, P24.06, P24.05, P24.04, P24.02, P24.00, P22.47, P22.46, P22.44, P22.43, P22.41, P22.40, P22.38, P23.06, P22.37, P22.36, P22.35, P22.34, P22.33, P22.32, P22.31, P22.30, P22.22, P20.26, P22.21, P22.20, P22.19, P22.18, P22.17, P22.16, P22.15, P22.13, P22.12, P22.10, P20.25, P22.08, P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -509,7 +509,14 @@ provider folders that no box shows: the provider's Drafts ("Drafts in your accou
 "Provider folder" — a Gmail folder called "Important" stays a folder. Folders of the same role or path in several mailboxes are one row
 ([merge key](../development/folders/p24-shared-boxes.md#merge-key)) with the sum of their unread mail; with several mailboxes its title, and a tooltip for the
 keyboard focus, say in which it is. The heading folds the list; the choice is kept on the device, and without an entry the section is
-absent. An open row stays while one of its folders is left, else All Inbox opens. At the end **Accounts** has one row per active mailbox: colour, address and
+absent. An open row stays while one of its folders is left, else All Inbox opens.
+**Folders** (P25.07, only on a server that keeps them) stand before those: the user's own, in the user's order, each with its icon in its colour, the name and the number of unread messages. Their hidden
+badge says "Folder", so a provider folder of the same name is told apart. "+" opens a small dialog with name, icon and colour; the new folder opens at once and the focus goes to its heading.
+The "…" of a row (on hover, on focus, always without a hover and on a phone) has Rename, Icon and color, Move earlier, Move later and Delete folder. A deletion asks with the number of messages, and
+its notice has Undo (`Z` too). A name that cannot be one is refused in the dialog; what the server refuses later is taken back with a notice that says why. While mail is still being read or
+tested, the number says "at least" in the tooltip and to screen readers, and an empty folder says how far the scan is instead of being called empty. When another device deletes the open
+folder, the start view opens. The list works like All Inbox; archive keeps a row in it, Spam and Trash take it out. Meaning and texts: [folders](folders.md); code: `apps/client/src/features/folders/`; tests:
+`apps/client/tests/{app-folder-sidebar,folder-list-ui,folder-suggest}.test.ts*`. At the end **Accounts** has one row per active mailbox: colour, address and
 the state of its connection in words, for the eye only when it is not connected. It has no folders and no number, and opens the details of the sync.
 While more is below, a line and a shade lie over the lower edge of the tree. Counts of
 mail are unread messages, counts of the other lists their entries; Starred and Sent have none. Above 99 a count reads "99+", and screen readers
@@ -525,7 +532,7 @@ folder unread/total counts follow pending (optimistic) actions. The list header 
 their mailboxes. Layout by width: ≥ 1024 px three panes with a collapsible sidebar (the choice is kept on the device, P22.17; collapsed, the account filter shows only its icon; its text gives way before the heading does, P22.37), 640–1023 px list and reader with the
 sidebar as a drawer over both (P22.02: the panes behind it are inert; `Escape`, a press beside it or choosing a box closes
 it and gives the focus back), < 640 px one pane at a time ([Phone](#phone)). Styles (`src/design/css/`) use only tokens and logical properties, so dark, compact and RTL need no
-extra rules; Chromium visual baselines cover light, dark, compact, RTL, two and one pane (`apps/client/e2e/workspace-visual.spec.ts`), and twelve screens of the shipped app in light and dark at 1440 and 390 px (`design-visual.spec.ts`, P22.08).
+extra rules; Chromium visual baselines cover light, dark, compact, RTL, two and one pane (`apps/client/e2e/workspace-visual.spec.ts`), and the screens of the shipped app in light and dark at 1440 and 390 px (`design-visual.spec.ts`, P22.08).
 Since P11.18 the UX-01, UX-02 and UX-03 e2e scenarios (`apps/client/e2e/{inbox,workspace,reader}-support.ts`) run in Chromium,
 Firefox, WebKit and the Electron shell (`playwright.surfaces.config.ts`, `verify:smoke`).
 Pane resizing by drag is not built yet.

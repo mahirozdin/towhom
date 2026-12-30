@@ -15,6 +15,11 @@ export type FolderPatch = Exclude<Change, { create: unknown } | { delete: unknow
 export type FolderOp =
   | { readonly kind: 'create'; readonly folder: string; readonly name: string; readonly icon?: string; readonly color?: number; readonly definition?: string; readonly pinned?: boolean }
   | { readonly kind: 'delete'; readonly folder: string }
+  /**
+   * Takes a deletion back (P25.07), as `enqueueFolderOp` gave it: `of` is the entry of the queue that deleted the folder, `was` the folder and
+   * `messages` what the user had put in it, shown until the server's answer; `operationId` comes from the answer to the deletion.
+   */
+  | { readonly kind: 'undelete'; readonly folder: string; readonly of: string; readonly was: UserFolder; readonly messages: readonly string[]; readonly operationId?: string }
   /** A saved filter: the new one and the one the user started from, as `listUserFolders` gave it. */
   | { readonly kind: 'filter'; readonly folder: string; readonly base: string; readonly definition: string }
   /** One plain setting: the name, the look (icon, color), the place, the notification switch or the pin. */
@@ -51,12 +56,13 @@ export interface QueuedFolderOp extends SealedOp {
 
 /** Codes of the server, and those only this side gives. */
 export type FolderRefusal = string;
-/** `id`: the entry of the queue, the replaced one's when a waiting setting got a new value. */
-export type EnqueuedFolderOp = { readonly refused: FolderRefusal } | { readonly refused?: undefined; readonly id: string; readonly notPinned: readonly string[] };
+/** `id`: the entry of the queue, the replaced one's when a waiting setting got a new value. `undo`: what takes a deletion back. */
+export type EnqueuedFolderOp = { readonly refused: FolderRefusal }
+  | { readonly refused?: undefined; readonly id: string; readonly notPinned: readonly string[]; readonly undo?: FolderOp };
 
 /** What became of a request. */
 export type FolderOpOutcome =
-  | { readonly type: 'done'; readonly folders?: readonly UserFolder[]; readonly placements?: readonly { readonly message_id: string; readonly placement?: string }[] }
+  | { readonly type: 'done'; readonly operationId?: string; readonly folders?: readonly UserFolder[]; readonly placements?: readonly { readonly message_id: string; readonly placement?: string }[] }
   | { readonly type: 'retry'; readonly notBefore: string; readonly pauseUntil?: string; readonly uncounted: boolean }
   /** `409` on a filter: the next try is made anew from what the server has now, under a new key. */
   | { readonly type: 'stale'; readonly notBefore?: string }
@@ -72,6 +78,8 @@ export interface UserFolderView {
   readonly definition: string;
   /** False when a newer version wrote something in the filter that this one does not know. */
   readonly editable: boolean;
+  /** The filter can let something in. */
+  readonly filtered: boolean;
   readonly pausedAt: string | null;
   /** 1 is the first. */
   readonly position: number;
@@ -159,7 +167,8 @@ export function foldersNamed(op: FolderOp): string[] {
 }
 /** The messages an operation gives a place or takes one from. */
 const messagesNamed = (op: FolderOp): readonly string[] =>
-  op.kind === 'operation' ? op.changes.flatMap((c) => ('place' in c ? c.place.messages : 'close' in c ? c.close.release : [])) : [];
+  op.kind === 'undelete' ? op.messages
+    : op.kind === 'operation' ? op.changes.flatMap((c) => ('place' in c ? c.place.messages : 'close' in c ? c.close.release : [])) : [];
 
 /** The name as the server keeps it, or null when it is none. */
 export function folderName(text: string): string | null {
@@ -169,6 +178,15 @@ export function folderName(text: string): string | null {
 }
 const nameUsed = (s: Folders, name: string, except: string) =>
   s.list.some((f) => f.folder_id !== except && nameKey(f.name) === nameKey(name));
+/** The name, or "{name} (2)" and so on when it is in use, inside the limit; as `free_name` of the server. */
+function freeName(s: Folders, name: string): string {
+  let free = name;
+  for (let n = 2; nameUsed(s, free, ''); n++) {
+    const end = ` (${n})`;
+    free = `${[...name].slice(0, FOLDER_LIMITS.max_name_chars - end.length).join('').trimEnd()}${end}`;
+  }
+  return free;
+}
 
 /** The filter, or null for a text that no version can have written: one broken folder never stops the others. */
 export function readFilter(text: string): ParsedDefinition | null {
@@ -197,6 +215,7 @@ const ok = (state: Folders, notPinned: readonly string[] = []): AppliedFolders =
 /** One operation, whole or refused, as `backend/crates/service/src/user_folders.rs` and `folder_operations.rs` apply it. */
 export function applyFolderOp(s: Folders, op: FolderOp): AppliedFolders {
   if (op.kind === 'create') return create(s, op);
+  if (op.kind === 'undelete') return undelete(s, op);
   if (op.kind === 'operation') return operate(s, op.changes);
   const folder = find(s, op.folder);
   if (folder === undefined) return { refused: 'folder_not_found' };
@@ -228,6 +247,18 @@ function create(s: Folders, op: Extract<FolderOp, { kind: 'create' }>): AppliedF
   };
   const pin = op.pinned === true && s.pins.length < FOLDER_LIMITS.max_pinned;
   return ok({ ...s, list: [...s.list, folder], pins: pin ? [...s.pins, op.folder] : s.pins }, op.pinned === true && !pin ? [op.folder] : []);
+}
+
+/** The folder is back in its place, pinned while a place is free, with the messages that were put nowhere else since. */
+function undelete(s: Folders, { folder, was, messages }: Extract<FolderOp, { kind: 'undelete' }>): AppliedFolders {
+  if (find(s, folder)) return ok(s);
+  if (s.list.length >= FOLDER_LIMITS.max_folders) return { refused: 'too_many_folders' };
+  const { pin_position: pin, ...rest } = was;
+  return ok({
+    list: [...s.list.slice(0, was.position - 1), { ...rest, name: freeName(s, was.name) }, ...s.list.slice(was.position - 1)],
+    pins: pin !== undefined && s.pins.length < FOLDER_LIMITS.max_pinned ? [...s.pins, folder] : s.pins,
+    placements: new Map([...messages.map((m) => [m, folder] as const), ...s.placements]),
+  });
 }
 
 function setting(s: Folders, folder: UserFolder, set: Readonly<UserFolderUpdate>): AppliedFolders {
@@ -333,10 +364,11 @@ export function queued(server: Folders, queue: readonly QueuedFolderOp[], entry:
   return instead.find((q) => result(q) === want) ?? all;
 }
 
-/** The queue without `gone`, and without the later operations that name the folder it was to make. */
+/** The queue without `gone`, and without the later operations that name the folder it was to make or take the refused deletion back. */
 export function withoutRefused(queue: readonly QueuedFolderOp[], gone: QueuedFolderOp): { queue: QueuedFolderOp[]; dropped: FolderOp[] } {
   const { op } = gone;
-  const falls = (q: QueuedFolderOp) => op.kind === 'create' && q.seq > gone.seq && foldersNamed(q.op).includes(op.folder);
+  const falls = (q: QueuedFolderOp) => (op.kind === 'create' && q.seq > gone.seq && foldersNamed(q.op).includes(op.folder))
+    || (q.op.kind === 'undelete' && q.op.of === gone.id);
   return { queue: queue.filter((q) => q !== gone && !falls(q)), dropped: queue.filter(falls).map((q) => q.op) };
 }
 

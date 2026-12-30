@@ -39,7 +39,7 @@ import {
   type DraftSaveNote, type LocalDraft, NO_SEND, placedAt, saveNote, type SendAnswer, sendOutcome, type SendOutcome, withSaveNote,
 } from './drafts';
 import {
-  archiveCandidates, checkClassification, importanceOf, inboxWhere, type ClassificationInput, type Importance, type ImportanceDecision, type InboxCounts, type InboxQuery,
+  ACTIVE_ACCOUNT, IN_USER_FOLDER, archiveCandidates, checkClassification, importanceOf, inboxWhere, type ClassificationInput, type Importance, type ImportanceDecision, type InboxCounts, type InboxQuery,
   type MailboxAccount, type BoxCounts, type SmartCategory, HAS_REASON, IN_CATEGORY, IS_POSSIBLY_MISSED, IS_REVIEW, POSSIBLY_MISSED_DAYS,
   SMART_CATEGORIES, daysAgo,
 } from './importance';
@@ -58,7 +58,7 @@ import { parseMailbox } from '../reader/sender';
 import { mailFacts } from './folderFilter';
 import {
   type FolderFilter, type FolderScanProgress, type HiddenMail, type ScanChunk, type UserFolderQuery, asksForAttachments, filterChangedTx, folderFilter, foldersOfMail,
-  hasFilter, nextScanStep, scanProgress, unreadByFolder, userFolderPage, writeMatchesTx, writeScanStepTx,
+  hasFilter, messagesInFolder, nextScanStep, scanProgress, unreadByFolder, userFolderPage, writeMatchesTx, writeScanStepTx,
 } from './folderMembers';
 import {
   type EnqueuedFolderOp, type FolderOp, type FolderOpOutcome, type Folders, type QueuedFolderOp, type SealedOp, type UserFolderView,
@@ -232,6 +232,8 @@ export class LocalStore {
   private queue: Promise<unknown> = Promise.resolve();
   /** What `readFilters` read; null once a folder changed. */
   private filters: readonly FolderFilter[] | null = null;
+  /** The server's operation for each deletion of this session, by its entry of the queue: what its undo names. */
+  private readonly deletions = new Map<string, string>();
 
   private constructor(
     private readonly db: SqlDb,
@@ -1246,7 +1248,7 @@ export class LocalStore {
         const folderId = String(id);
         const { name, definition } = await unsealJson<Pick<UserFolder, 'name' | 'definition'>>(this.keys, `user_folders:${folderId}`, asBytes(body) ?? new Uint8Array());
         return {
-          folderId, name, definition, icon: String(icon), color: Number(color), editable: readFilter(definition)?.editable ?? false,
+          folderId, name, definition, icon: String(icon), color: Number(color), editable: readFilter(definition)?.editable ?? false, filtered: hasFilter(definition),
           pausedAt: paused === null ? null : String(paused), position: Number(position), pinPosition: pin === null ? null : Number(pin),
           notify: Number(notify) === 1, revision: Number(revision), conflicts: asked.get(folderId) ?? [],
         };
@@ -1256,20 +1258,35 @@ export class LocalStore {
 
   /**
    * Keeps what the user did with folders and shows it at once; nothing waits for the network. Refused, and nothing changed, when
-   * it cannot count on what is known here: a name in use, a folder that is gone, a saved filter whose entry changed meanwhile.
+   * it cannot count on what is known here: a name in use, a folder that is gone, a saved filter whose entry changed meanwhile. The
+   * answer to a deletion has the operation that takes it back.
    */
-  enqueueFolderOp(op: FolderOp): Promise<EnqueuedFolderOp> {
+  enqueueFolderOp(asked: FolderOp): Promise<EnqueuedFolderOp> {
     return this.serial(async () => {
       const was = await this.readFolders();
+      let op = asked;
+      if (op.kind === 'undelete') {
+        const { of } = op;
+        const operationId = this.deletions.get(of);
+        // deleted, and this device does not know by what: another one was faster, or it is long ago
+        if (operationId === undefined && !was.queue.some((q) => q.id === of)) return { refused: 'not_found' };
+        op = operationId === undefined ? op : { ...op, operationId };
+      }
       if (op.kind === 'filter' && !(readFilter(op.base)?.editable && readFilter(op.definition)?.editable)) return { refused: 'not_editable' };
-      const r = applyFolderOp(seen(was.server, was.queue), op);
+      const now = seen(was.server, was.queue);
+      const r = applyFolderOp(now, op);
       if (r.refused !== undefined) return { refused: r.refused };
       const entry: QueuedFolderOp = {
         seq: (was.queue.at(-1)?.seq ?? 0) + 1, id: crypto.randomUUID(), opKey: crypto.randomUUID(), op, conflict: false, attempts: 0, notBefore: null, pauseUntil: null,
       };
       const queue = queued(was.server, was.queue, entry);
+      const folder = op.kind === 'delete' ? numbered(now).find((f) => f.folder_id === op.folder) : undefined;
+      const undo = folder && { undo: {
+        kind: 'undelete' as const, folder: folder.folder_id, of: entry.id, was: folder,
+        messages: this.db.selectArrays('SELECT m.message_id FROM folder_placements p JOIN messages m ON m.id = p.message WHERE p.placed = 1 AND p.folder_id = ?', [folder.folder_id]).map(([id]) => String(id)),
+      } };
       await this.writeFolders(was, was.server, queue);
-      return { id: queue.find((q) => q.opKey === entry.opKey)?.id ?? entry.id, notPinned: r.notPinned };
+      return { id: queue.find((q) => q.opKey === entry.opKey)?.id ?? entry.id, notPinned: r.notPinned, ...undo };
     });
   }
 
@@ -1318,7 +1335,11 @@ export class LocalStore {
       if (outcome.type === 'done') {
         const r = own && applyFolderOp(server, own.op);
         const now = answered(r === undefined || r.refused !== undefined ? server : { ...r.state, placements: server.placements }, outcome.folders ?? []);
-        const changed = await this.writeFolders(was, now, was.queue.filter((q) => q !== own), () => {
+        const { operationId } = outcome;
+        if (own?.op.kind === 'delete' && operationId !== undefined) this.deletions.set(own.id, operationId);
+        const rest = was.queue.filter((q) => q !== own)
+          .map((q) => (operationId !== undefined && q.op.kind === 'undelete' && q.op.of === own?.id ? { ...q, op: { ...q.op, operationId } } : q));
+        const changed = await this.writeFolders(was, now, rest, () => {
           if (own?.op.kind === 'delete') clearServerFolderTx(this.db, own.op.folder);
           writeServerPlacementsTx(this.db, outcome.placements ?? []);
         });
@@ -1353,6 +1374,25 @@ export class LocalStore {
       const rows = this.db.selectArrays(`SELECT ${MSG_COLS} FROM ${MSG_FROM} WHERE m.id IN (SELECT value FROM json_each(?))
         ORDER BY m.received_at DESC, m.message_id DESC`, [JSON.stringify(ids)]);
       return Promise.all(rows.map((r) => this.toMessage(r)));
+    });
+  }
+
+  /** How many messages lie in one of the user's folders, read ones and snoozed ones too, over every active mailbox. */
+  countUserFolder(folderId: string): Promise<number> {
+    return this.serial(async () => messagesInFolder(this.db, folderId, (await this.readScreener()).since));
+  }
+
+  /** Who wrote the mail that the user's folders can hold, with the number of messages: what a new folder is suggested from. */
+  listSenders(): Promise<{ address: string; messages: number }[]> {
+    return this.serial(async () => {
+      const rows = this.db.selectArrays(`SELECT c.addr_key, c.info, count(*) FROM correspondents c
+          JOIN message_correspondents mc ON mc.correspondent = c.id AND mc.role = 'from' JOIN messages m ON m.id = mc.message
+          LEFT JOIN message_overlay o ON o.message = m.id
+        WHERE ${IN_USER_FOLDER} AND ${ACTIVE_ACCOUNT} GROUP BY c.id`);
+      return Promise.all(rows.map(async ([key, info, n]) => {
+        const { address } = await unsealJson<{ address: string }>(this.keys, `correspondents:${String(key)}`, asBytes(info) ?? new Uint8Array());
+        return { address, messages: Number(n) };
+      }));
     });
   }
 

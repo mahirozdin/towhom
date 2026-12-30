@@ -136,9 +136,9 @@ ${[1, 2, 3, 4, 5, 6].map((n) => `.avatar[data-tint="${n}"] { background: var(--t
 .tooltip-up::before { inset-block: 100% auto; }
 .tooltip kbd { background: transparent; border-color: currentColor; color: inherit; }
 .dialog-backdrop { position: fixed; inset: 0; z-index: 50; display: grid; place-items: center; padding: var(--space-3); background: var(--color-scrim); }
-.dialog { display: grid; gap: var(--space-3); inline-size: min(28rem, 100%); max-block-size: 100%; overflow: auto; padding: var(--space-4); border-radius: 1.25rem; background: var(--color-surface-raised); color: var(--color-text); box-shadow: var(--shadow-pop); animation: rise var(--motion-base) var(--easing-standard); }
+.dialog { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-3); inline-size: min(28rem, 100%); max-block-size: 100%; overflow: auto; padding: var(--space-4); border-radius: 1.25rem; background: var(--color-surface-raised); color: var(--color-text); box-shadow: var(--shadow-pop); animation: rise var(--motion-base) var(--easing-standard); }
 .dialog-wide { inline-size: min(36rem, 100%); }
-.dialog h2 { font-size: var(--font-size-lg); line-height: 1.4; font-weight: var(--font-weight-semibold); }
+.dialog h2 { overflow-wrap: anywhere; font-size: var(--font-size-lg); line-height: 1.4; font-weight: var(--font-weight-semibold); }
 .dialog h2:focus-visible { outline: none; }
 .dialog-body { display: grid; gap: var(--space-3); min-inline-size: 0; }
 .dialog-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-2); margin-block-start: var(--space-2); }

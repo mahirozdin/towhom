@@ -1,0 +1,60 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Why something about a user's folder did not happen, in words (P25.07): in the form while the user is still there, in a notice when
+// the server said no later. The texts never name an address or a value of a filter.
+import { useEffect } from 'react';
+import type { Translate } from '../../i18n/I18nProvider';
+import { FOLDER_LIMITS } from '../../store/folderFilter';
+import type { FolderOp, FolderRefusal } from '../../store/userFolders';
+import type { UserFolderSource } from '../../sync/userFolders';
+
+/** What the user wanted. */
+export type FolderWish = 'create' | 'rename' | 'delete' | 'undelete' | 'change';
+
+/** What the last thing done to a folder can still be told. */
+export type FolderNotice =
+  | { readonly phase: 'deleted'; readonly name: string; undo(): void }
+  /** `name`: null when nobody here knows it any more. */
+  | { readonly phase: 'failed'; readonly wish: FolderWish; readonly name: string | null; readonly code: FolderRefusal };
+
+export function refusalText(t: Translate, code: FolderRefusal): string {
+  switch (code) {
+    case 'name_in_use':
+      return t('folders.problem.nameInUse');
+    case 'invalid_name':
+      return t('folders.problem.invalid');
+    case 'too_many_folders':
+      return t('folders.problem.tooMany', { limit: FOLDER_LIMITS.max_folders });
+    case 'folder_not_found':
+    case 'not_found':
+      return t('folders.problem.gone');
+    default:
+      return t('folders.problem.refused');
+  }
+}
+
+/** The same for a name that was just typed: what is wrong with it. */
+export function nameProblem(t: Translate, code: FolderRefusal, typed: string): string {
+  const { length } = [...typed.trim()];
+  if (code !== 'invalid_name') return refusalText(t, code);
+  return length === 0 ? t('folders.problem.empty')
+    : length > FOLDER_LIMITS.max_name_chars ? t('folders.problem.long', { limit: FOLDER_LIMITS.max_name_chars }) : refusalText(t, code);
+}
+
+export const failureText = (t: Translate, { wish, name, code }: Extract<FolderNotice, { phase: 'failed' }>): string =>
+  `${name === null ? t('folders.failed.unnamed') : t(`folders.failed.${wish}`, { folder: name })} ${refusalText(t, code)}`;
+
+const wishOf = (op: FolderOp): FolderWish =>
+  op.kind === 'create' || op.kind === 'delete' || op.kind === 'undelete' ? op.kind : op.kind === 'setting' && op.set.name !== undefined ? 'rename' : 'change';
+
+/** Tells what the server refused; what this device had shown is taken back already. */
+export function useFolderRefusals(source: UserFolderSource | undefined, tell: (notice: FolderNotice) => void): void {
+  useEffect(() => source?.onResult((r) => {
+    if (r.type !== 'refused') return;
+    const { op, code } = r;
+    const say = (name: string | null) => tell({ phase: 'failed', wish: wishOf(op), name, code });
+    if (op.kind === 'create') say(op.name);
+    else if (op.kind === 'undelete') say(op.was.name);
+    else if (op.kind === 'operation') say(null);
+    else void source.list().then((all) => say(all.find((f) => f.folderId === op.folder)?.name ?? null), () => say(null));
+  }), [source, tell]);
+}

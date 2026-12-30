@@ -9,7 +9,7 @@
 //   * below 640 px a finger meets every control, a link too, on at least 44 px of height.
 // Also at text size 2, which is what a zoom of 200 % does to the text; 200 % zoom itself is half the width (640 and 195 px).
 import { expect, type Page } from '@playwright/test';
-import { DesignBackend, LONG_BOXES, TIME_ZONE, openDesign } from './design-support';
+import { DesignBackend, LONG_BOXES, LONG_FOLDERS, TIME_ZONE, openDesign } from './design-support';
 import { walk } from './design-walk';
 import { test } from './network-change';
 
@@ -83,7 +83,7 @@ for (const [what, locale, dir, textScale, widths] of LOOKS) {
         test.setTimeout(300_000);
         const errors: string[] = [];
         page.on('pageerror', (e) => errors.push(e.message));
-        await openDesign(page, new DesignBackend(LONG_BOXES(), true), textScale === 1 ? {} : { v: 1, textScale });
+        await openDesign(page, new DesignBackend(LONG_BOXES(), true).withFolders(LONG_FOLDERS()), textScale === 1 ? {} : { v: 1, textScale });
         const wrong: Record<string, string[]> = {};
         for (const width of mine) {
           await page.setViewportSize({ width, height: 900 });

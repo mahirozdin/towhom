@@ -13,10 +13,11 @@
 import { ApiError, type ApiClient, type FolderChange, type UserFolderList } from '../generated/api';
 import type { MailStoreCaller } from '../store/mailbox';
 import type { EnqueuedFolderOp, FolderOp, FolderOpOutcome, FolderRefusal, QueuedFolderOp, UserFolderView } from '../store/userFolders';
+import type { FolderResults } from './hints';
 import { outcomeOfError } from './outbox';
 
 export type UserFolderApi = Pick<ApiClient,
-  'listUserFolders' | 'createUserFolder' | 'updateUserFolder' | 'deleteUserFolder' | 'saveUserFolderFilter' | 'applyFolderOperation'>;
+  'listUserFolders' | 'createUserFolder' | 'updateUserFolder' | 'deleteUserFolder' | 'saveUserFolderFilter' | 'applyFolderOperation' | 'undoFolderOperation'>;
 
 /** What this server can do with folders; the screen offers nothing else (`fields` of a filter, `changes` of an operation). */
 export type FolderOffer = Omit<UserFolderList, 'folders'>;
@@ -46,10 +47,12 @@ export interface UserFolderSource {
   offer(): Promise<FolderOffer | null>;
   /** The user opened one of the folders. */
   opened(): void;
+  /** Hears what became of each change; returns the way to stop. */
+  onResult(fn: (result: FolderOpResult) => void): () => void;
 }
 
-/** `onQueued`: something waits to be sent. `onUsed`: the user made a folder or opened one (P25.06). */
-export function createUserFolderSource(store: MailStoreCaller, onQueued: () => void, onUsed: () => void = () => undefined): UserFolderSource {
+/** `onQueued`: something waits to be sent. `onUsed`: the user made a folder or opened one (P25.06). `results`: what the dispatcher tells. */
+export function createUserFolderSource(store: MailStoreCaller, onQueued: () => void, onUsed: () => void = () => undefined, results?: Pick<FolderResults, 'subscribe'>): UserFolderSource {
   return {
     list: () => store.call('listUserFolders'),
     async change(op) {
@@ -61,6 +64,7 @@ export function createUserFolderSource(store: MailStoreCaller, onQueued: () => v
       return r;
     },
     opened: onUsed,
+    onResult: (fn) => results?.subscribe(fn) ?? (() => undefined),
     offer: async () => (await store.call('getSetting', OFFER_SETTING)) as FolderOffer | null,
   };
 }
@@ -209,8 +213,16 @@ export class FolderOpDispatcher {
         const made = await api.createUserFolder({ ...o, body: { folder_id: folder, ...rest } });
         return { outcome: { type: 'done', folders: [made] }, notPinned: op.pinned === true && made.pin_position === undefined ? [folder] : [] };
       }
-      case 'delete':
-        return { outcome: { type: 'done' }, operationId: (await api.deleteUserFolder({ ...o, folderId: op.folder })).operation_id };
+      case 'delete': {
+        const { operation_id: operationId } = await api.deleteUserFolder({ ...o, folderId: op.folder });
+        return { outcome: { type: 'done', operationId }, operationId };
+      }
+      case 'undelete': {
+        // the deletion of another device came first: this one does not know its operation
+        if (op.operationId === undefined) return { outcome: { type: 'refused', code: 'not_found' } };
+        const a = await api.undoFolderOperation({ ...o, operationId: op.operationId });
+        return { outcome: { type: 'done', folders: a.folders, placements: a.placements }, notPinned: a.not_pinned };
+      }
       case 'setting':
         return { outcome: { type: 'done', folders: [await api.updateUserFolder({ ...o, folderId: op.folder, body: op.set })] } };
       case 'filter': {

@@ -1,6 +1,6 @@
 # Sync and message operations
 
-> Last updated: 2026-12-30 — P25.06, P25.05, P25.04, P24.05, P24.02, P23.18, P23.17, P22.45, P22.39, P23.06, P22.36, P22.34, P22.33, P22.32, P20.31, P20 root cause
+> Last updated: 2026-12-30 — P25.07, P25.06, P25.05, P25.04, P24.05, P24.02, P23.18, P23.17, P22.45, P22.39, P23.06, P22.36, P22.34, P22.33, P22.32, P20.31, P20 root cause
 > Source: blueprint §8.1–§8.6 · Owner of: the two sync planes, initial and delta sync, jobs/idempotency, offline commands and conflicts, sending/scheduled send/snooze, local cache/search/threading/attachments
 
 Related decisions: [ADR-0006 canonical IDs, threading, draft and sync protocol](../adr/0006-canonical-ids-threading-sync-protocol.md) ·
@@ -259,6 +259,9 @@ What the user does with folders waits in `pending_folder_ops`, the one queue for
   the same folder and kind; both stay only when the result would differ without the older one (names, places and pins of other folders can build on it).
 - **Sending:** one request at a time, in order, at the start, with every pass, on `online`, after something was queued and when the feed says so. The list is read in the same lane. A repeat has the same
   key and body. Waiting is that of the outbox: no answer waits as long as it takes, `online` ends the backoff but no `Retry-After`, eight answered failures end the operation.
+- **A deletion taken back (P25.07):** `enqueueFolderOp` answers a deletion with the operation that undoes it: the folder as it was and the messages that lay in it by hand, so it is back at once, offline too. It is
+  sent as `POST /v1/folder-operations/{operation_id}/undo`; the ID comes from the answer to the deletion, which therefore always goes first. A refused deletion takes its undo with it. Without an ID (another device
+  deleted the folder first, or the app was started again since) it is refused with `not_found`.
 - **Refusal:** the operation goes whole, and with a creation the later operations that name its folder; one result with one reason (`onFolderResult`). The list is read again. A `404` to a deletion is success.
 - **`409` on a saved filter:** the list is read, `mergeDefinition` puts the change on top of it, and it goes under a new key; at most three tries in one run. The same merge runs before the first
   try, so an entry that another device added is never written over. Where both changed one entry (case 10b), `conflict` is set: the edit stays sealed, the server's filter counts, the operations

@@ -8,7 +8,7 @@
 //   * a press beside a sheet closes it and reaches nothing under it.
 import AxeBuilder from '@axe-core/playwright';
 import { expect, type Page } from '@playwright/test';
-import { BOXES, DesignBackend, LONG_BOXES, TIME_ZONE, openDesign, row } from './design-support';
+import { BOXES, DesignBackend, LONG_BOXES, LONG_FOLDERS, TIME_ZONE, openDesign, row } from './design-support';
 import { walk } from './design-walk';
 import { test } from './network-change';
 
@@ -55,7 +55,7 @@ for (const [locale, colorScheme] of [['en-GB', 'dark'], ['tr-TR', 'light']] as c
     test.use({ locale, colorScheme, timezoneId: TIME_ZONE, reducedMotion: 'reduce', viewport: { width: 390, height: 844 }, actionTimeout: 10_000 });
     test('axe: every screen of the mail', async ({ page }) => {
       test.setTimeout(180_000);
-      await openDesign(page, new DesignBackend(LONG_BOXES(), true));
+      await openDesign(page, new DesignBackend(LONG_BOXES(), true).withFolders(LONG_FOLDERS()));
       const wrong: Record<string, string[]> = {};
       await walk(page, 390, async (name) => {
         const found = await serious(page);

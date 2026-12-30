@@ -6,11 +6,13 @@
 // share a message run in the order they were asked for (P22.13). A snooze and a follow-up are such actions too (P22.17): the
 // server keeps them, so they are told once it took them, and Undo ends them there (Reminders.tsx). What it did not take is told here
 // too (P22.34): a phone shows no list beside the open message. So is a message that waited for its last check when its composer
-// closed (P22.44): it is a draft again, and stays told until the user has seen it.
+// closed (P22.44): it is a draft again, and stays told until the user has seen it. A deleted folder of the user (P25.07) can be
+// brought back like a deleted draft; a change of a folder that the server refused later is told here too.
 import { startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { MailboxFolder } from '../../store/mailboxes';
 import type { MailStoreCaller } from '../../store/mailbox';
 import type { OpenDrafts } from '../../composer/openDrafts';
+import type { FolderNotice } from '../folders/refusals';
 import type { DeletedDraft } from '../mail/DraftsView';
 import type { ActionNotice } from '../mail/MailActions';
 import type { ReminderKind } from '../../sync/reminders';
@@ -57,6 +59,8 @@ export interface MailNotices {
   notSent: string | null;
   /** The snooze or follow-up made last, while its notice stands (P22.17). */
   reminded: ReminderNotice | null;
+  /** What became of one of the user's folders, while its notice stands (P25.07). */
+  folder: FolderNotice | null;
   /** P21.10: the last action can be taken back, also before it is saved and after its notice closed. */
   canUndo: boolean;
   begin(request: ActionRequest, total: number, folders: readonly MailboxFolder[]): void;
@@ -87,6 +91,10 @@ export interface MailNotices {
   /** `draftId`: only when the notice is about that one. */
   dismissNotSent(draftId?: string): void;
   dismissReminded(): void;
+  folderTold(notice: FolderNotice): void;
+  /** Brings the folder back that was deleted last. */
+  undoFolder(): void;
+  dismissFolder(): void;
   /** The lists that show the messages of an undone action: called with their IDs before the notice says what was done. */
   onUndone(refresh: (messageIds: readonly string[]) => Promise<void>): void;
 }
@@ -133,6 +141,7 @@ export function useMailNotices({ store, openDrafts, onQueued }: MailNoticesOptio
   const [scheduled, setScheduled] = useState<number | null>(null);
   const [notSent, setNotSent] = useState<string | null>(null);
   const [reminded, setReminded] = useState<ReminderNotice | null>(null);
+  const [folder, setFolder] = useState<FolderNotice | null>(null);
   /** What `Z` takes back. */
   const last = useRef<Undoable | null>(null);
   /** An action by its request, as long as a notice or `last` holds it. */
@@ -155,6 +164,7 @@ export function useMailNotices({ store, openDrafts, onQueued }: MailNoticesOptio
       setUndoFailed(false);
       setScheduled(null);
       setNotSent(null);
+      setFolder(null);
       setReminded(null);
       setAction({ notice: { phase: 'saving', request, total }, folders });
     });
@@ -214,6 +224,7 @@ export function useMailNotices({ store, openDrafts, onQueued }: MailNoticesOptio
     setUndoFailed(false);
     setScheduled(null);
     setNotSent(null);
+    setFolder(null);
     setReminded({ phase: 'undoing', request });
     void request.takeBack().then((r) => setReminded((n) => (n === null || n.phase === 'failed' || n.request !== request ? n
       : r.undone + r.notUndone === 0 ? null : { phase: 'undone', request, ...r }))); // the server took nothing: `remind` says so
@@ -233,6 +244,7 @@ export function useMailNotices({ store, openDrafts, onQueued }: MailNoticesOptio
     }
     setScheduled(null);
     setNotSent(null);
+    setFolder(null);
     setReminded(null);
     setAction((a) => ({ folders: a?.folders ?? NO_FOLDERS, notice: { phase: 'undoing', request } }));
     if (!step.result && sharing(step.turn.messageIds).at(-1) === step.turn) {
@@ -266,6 +278,7 @@ export function useMailNotices({ store, openDrafts, onQueued }: MailNoticesOptio
         setUndoFailed(false);
         setScheduled(null);
         setNotSent(null);
+        setFolder(null);
         return;
       }
       setAction(null);
@@ -273,6 +286,7 @@ export function useMailNotices({ store, openDrafts, onQueued }: MailNoticesOptio
       setUndoFailed(false);
       setScheduled(null);
       setNotSent(null);
+      setFolder(null);
       setReminded({ phase: 'done', request, missed: failure });
     });
   }, []);
@@ -286,6 +300,7 @@ export function useMailNotices({ store, openDrafts, onQueued }: MailNoticesOptio
     setUndoFailed(false);
     setScheduled(null);
     setNotSent(null);
+    setFolder(null);
     setReminded({ phase: 'failed', failure });
   }, []);
   const forget = useCallback(() => {
@@ -307,6 +322,7 @@ export function useMailNotices({ store, openDrafts, onQueued }: MailNoticesOptio
     setAction(null);
     setScheduled(null);
     setNotSent(null);
+    setFolder(null);
     setReminded(null);
     setDeleted((all) => [...all, draft]);
   }, []);
@@ -317,6 +333,7 @@ export function useMailNotices({ store, openDrafts, onQueued }: MailNoticesOptio
     setUndoFailed(false);
     setReminded(null);
     setNotSent(null);
+    setFolder(null);
     setScheduled(at);
   }, []);
   const dismissScheduled = useCallback(() => setScheduled(null), []);
@@ -328,9 +345,28 @@ export function useMailNotices({ store, openDrafts, onQueued }: MailNoticesOptio
     setReminded(null);
     setScheduled(null);
     setNotSent(draftId);
+    setFolder(null);
   }, []);
   const dismissNotSent = useCallback((draftId?: string) => setNotSent((n) => (draftId === undefined || n === draftId ? null : n)), []);
   const dismissReminded = useCallback(() => setReminded(null), []);
+  const folderTold = useCallback((notice: FolderNotice) => {
+    if (notice.phase === 'deleted') { // the last thing done, as a deleted draft: `Z` takes nothing older back
+      last.current = null;
+      setCanUndo(false);
+    }
+    setAction(null);
+    setDeleted(NO_DRAFTS);
+    setUndoFailed(false);
+    setReminded(null);
+    setScheduled(null);
+    setNotSent(null);
+    setFolder(notice);
+  }, []);
+  const undoFolder = useCallback(() => {
+    setFolder(null);
+    if (folder?.phase === 'deleted') folder.undo();
+  }, [folder]);
+  const dismissFolder = useCallback(() => setFolder(null), []);
   const undoDrafts = useCallback(() => {
     setDeleted(NO_DRAFTS);
     void Promise.all(deleted.map((d) => store.call('restoreDraft', d.draftId).catch(() => false))).then((back) => {
@@ -347,7 +383,7 @@ export function useMailNotices({ store, openDrafts, onQueued }: MailNoticesOptio
   }, []);
 
   return useMemo(() => ({
-    action: action?.notice ?? null, folders: action?.folders ?? NO_FOLDERS, deleted, undoFailed, scheduled, notSent, reminded, canUndo,
-    begin, save, settled, undo, remind, reminderFailed, forget, dismissAction, draftDeleted, undoDrafts, dismissDrafts, sendScheduled, dismissScheduled, draftNotSent, dismissNotSent, dismissReminded, onUndone,
-  }), [action, deleted, undoFailed, scheduled, notSent, reminded, canUndo, begin, save, settled, undo, remind, reminderFailed, forget, dismissAction, draftDeleted, undoDrafts, dismissDrafts, sendScheduled, dismissScheduled, draftNotSent, dismissNotSent, dismissReminded, onUndone]);
+    action: action?.notice ?? null, folders: action?.folders ?? NO_FOLDERS, deleted, undoFailed, scheduled, notSent, reminded, folder, canUndo,
+    begin, save, settled, undo, remind, reminderFailed, forget, dismissAction, draftDeleted, undoDrafts, dismissDrafts, sendScheduled, dismissScheduled, draftNotSent, dismissNotSent, dismissReminded, folderTold, undoFolder, dismissFolder, onUndone,
+  }), [action, deleted, undoFailed, scheduled, notSent, reminded, folder, canUndo, begin, save, settled, undo, remind, reminderFailed, forget, dismissAction, draftDeleted, undoDrafts, dismissDrafts, sendScheduled, dismissScheduled, draftNotSent, dismissNotSent, dismissReminded, folderTold, undoFolder, dismissFolder, onUndone]);
 }

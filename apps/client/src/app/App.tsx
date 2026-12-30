@@ -94,7 +94,7 @@ import { type SessionEnd, beginSignIn, pendingServerAddress, wipesStore } from '
 import { createTokenEndpoint } from '../session/tokenEndpoint';
 import { startLocalStoreWorker } from '../store/client';
 import { knownProfiles, markWipe } from '../store/knownProfiles';
-import { MailHints } from '../sync/hints';
+import { FolderResults, MailHints } from '../sync/hints';
 import { type WebSocketCtor, createBackendClient } from '../sync/network';
 import type { ConnectivityEvents } from '../sync/runtime';
 import type { MailRuntimeStore, MailRuntimes, UnsentWork } from './mailRuntimes';
@@ -276,6 +276,7 @@ export function App({
   const records = useMemo(() => (surface.capabilities.secureKeyStorage ? new SessionRecords(surface.keyStore()) : null), [surface]);
   const openDrafts = useMemo(() => new OpenDrafts(), []);
   const mailHints = useMemo(() => new MailHints(), []);
+  const folderResults = useMemo(() => new FolderResults(), []);
   const [startStep, setStartStep] = useState<StartStep | 'ready'>(() => (records || surface.activeTab ? 'starting' : 'ready'));
   const start = useRef(startStep);
   const setStep = useCallback((step: StartStep | 'ready') => {
@@ -760,6 +761,7 @@ export function App({
           onChange: () => setMailRefresh((k) => k + 1),
           onHint: mailHints.tell,
           userFolders: () => keepsFolders.current,
+          onFolderResult: folderResults.tell,
           ...(signedIn.organizationId === undefined ? {} : { organizationId: signedIn.organizationId }),
           onRuntimes: (all) => {
             if (!ended) setMailRuntimes(all);
@@ -798,7 +800,7 @@ export function App({
       else if (wipes && !publicComputer) void after.then(loadRuntimes).then((m) => m.finishWipes(sessionStore, profiles)).then(markClosed, () => markClosed(false));
       else void after.then(() => markClosed(true));
     };
-  }, [signedIn, api, publicComputer, localStoreClient, connectivity, surface, runner, openDrafts, mailHints, fetchFn, webSocket]);
+  }, [signedIn, api, publicComputer, localStoreClient, connectivity, surface, runner, openDrafts, mailHints, folderResults, fetchFn, webSocket]);
   useEffect(() => {
     if (signedIn || aside) return undefined;
     let live = true;
@@ -1034,7 +1036,7 @@ export function App({
   }, [server, api, surface, publicComputer, locale]);
   const notifyAsk = useMemo(() => (mailArrived ? { enable: enableNotifications } : undefined), [mailArrived, enableNotifications]);
   const mail = api && mailStore ? (shell: Shell): ReactNode => (
-      <MailArea shell={shell} api={api} organizationId={mailStore.organizationId} store={mailStore.store} features={server?.features ?? NO_FEATURES} refreshKey={mailRefresh} hints={mailHints} kick={kickMail} kickFolders={kickFolders} onVisible={runner.showing} arrivals={arrivals} {...(notifyAsk ? { notifyAsk } : {})} health={mailHealth} surface={surface} publicComputer={publicComputer}
+      <MailArea shell={shell} api={api} organizationId={mailStore.organizationId} store={mailStore.store} features={server?.features ?? NO_FEATURES} refreshKey={mailRefresh} hints={mailHints} kick={kickMail} kickFolders={kickFolders} folderResults={folderResults} onVisible={runner.showing} arrivals={arrivals} {...(notifyAsk ? { notifyAsk } : {})} health={mailHealth} surface={surface} publicComputer={publicComputer}
         {...(server ? { push: { server, publicComputer } } : {})}
         {...(settings ? { settings } : {})} onSwitchServer={switchServer} onAccountDeleted={accountDeleted} />
   ) : undefined;

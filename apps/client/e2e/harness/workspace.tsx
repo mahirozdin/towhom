@@ -8,7 +8,8 @@
 // (the Library entry Drafts over two drafts); P21.06 adds `sends=1` (the outgoing bar over a held, a failed and an uncertain send); P22.03 adds `reminders=1` (a snoozed and a
 // followed message, two scheduled sends); P21.08 adds `long=1` (200 more messages in Projeler/2026;
 // `deliver(n)` puts n newer ones on top, as a sync does), and `density(name)` switches the density in place; P24.07 adds `labels=1` (40 folders
-// more, some with awkward names, and the third mailbox) and `textScale(n)`; P17.07 adds `commands=1` (the command layer: shortcuts, palette) for the keyboard-only journey of e2e/a11y.spec.ts.
+// more, some with awkward names, and the third mailbox) and `textScale(n)`; P25.07 adds `folders=1` (three folders of the user, one of them with a
+// filter, and the offline source over them); P17.07 adds `commands=1` (the command layer: shortcuts, palette) for the keyboard-only journey of e2e/a11y.spec.ts.
 import { StrictMode, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { MailWorkspace } from '../../src/features/mail/MailWorkspace';
@@ -23,6 +24,7 @@ import type { ClassificationInput, ImportanceDecision } from '../../src/store/im
 import { unavailableBodySource } from '../../src/store/mailbox';
 import type { WorkspaceReminders } from '../../src/features/reminders/Reminders';
 import type { ReminderKind, ReminderView, ScheduledSendView, WorkingHoursView } from '../../src/sync/reminders';
+import { createUserFolderSource } from '../../src/sync/userFolders';
 import { newDraftId } from '../../src/composer/draftId';
 
 const store = startLocalStoreWorker();
@@ -144,8 +146,18 @@ const REMINDERS: WorkspaceReminders = { pushAvailable: false, source: {
   workingHours: async () => noHours,
   setWorkingHours: async () => noHours,
 } };
+const withFolders = new URLSearchParams(globalThis.location.search).get('folders') === '1';
+async function seedFolders(): Promise<void> {
+  const own = (position: number, name: string, color: number, senders: string[] = []) => ({
+    folder_id: `uf-${position}`, name, icon: 'folder', color, position, notify: false, revision: 1,
+    definition: JSON.stringify({ version: 1, senders: senders.map((value) => ({ kind: 'address', value })), cards: [], except: { senders: [], rows: [] } }),
+  });
+  await store.call('applyUserFolders', [own(1, 'Faturalar', 4, ['can@example.org', 'mehmet@example.com.tr']), own(2, 'Projeler/2026', 1), own(3, 'Sonra', 0)]);
+  while ((await store.call('scanFolderChunk', 500)).more);
+}
+const FOLDERS = createUserFolderSource(store, () => undefined);
 const withDrafts = new URLSearchParams(globalThis.location.search).get('drafts') === '1';
-const seeded = seed().then(() => (withDrafts ? seedDrafts() : withSends ? seedSends() : withLong ? addLong(LONG) : undefined));
+const seeded = seed().then(() => (withDrafts ? seedDrafts() : withSends ? seedSends() : withLong ? addLong(LONG) : withFolders ? seedFolders() : undefined));
 Object.assign(globalThis, {
   __towhomE2E: {
     seeded,
@@ -193,6 +205,7 @@ function Harness() {
           setList(null);
         } }} store={store} bodySource={unavailableBodySource} refreshKey={refreshKey} {...(commands ? { commands } : {})}
           {...(withReminders ? { reminders: REMINDERS } : {})}
+          {...(withFolders ? { userFolders: FOLDERS } : {})}
           {...(withSenders ? { senders: SENDERS } : {})}
           {...(withDrafts || withSends ? { library: { entries: ['drafts'] as const, open: () => undefined } } : {})} />
           {withSends ? <div className="shell-notices"><OutgoingBar store={store} onOpen={setDraftId} onUnsent={() => setList('unsent')} /></div> : null}</div></div> : null}

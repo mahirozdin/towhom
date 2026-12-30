@@ -39,6 +39,9 @@ export class SessionBackend {
     return back.href;
   }
 
+  /** What the server says it can do beyond the first version. */
+  features: string[] = [];
+
   private pair() {
     const n = ++this.generation;
     return { access_token: `twa_${n}`, token_type: 'Bearer', expires_in: 600, refresh_token: `twr_${n}`, refresh_expires_in: 2_592_000 };
@@ -55,7 +58,7 @@ export class SessionBackend {
     if (path === '/health') return reply(200, { status: 'ok', provider: 'fake' });
     if (path === '/v1/capabilities') {
       return reply(200, { instance: { name: 'ToWhom', official: true }, api: { current: API_VERSION, supported: [minor(API_VERSION)] },
-        features: [], push: { web_push: false, mobile: 'none' } });
+        features: this.features, push: { web_push: false, mobile: 'none' } });
     }
     if (path === '/v1/auth/authorize') {
       this.authorize = url;

@@ -111,6 +111,65 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    name: 'the user\'s own folders: before those of the accounts, a menu on the row, made and deleted; a finger meets all of it (P25.07)',
+    run: async (page, url) => {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      const errors = await open(page, url('?folders=1'));
+      const sections = () => page.locator('.mailbox-tree [data-section]').evaluateAll((all) => all.map((x) => (x as HTMLElement).dataset['section']));
+      expect(await sections()).toEqual(['views', 'focus', 'folders', 'provider-folders', 'accounts']);
+      const names = page.locator('[data-section="folders"] .tree-name');
+      await expect(names).toHaveText(['Faturalar', 'Projeler/2026', 'Sonra']);
+      const row = page.locator('.folder-row').first();
+      const more = row.locator('[data-action="folder-more"]');
+      await expect(row.locator('.tree-count')).toHaveText('1');
+      await expect(more).toHaveCSS('opacity', '0');
+      await row.hover();
+      await expect(more).toHaveCSS('opacity', '1');
+      const size = async (of: typeof more) => { const b = await of.boundingBox(); return [Math.round(b?.width ?? 0), Math.round(b?.height ?? 0)]; };
+      expect([await size(more), await size(page.locator('[data-action="folder-new"]'))]).toEqual([[32, 34], [32, 32]]);
+      const tops = await page.locator('[data-section="folders"] .tree-item').evaluateAll((all) => all.map((x) => Math.round(x.getBoundingClientRect().top)));
+      expect([(tops[1] ?? 0) - (tops[0] ?? 0), (tops[2] ?? 0) - (tops[1] ?? 0)]).toEqual([34, 34]); // the hidden button takes no line of its own
+      const ground = () => row.locator('.tree-item').evaluate((el) => getComputedStyle(el).backgroundColor);
+      const under = await ground();
+      await more.hover();
+      expect(await ground()).toBe(under); // one ground under the name, the count and the button
+      await row.locator('.tree-item').click();
+      await expect.poll(() => rowIds(page)).toEqual(['a2', 'a3']);
+      await expect(page.locator('.pane-kind')).toHaveText('Folder');
+      const colour = (of: string) => page.locator(of).evaluate((el) => getComputedStyle(el).color);
+      expect(await colour('[data-user-folder="uf-1"] .folder-ink')).toBe('rgb(138, 106, 18)'); // also while it is open
+
+      await page.locator('[data-action="folder-new"]').click();
+      await page.keyboard.type('Vergi');
+      await page.keyboard.press('Enter');
+      await expect(names).toHaveText(['Faturalar', 'Projeler/2026', 'Sonra', 'Vergi']);
+      await expect(page.locator('#workspace-list-title')).toHaveText('Vergi');
+      await expect(page.locator('#workspace-list-title')).toBeFocused();
+      const last = page.locator('.folder-row').last();
+      await last.hover();
+      await last.locator('[data-action="folder-more"]').click();
+      const box = await last.locator('.menu').boundingBox();
+      const side = await page.locator('.sidebar-scroll').boundingBox();
+      expect((box?.x ?? 0) >= (side?.x ?? 0) && (box?.x ?? 0) + (box?.width ?? 0) <= (side?.x ?? 0) + (side?.width ?? 0)).toBe(true);
+      await last.locator('[data-menu-item="delete"]').click();
+      await expect(page.locator('[data-action="folder-cancel"]')).toBeFocused();
+      await page.locator('[data-action="folder-delete"]').click();
+      await expect(names).toHaveText(['Faturalar', 'Projeler/2026', 'Sonra']);
+      await expect(page.locator('#workspace-list-title')).toHaveText('Important'); // the start view of this server
+      await page.locator('[data-notice="folder"] [data-action="undo"]').click();
+      await expect(names).toHaveText(['Faturalar', 'Projeler/2026', 'Sonra', 'Vergi']);
+
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.locator('[data-action="boxes"]').click();
+      await expect(more).toHaveCSS('opacity', '1');
+      for (const target of [more, page.locator('[data-action="folder-new"]'), row.locator('.tree-item')]) for (const n of await size(target)) expect(n).toBeGreaterThanOrEqual(44);
+      await more.click();
+      await expect.poll(async () => { const b = await row.locator('.menu').boundingBox(); return [b?.x, b?.width, Math.round((b?.y ?? 0) + (b?.height ?? 0))]; }).toEqual([0, 390, 844]); // a sheet
+      expect(await actions(page)).toEqual([]);
+      expect(errors).toEqual([]);
+    },
+  },
+  {
     name: 'many folders: one scroll with a shade while more is below; names are one line at text size 2 (P24.07)',
     run: async (page, url) => {
       await page.setViewportSize({ width: 1440, height: 900 });

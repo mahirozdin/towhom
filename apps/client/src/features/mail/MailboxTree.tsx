@@ -14,6 +14,7 @@
 // the lists that are not made of received mail among them; the views of a decision model follow as "Focus". Counts of mail are unread messages, counts of other lists their entries. What the
 // eye gets from place and icon (hints, kinds, the meaning of a number) is there as text for screen readers.
 // P24.06: Archive, Spam and Trash over all mailboxes stand there too, always (docs/development/folders/p24-shared-boxes.md).
+// P25.07: "Folders", the user's own (features/folders/FolderList.tsx), stand before those of the accounts.
 // P24.07: "Folders in your accounts" folds; at the end each account is one row that says how it is connected and holds no folders.
 import { type ReactNode, useId } from 'react';
 import { AccountDot } from '../../design/controls/Avatar';
@@ -29,13 +30,17 @@ import {
   type BoxCounts, type InboxCounts, type InboxView, type MailboxAccount, SMART_CATEGORIES, type SmartCategory, categoryView,
 } from '../../store/importance';
 import type { MailboxFolder } from '../../store/mailboxes';
+import { type FolderCommands, FolderList, type TreeFolder } from '../folders/FolderList';
 import { folderIcon } from './MoveMenu';
 import { useSyncHealth } from './SyncHealth';
+import { TreeCount } from './TreeCount';
 
 export type MailboxSelection =
   | { kind: 'view'; view: InboxView }
   /** Provider folders that are one row (`FolderGroup.key`). */
-  | { kind: 'group'; key: string };
+  | { kind: 'group'; key: string }
+  /** One of the user's own folders (P25.07). */
+  | { kind: 'user-folder'; folderId: string };
 
 export interface TreeView {
   view: InboxView;
@@ -64,6 +69,8 @@ export interface MailboxTreeModel {
   smart: TreeView[];
   /** Library group: the entries the host wired. */
   library: LibraryEntry[];
+  /** The user's own folders (P25.07); null = they are not read yet, or the server keeps none. */
+  own: readonly TreeFolder[] | null;
   /** System group: the provider folders that no box over all mailboxes shows. */
   groups: FolderGroup[];
   accounts: TreeAccount[];
@@ -73,12 +80,12 @@ export interface MailboxTreeModel {
  * The tree of the active mailboxes; folders of mailboxes that are not active are dropped. `actionViews` (P10.07): the
  * Action Required, Awaiting Reply and Possibly missed views, shown when the workspace can correct them (UX-08).
  * Without `classification` (the server sorts no mail, ADR-0030) there is no view that only a decision model fills.
- * `roleNames`: how the rows of provider folders with a role are called.
+ * `roleNames`: how the rows of provider folders with a role are called. `own`: the user's own folders, in their order.
  */
 export function buildMailboxTree(
   accounts: readonly MailboxAccount[], folders: readonly MailboxFolder[], counts: InboxCounts | BoxCounts, labels: ReadonlyMap<string, string>,
   classification: boolean, actionViews = false, library: readonly LibraryEntry[] = [],
-  roleNames: Partial<Record<FolderRole, string>> = {},
+  roleNames: Partial<Record<FolderRole, string>> = {}, own: readonly TreeFolder[] | null = null,
 ): MailboxTreeModel {
   const active = new Set(accounts.map((a) => a.accountId));
   const label = (a: MailboxAccount) => labels.get(a.accountId) ?? a.providerPreset;
@@ -114,6 +121,7 @@ export function buildMailboxTree(
     ] : [],
     smart: categories === null ? [] : SMART_CATEGORIES.map((c) => ({ view: categoryView(c), count: categories[c] })),
     library: LIBRARY_ENTRIES.filter((e) => library.includes(e)),
+    own,
     groups: groupFolders(folders, accounts.map((a) => ({ accountId: a.accountId, address: label(a) })), roleNames),
     accounts: accounts.map((a) => ({ accountId: a.accountId, label: label(a), connectionState: a.connectionState })),
   };
@@ -125,7 +133,7 @@ export const needsModel = (view: InboxView): boolean => !WITHOUT_MODEL.has(view)
 
 export const sameSelection = (a: MailboxSelection | null, b: MailboxSelection): boolean =>
   a === null ? false : a.kind === 'view' ? b.kind === 'view' && a.view === b.view
-    : b.kind === 'group' && a.key === b.key;
+    : a.kind === 'group' ? b.kind === 'group' && a.key === b.key : b.kind === 'user-folder' && a.folderId === b.folderId;
 
 const CATEGORY_TITLE = Object.fromEntries(
   SMART_CATEGORIES.map((c: SmartCategory) => [categoryView(c), `mail.box.category.${c}` as MessageKey]),
@@ -151,8 +159,6 @@ export const VIEW_TITLE: Record<InboxView, MessageKey> = {
 export const VIEW_ICON: Partial<Record<InboxView, IconShape>> = {
   starred: star, sent: send, archive, junk: octagonAlert, trash: trash2, screener: shieldAlert, screened_out: mailX,
 };
-/** Above it a count is "99+"; its text for screen readers keeps the number. */
-const MOST_SHOWN = 99;
 
 export interface MailboxTreeProps {
   tree: MailboxTreeModel;
@@ -165,6 +171,8 @@ export interface MailboxTreeProps {
   /** The provider folders show; else only their heading (P24.07). */
   foldersOpen?: boolean;
   onToggleFolders?(): void;
+  /** P25.07: what can be done with the user's own folders; omitted = they have no section. */
+  folderCommands?: FolderCommands | undefined;
   onSelect(selection: MailboxSelection): void;
   /** Opens a list or a Library entry (P10.11). */
   onEntry?(entry: ListEntry | LibraryEntry): void;
@@ -178,17 +186,6 @@ const ENTRY_ICON: Record<ListEntry | LibraryEntry, IconShape> = {
   unsent: circleAlert, snoozed: alarmClock, drafts: filePen, scheduled: calendarClock, followups: clock, boxes: folder,
 };
 const NO_ENTRIES: Partial<Record<ListEntry, number>> = {};
-
-/** A number for the eye, and what it counts for screen readers. */
-function Count({ n, kind, text = 'mail.unified.unread' }: { n: number; kind: string; text?: MessageKey | undefined }) {
-  const t = useT();
-  return n > 0 ? (
-    <>
-      <span className="tree-count" data-count={kind} aria-hidden="true">{n > MOST_SHOWN ? `${MOST_SHOWN}+` : n}</span>
-      <span className="visually-hidden">{t(text, { count: n })}</span>
-    </>
-  ) : null;
-}
 
 /** One row of provider folders. `scope` says in which mailboxes they are: in the title, and as a tooltip for the focus of the keyboard. */
 function GroupRow({ group, scope, current, onOpen }: { group: FolderGroup; scope: string | null; current: boolean; onOpen(): void }) {
@@ -207,7 +204,7 @@ function GroupRow({ group, scope, current, onOpen }: { group: FolderGroup; scope
         <Icon of={folderIcon(group.role)} />
         <span className="tree-name" dir="auto">{group.name}</span>
         <span className="tree-badge visually-hidden" data-badge="folder">{t('mail.tree.folderBadge')}</span>
-        <Count n={group.unread} kind="folder" />
+        <TreeCount n={group.unread} kind="folder" />
       </button>
       {scope === null ? null : <span id={id} {...(shown ? { className: 'tooltip tooltip-up tree-tip', role: 'tooltip' } : { className: 'visually-hidden' })}>{scope}</span>}
     </li>
@@ -241,7 +238,7 @@ function AccountRows({ accounts }: { accounts: readonly TreeAccount[] }) {
   });
 }
 
-export function MailboxTree({ tree, selected, openEntry = null, entries = NO_ENTRIES, foldersOpen = true, onToggleFolders, onSelect, onEntry }: MailboxTreeProps) {
+export function MailboxTree({ tree, selected, openEntry = null, entries = NO_ENTRIES, foldersOpen = true, onToggleFolders, folderCommands, onSelect, onEntry }: MailboxTreeProps) {
   const t = useT();
   const id = useId();
   const view = (v: TreeView, hint: string, group?: 'smart') => {
@@ -254,7 +251,7 @@ export function MailboxTree({ tree, selected, openEntry = null, entries = NO_ENT
           <Icon of={VIEW_ICON[v.view] ?? inbox} />
           <span className="tree-name" title={t(VIEW_TITLE[v.view])}>{t(VIEW_TITLE[v.view])}</span>
           <span className="tree-badge visually-hidden" data-badge="view">{t('mail.tree.viewBadge')}</span>
-          <Count n={v.count} kind={kind} text={kind === 'review' ? 'mail.unified.reviewCount' : kind === 'screener' ? 'mail.screener.waitingCount' : undefined} />
+          <TreeCount n={v.count} kind={kind} text={kind === 'review' ? 'mail.unified.reviewCount' : kind === 'screener' ? 'mail.screener.waitingCount' : undefined} />
         </button>
       </li>
     );
@@ -265,7 +262,7 @@ export function MailboxTree({ tree, selected, openEntry = null, entries = NO_ENT
         {...(openEntry === e ? { 'aria-current': 'page' as const } : {})} onClick={() => onEntry?.(e)}>
         <Icon of={ENTRY_ICON[e]} />
         <span className="tree-name" title={t(ENTRY_TITLE[e])}>{t(ENTRY_TITLE[e])}</span>
-        <Count n={n} kind={e} text="mail.tree.entries" />
+        <TreeCount n={n} kind={e} text="mail.tree.entries" />
       </button>
     </li>
   );
@@ -307,6 +304,9 @@ export function MailboxTree({ tree, selected, openEntry = null, entries = NO_ENT
       {tree.focus.length > 0 ? section('focus', 'mail.tree.views', false, 'mail.tree.viewsHint', tree.focus.map((v) => view(v, `${id}-focus-hint`))) : null}
       {tree.smart.length > 0 ? section('smart', 'mail.tree.smart', false, 'mail.tree.smartHint', tree.smart.map((v) => view(v, `${id}-smart-hint`, 'smart'))) : null}
       {onEntry && tree.library.includes('boxes') ? section('library', 'mail.tree.library.title', false, null, entry('boxes')) : null}
+      {folderCommands && tree.own ? (
+        <FolderList folders={tree.own} currentId={selected?.kind === 'user-folder' ? selected.folderId : null} commands={folderCommands} onOpen={(folderId) => onSelect({ kind: 'user-folder', folderId })} />
+      ) : null}
       {tree.groups.length > 0 ? (
         <section className="tree-section" data-section="provider-folders" aria-labelledby={`${id}-folders`}>
           <h2>

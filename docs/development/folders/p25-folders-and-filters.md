@@ -1,6 +1,6 @@
 # P25 — Folders and filters: task specifications
 
-> Last updated: 2026-12-30 — P25.06, P25.05, P25.04, P25.03, P25.02, P25.01, P24.00
+> Last updated: 2026-12-30 — P25.07, P25.06, P25.05, P25.04, P25.03, P25.02, P25.01, P24.00
 > Source: owner-approved plan of 2026-12-29 (stage 2); [ADR-0037](../../adr/0037-user-folders-and-filters.md); [folders](../../product/folders.md); code reading at `5ab2953c` · Owner of: the task specifications P25.01–P25.09, the order and shape of their code, and the measures of the folder list, the filter editor and the folder page
 
 P25 lets a user create a folder, write its filter and open it. The meaning, the [scenarios](../../product/folders.md#scenarios) and the [texts](../../product/folders.md#texts)
@@ -539,7 +539,7 @@ mailbox of 20,000 messages. **They can be run when this task is done, and the ow
 - `C/features/mail/MailboxTree.tsx`: `MailboxSelection` gets `{ kind: 'user-folder'; folderId }`; `buildMailboxTree` takes the folders; section `data-section="folders"` in the room [P24](p24-shared-boxes.md#sidebar) left for it, before the folders of the accounts. `data-kind="user-folder"`,
   `data-user-folder`; the hidden badge says "Folder", so a screen reader tells it from a provider folder. `data-folder-id` stays for provider folders.
 - New `C/features/folders/FolderList.tsx`, `FolderNameForm.tsx`, `suggest.ts`; CSS in `C/design/css/sidebar.ts`, phone rules in `narrow.ts`. New icons (Lucide): `funnel`, `circlePause`,
-  `history`, `pencil`, `at`, `weight`, `type`.
+  `history`, `pencil`, `atSign`, `weight`, `type`.
 - **Row:** open with a click; a "…" menu on hover, on focus and always on a phone, with Edit filter / Add filter, Rename, Icon and color, Move earlier, Move later, Delete folder. The same menu serves the folder's page (P25.09).
   "Move earlier" and "Move later" change the order in the sidebar; they are not offered on the first and the last.
 - **Create:** "+" opens the editor of P25.08. Until that task lands it opens a small dialog with name, icon and color, which makes a folder without a filter.
@@ -562,6 +562,11 @@ mailbox of 20,000 messages. **They can be run when this task is done, and the ow
 | "…" | 32 px wide, 34 px high |
 | Folder color, light / dark | 1 `#2F66AC`/`#7FAEE6` · 2 `#B4552D`/`#E08A62` · 3 `#7A4FB5`/`#B18CE6` · 4 `#8A6A12`/`#D3AE52` · 5 `#A33D6B`/`#E58BB3` · 6 `#2B7A78`/`#6FC2BF` (`ACCOUNT_COLORS`) |
 | Phone | Every row and button 44 px or more |
+
+- **As built:** the menu has no "Edit filter / Add filter" yet, because there is no editor (shared rule 2); P25.08 adds it with its suggestions, the dialog of "+" shows none. `suggest.ts` takes
+  `LocalStore.listSenders()` and whether all headers are here. The icon `at` is `atSign`, its name in Lucide, which the check of the licences goes by. [DESIGN] **Undo of a deletion** needed an operation of the
+  queue: `undelete`, which `enqueueFolderOp` answers to a deletion ([sync](../../architecture/sync.md#the-queue-of-the-client-p2505)); P26.05 builds the undo of a move on it. The dialog counts with `countUserFolder` (read and
+  snoozed mail too). `UserFolderView` has `filtered`; `SignedInMail` calls the source `userFolders`.
 
 **Out of scope.** Pins, dragging, the strip, Primary, the row text "Folder: {folder}" (P26), the bell (P27).
 
@@ -588,7 +593,7 @@ mailbox of 20,000 messages. **They can be run when this task is done, and the ow
 | 17 | Real App: an unread message of the open folder is snoozed, then its whole thread; Undo; the snooze ends; started offline while it runs | Gone from the list and from the count, a page stays full; back in both without a reload; hidden from the start |
 | 18 | Real App: a folder made on another device is opened first; again; on a public computer | One request to keep the storage; none; none |
 
-**First red.** `T/app-folders.test.tsx` rows 1, 3, 4, 8, 14–18 through `openApp`; `T/folder-suggest.test.ts` (new) rows 5–7; `T/folder-list-ui.test.tsx` (new) 9–11, 13. The capability test fails until the probe exists.
+**First red.** `T/app-folder-sidebar.test.tsx` (new) rows 1–4, 8, 13–18 through `openApp`; `T/folder-suggest.test.ts` (new) rows 5–7; `T/folder-list-ui.test.tsx` (new) 9–12; `T/folder-sync.test.ts` 9 on two devices and the undo of 8. The capability test fails until the probe exists.
 **Gates.** `i18n:check`, `T/css-classes.test.ts`, `T/accessibility-audit.test.tsx`; Playwright `E/workspace-support.ts` and `E/a11y.spec.ts` (sidebar with folders, menu; EN and TR, light and dark); new visual states `folders` at
 1440 and 390 in `E/design-visual.spec.ts`; `bundle:check`.
 **Docs.** [ux](../../product/ux.md) UX-02; [client](../../architecture/client.md).

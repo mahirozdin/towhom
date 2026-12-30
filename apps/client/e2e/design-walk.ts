@@ -31,6 +31,37 @@ export async function walk(page: Page, width: number, check: (what: string) => P
   expect(short.length).toBeGreaterThan(2);
   await check('boxes, every count long');
   await page.locator('.tree-count').evaluateAll((all, was) => all.forEach((el, i) => { (el.firstChild as Text).data = was[i] ?? ''; }), short);
+  // the user's own folders: the menu of a row, its dialogs, a refused name, the list of one (P25.07)
+  const own = page.locator('.workspace-sidebar .folder-row').first();
+  await expect(own).toBeVisible(); // its count goes once the message below was read
+  await own.hover();
+  await check('folder row');
+  const menu = async (item: string) => {
+    await own.hover();
+    await own.locator('[data-action="folder-more"]').click();
+    await expect(own.locator('.menu')).toBeVisible();
+    if (item === 'rename') await check('folder menu');
+    await own.locator(`[data-menu-item="${item}"]`).click();
+    await expect(page.locator('.dialog')).toBeVisible();
+  };
+  for (const item of ['rename', 'look', 'delete']) {
+    await menu(item);
+    if (item === 'rename') {
+      await page.locator('#folder-name').fill('x'.repeat(81));
+      await page.keyboard.press('Enter');
+      await expect(page.locator('.field-error')).toBeVisible();
+    }
+    await check(`folder, ${item}`);
+    await escape();
+    await expect(page.locator('.dialog')).toHaveCount(0);
+  }
+  await click('.workspace-sidebar [data-action="folder-new"]');
+  await check('new folder');
+  await escape();
+  await own.locator('.tree-item').click();
+  await expect(page.locator('.inbox-row').first()).toBeVisible();
+  await check('list of a folder');
+  await sidebar();
   await click('.workspace-sidebar [data-view="all"]');
 
   // a message with everything, its menus and a file

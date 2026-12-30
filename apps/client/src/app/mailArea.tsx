@@ -45,7 +45,7 @@ import { createAccountIdentities } from '../sync/accountIdentity';
 import { createAiSource } from '../sync/ai';
 import { createEnvelopeReader } from '../sync/envelopes';
 import { createNotificationPreviewSource, createPushRegistrar, pushAvailable } from '../sync/push';
-import type { MailHints } from '../sync/hints';
+import type { FolderResults, MailHints } from '../sync/hints';
 import { createRemindersSource } from '../sync/reminders';
 import { createRemoteImageSource, createUnsubscribeSource } from '../sync/remoteContent';
 import { createScreenerDecider } from '../sync/screener';
@@ -95,6 +95,8 @@ export interface MailAreaProps {
   kick?(accountId?: string): void;
   /** P25.05: sends what the user did with their folders (it was just queued). */
   kickFolders?(): void;
+  /** P25.07: what the server did with it. */
+  folderResults?: FolderResults;
   /** P20.08: told which messages are on screen, the open one first (their previews are fetched first). */
   onVisible?(messageIds: readonly string[]): void;
   /** P21.02: the mail runtimes and the storage status of this surface, for the sync health line. */
@@ -130,7 +132,7 @@ export interface MailAreaSettings extends Pick<SettingsProps, 'server' | 'checkS
   preparePush?(): Promise<unknown>;
 }
 
-export function MailArea({ shell, api, organizationId, store, features, refreshKey, hints, kick, kickFolders, onVisible, health, arrivals, notifyAsk, surface, publicComputer = false, push, settings, onSwitchServer, onAccountDeleted }: MailAreaProps) {
+export function MailArea({ shell, api, organizationId, store, features, refreshKey, hints, kick, kickFolders, folderResults, onVisible, health, arrivals, notifyAsk, surface, publicComputer = false, push, settings, onSwitchServer, onAccountDeleted }: MailAreaProps) {
   const classification = offers({ features }, 'classification');
   const canPush = push ? pushAvailable(surface, push.server, push.publicComputer) : false;
   const identities = useMemo(() => createAccountIdentities(store, createSenderAliasSource(api, { organizationId })), [store, api, organizationId]);
@@ -160,8 +162,8 @@ export function MailArea({ shell, api, organizationId, store, features, refreshK
     };
   }, [api, organizationId, canPush, surface, publicComputer, identities, classification, hints]);
   const withFolders = offers({ features }, 'user_folders');
-  const folders = useMemo(() => (withFolders ? createUserFolderSource(store, () => kickFolders?.(), publicComputer ? undefined : askToKeepStorage(store, surface)) : undefined),
-    [store, withFolders, kickFolders, publicComputer, surface]);
+  const folders = useMemo(() => (withFolders ? createUserFolderSource(store, () => kickFolders?.(), publicComputer ? undefined : askToKeepStorage(store, surface), folderResults) : undefined),
+    [store, withFolders, kickFolders, publicComputer, surface, folderResults]);
   const actions = useMemo<WorkspaceActions>(() => ({ onQueued: (accountIds) => accountIds.forEach((id) => kick?.(id)) }), [kick]);
   const commands = useMemo<WorkspaceCommands>(() => {
     const device = surface.devicePlatform();
@@ -228,5 +230,5 @@ export function MailArea({ shell, api, organizationId, store, features, refreshK
       plan: createPlanSource(api, organizationId),
     };
   }, [api, organizationId, surface, settings, onSwitchServer, onAccountDeleted, identities, newMail, answered]);
-  return <SignedInMail shell={shell} store={store} classification={classification} refreshKey={refreshKey} actions={actions} commands={commands} health={health} {...(kick ? { kick } : {})} {...(onVisible ? { onVisible } : {})} {...(arrivals ? { arrivals } : {})} {...(notifyQuestion ? { notifyQuestion } : {})} {...sources} {...(folders ? { folders } : {})} {...(settingsProps ? { settings: settingsProps } : {})} />;
+  return <SignedInMail shell={shell} store={store} classification={classification} refreshKey={refreshKey} actions={actions} commands={commands} health={health} {...(kick ? { kick } : {})} {...(onVisible ? { onVisible } : {})} {...(arrivals ? { arrivals } : {})} {...(notifyQuestion ? { notifyQuestion } : {})} {...sources} {...(folders ? { userFolders: folders } : {})} {...(settingsProps ? { settings: settingsProps } : {})} />;
 }

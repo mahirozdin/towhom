@@ -343,3 +343,125 @@ describe('the runtimes of the session', () => {
     await s.runtimes.closed;
   });
 });
+
+describe('P25.07: a deletion taken back', () => {
+  /** A and B on the server, a filter in A, m1 put into A by hand; the undo as the screen gets it. */
+  async function deleted(online: boolean) {
+    const { server, d } = await world();
+    await d.does(save('A', filterOf('a@a.example')));
+    await d.does(operation(place('A', 'm1')));
+    await d.dispatcher.run();
+    const before = await d.store.listUserFolders();
+    server.requests.length = 0;
+    server.online = online;
+    const { undo } = await d.does({ kind: 'delete', folder: 'A' });
+    if (online) await d.dispatcher.run();
+    expect([await d.names(), d.places()]).toEqual([['B'], {}]);
+    if (!undo) throw new Error('no way back');
+    return { server, d, undo, before };
+  }
+  const same = (list: { revision: number }[]) => list.map(({ revision: _r, ...f }) => { void _r; return f; });
+
+  it('after the server deleted it: folder, filter, place in the order and what lay in it, at once and on the server', async () => {
+    const { server, d, undo, before } = await deleted(true);
+    server.online = false;
+    await d.does(undo);
+    await d.dispatcher.run();
+    expect(same(await d.store.listUserFolders())).toEqual(same(before));
+    expect(d.places()).toEqual({ m1: 'A' });
+    await d.restart(); // what waits outlives the page
+    server.online = true;
+    await d.dispatcher.wake();
+    expect(what(server)).toEqual(['delete A', 'undo op-2']);
+    expect(same(await d.store.listUserFolders())).toEqual(same(before));
+    expect([d.places(), await d.store.listFolderOps()]).toEqual([{ m1: 'A' }, []]);
+    expect(server.state.placements.get('m1')).toBe('A');
+    expect(d.results.filter((r) => r.type === 'refused')).toEqual([]);
+  });
+
+  it('without a connection: both go out in order, also after a restart; the folder never leaves again', async () => {
+    const { server, d, undo, before } = await deleted(false);
+    await d.does(undo);
+    await d.restart();
+    expect(same(await d.store.listUserFolders())).toEqual(same(before));
+    server.online = true;
+    await d.dispatcher.wake();
+    expect(what(server)).toEqual(['delete A', 'undo op-2']);
+    expect(same(await d.store.listUserFolders())).toEqual(same(before));
+    expect(d.places()).toEqual({ m1: 'A' });
+  });
+
+  it('while the request of the deletion is on its way, also when its answer is lost', async () => {
+    const { server, d, undo } = await deleted(false);
+    server.online = true;
+    server.loseAnswers = 1;
+    const run = d.dispatcher.run();
+    await d.does(undo);
+    await run;
+    d.clock.now += 600_000;
+    await d.dispatcher.run();
+    expect(what(server)).toEqual(['delete A', 'delete A', 'undo op-2']);
+    expect(await d.names()).toEqual(['A', 'B']);
+  });
+
+  it('a refused deletion takes its undo with it: the folder was never gone', async () => {
+    const { server, d, undo, before } = await deleted(false);
+    await d.does(undo);
+    server.online = true;
+    server.failWith = [apiError(403, 'scope_required')];
+    await d.dispatcher.run();
+    expect(what(server)).toEqual(['delete A']);
+    expect(same(await d.store.listUserFolders())).toEqual(same(before));
+    expect(d.results.filter((r) => r.type === 'refused').map((r) => r.op.kind)).toEqual(['delete']); // and nobody is told that the Undo failed
+    expect(await d.store.listFolderOps()).toEqual([]);
+  });
+
+  it('the name is in use meanwhile: "(2)" here and there; a message put elsewhere since stays there', async () => {
+    const { server, d, undo } = await deleted(true);
+    await d.does(create('N', 'a'));
+    await d.does(operation(place('B', 'm1')));
+    await d.does(undo);
+    expect(await d.names()).toEqual(['A (2)', 'B', 'a']);
+    expect(d.places()).toEqual({ m1: 'B' });
+    await d.dispatcher.run();
+    expect(await d.names()).toEqual(['A (2)', 'B', 'a']);
+    expect(d.places()).toEqual({ m1: 'B' });
+    expect(server.folder('A')?.name).toBe('A (2)');
+  });
+
+  it('another device deleted it first: nothing of this device can bring it back, and that is said', async () => {
+    const { server, d, undo } = await deleted(false);
+    server.other({ kind: 'delete', folder: 'A' });
+    await d.does(undo);
+    server.online = true;
+    await d.dispatcher.wake();
+    expect(await d.names()).toEqual(['B']);
+    expect(d.results).toContainEqual(expect.objectContaining({ type: 'refused', code: 'not_found', op: expect.objectContaining({ kind: 'undelete' }) as unknown }));
+    // the same once the answer is there
+    expect(await d.store.enqueueFolderOp(undo)).toEqual({ refused: 'not_found' });
+  });
+
+  it('over 200 folders it is refused at once', async () => {
+    const { server, d, undo } = await deleted(true);
+    for (let i = 0; i < 199; i++) server.other(create(`X${i}`));
+    await d.dispatcher.refresh();
+    expect(await d.store.enqueueFolderOp(undo)).toEqual({ refused: 'too_many_folders' });
+  });
+});
+
+describe('P25.07 row 9: the order', () => {
+  it('two devices move folders at the same time: the last write wins on both, none is lost or stands twice', async () => {
+    const { server, d } = await world();
+    server.other(create('C'));
+    const other = await device(server);
+    await Promise.all([d.dispatcher.refresh(), other.dispatcher.run()]);
+    await d.does({ kind: 'setting', folder: 'A', set: { position: 3 } });
+    await other.does({ kind: 'setting', folder: 'A', set: { position: 2 } });
+    await d.dispatcher.run();
+    await other.dispatcher.run();
+    for (const x of [d, other]) {
+      await x.dispatcher.refresh();
+      expect(await x.names()).toEqual(['B', 'A', 'C']);
+    }
+  });
+});

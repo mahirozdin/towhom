@@ -1,9 +1,9 @@
 # Folders, filters and Primary
 
-> Last updated: 2026-12-29 — P25.01, P24.00
+> Last updated: 2026-12-30 — P25.07, P25.01, P24.00
 > Source: owner decisions 2026-12-29 (KR46–KR51), [ADR-0037](../adr/0037-user-folders-and-filters.md), [ADR-0038](../adr/0038-gmail-tabs-as-provider-facts.md) · Owner of: folders of the user, filters, Primary, pins and the question after a move: their meaning, scenarios and texts
 
-**Status: decided, not built.** Phases P24–P27 build it; until then the app behaves as [UX](ux.md) says. Where data lives, where membership is computed,
+**Status: partly built.** Phases P24–P27 build it. The sidebar has folders since P25.07 ([UX](ux.md), UX-02): make, rename, icon and color, order, delete, open. There is no filter editor yet (P25.08) and no move by hand (P26). Where data lives, where membership is computed,
 how undo works and all limits are in [ADR-0037](../adr/0037-user-folders-and-filters.md). Values marked [PROPOSED] can change without a new decision.
 
 ## The rule in three sentences
@@ -228,6 +228,10 @@ Every text in English and Turkish (I-14). The word is **filter / filtre**; the u
 |---|---|---|
 | Sidebar | Primary · All Inbox · Folders · Accounts | Birincil · Tüm Gelen Kutusu · Klasörler · Hesaplar |
 | Create | New folder · Folder name · Icon and color | Yeni klasör · Klasör adı · Simge ve renk |
+| Name refused | Enter a name for the folder. · A folder name can have up to {limit} characters. · This name can't be used. · You can have up to {limit} folders. | Klasör için bir ad yazın. · Klasör adı en çok {limit} karakter olabilir. · Bu ad kullanılamaz. · En çok {limit} klasörünüz olabilir. |
+| Refused later, what | The folder {folder} was not created. · … was not renamed. · … was not deleted. · … could not be brought back. · The change to the folder {folder} was not saved. | {folder} klasörü oluşturulamadı. · … yeniden adlandırılamadı. · … silinemedi. · … geri getirilemedi. · {folder} klasöründeki değişiklik kaydedilemedi. |
+| Refused later, why | The text of the name · It was deleted on another device. · The server did not accept it. | Adın metni · Başka bir cihazda silinmiş. · Sunucu bunu kabul etmedi. |
+| Menu of a row | More actions for {folder} · Rename · Icon and color · Move earlier · Move later · Delete folder | {folder} klasörü için diğer işlemler · Yeniden adlandır · Simge ve renk · Öne al · Geriye al · Klasörü sil |
 | Name in use | You already have a folder with this name. | Bu adda bir klasörünüz var. |
 | Suggestion | Mail from {domain} · {count} messages | {domain} adresinden gelenler · {count} ileti |
 | Suggestion | Subject contains "{word}" · {count} messages | Konusunda "{word}" geçenler · {count} ileti |

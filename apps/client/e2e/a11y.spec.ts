@@ -59,6 +59,8 @@ const SCREENS: [string, string, number][] = [
   ['workspace', '?density=compact&locale=tr', 1280],
   ['workspace', '?density=compact&theme=dark', 1280],
   ['workspace', '?density=compact&locale=tr&theme=dark', 1280],
+  ['workspace', '?folders=1', 1280],
+  ['workspace', '?folders=1&locale=tr&theme=dark', 1280],
   ['reader', '', 1280],
   ['reader', '?locale=tr', 1280],
   ['inbox', '', 1280],
@@ -93,6 +95,35 @@ for (const [name, query, width] of SCREENS) {
     const errors = await harness(page, name, query);
     await expect(page.locator('#app-root button').first()).toBeVisible();
     expect(await serious(page)).toEqual([]);
+    expect(errors).toEqual([]);
+  });
+}
+
+// P25.07: the folders of the user with their menu and dialogs, English and Turkish, light and dark, beside the list and on a phone.
+for (const [query, width] of [['', 1280], ['&locale=tr&theme=dark', 1280], ['&locale=tr', 390], ['&theme=dark', 390]] as const) {
+  test(`axe: folders, their menu and dialogs${query} at ${width}px (P25.07)`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 800 });
+    const errors = await harness(page, 'workspace', `?folders=1${query}`);
+    if (width < 640) await page.locator('[data-action="boxes"]').click();
+    const row = page.locator('.folder-row').first();
+    const more = row.locator('[data-action="folder-more"]');
+    await more.focus();
+    await page.keyboard.press('Enter');
+    await expect(row.locator('[role="menuitem"]').first()).toBeFocused();
+    expect(await serious(page), 'menu').toEqual([]);
+    await page.keyboard.press('Escape');
+    for (const item of ['rename', 'look', 'delete']) {
+      await more.click();
+      await row.locator(`[data-menu-item="${item}"]`).click();
+      await expect(page.locator('.dialog')).toBeVisible();
+      expect(await serious(page), item).toEqual([]);
+      await page.keyboard.press('Escape');
+      await expect(more).toBeFocused();
+    }
+    await page.locator('[data-action="folder-new"]').click();
+    await page.keyboard.press('Enter');
+    await expect(page.locator('.field-error')).toBeVisible();
+    expect(await serious(page), 'refused').toEqual([]);
     expect(errors).toEqual([]);
   });
 }

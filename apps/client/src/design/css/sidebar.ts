@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// The mailbox tree, the foot of the sidebar and the state of the sync (P22.03, P24.07).
+// The mailbox tree with the user's own folders and their dialogs (P25.07), the foot of the sidebar and the state of the sync (P22.03, P24.07).
 export const sidebarCss = `
 /* While something is below, a line and a shade lie over the last rows. They stick to the lower edge; at the end the ground of the tree covers them. */
 .mailbox-tree { position: relative; padding: 0 0.75rem 1rem; }
@@ -25,6 +25,31 @@ export const sidebarCss = `
 [aria-current="page"]:not([data-tone]) > .tree-count { color: var(--color-text); font-weight: var(--font-weight-semibold); }
 .tree-group { position: relative; }
 .tree-group > .tree-item { scroll-margin-block: 3rem 1rem; }
+/* The user's own folders (P25.07): one ground lies under name, count and menu button. */
+.folder-heading { display: flex; align-items: center; justify-content: space-between; padding-inline-end: 0.25rem; }
+.folder-heading .btn-icon { inline-size: 2rem; block-size: 2rem; margin-block: -0.125rem; border-radius: 0.5rem; }
+.folder-row { position: relative; display: flex; }
+.folder-row > .tree-item { padding-inline-end: 2.375rem; }
+.folder-row:is(:hover, :has([aria-expanded="true"])) > .tree-item:not([aria-current="page"]) { background: color-mix(in srgb, var(--color-text) 6%, transparent); }
+.folder-row > .menu-layer, .folder-row > .menu-layer > .tooltip-anchor { position: static; }
+.folder-row .tooltip { max-inline-size: 100%; white-space: normal; overflow-wrap: anywhere; }
+.folder-row .folder-more { position: absolute; inset-block-start: 0; inset-inline-end: 0; inline-size: 2rem; block-size: 2.125rem; border-radius: 0.625rem; opacity: 0; }
+.folder-row .folder-more:hover { background: none; color: var(--color-text); }
+.folder-row:is(:hover, :focus-within) .folder-more { opacity: 1; }
+@media (hover: none) { .folder-row .folder-more { opacity: 1; } }
+.folder-row > .menu-layer > .menu { inset-inline: 0; inline-size: auto; min-inline-size: 0; font-weight: var(--font-weight-regular); }
+.folder-ink { display: inline-flex; flex: none; color: var(--color-text-muted); }
+.tree-item[aria-current="page"] > .folder-ink[data-ink="0"] { color: var(--color-accent-text); }
+${[1, 2, 3, 4, 5, 6].map((n) => `.folder-ink[data-ink="${n}"] { color: var(--account-${n}); }`).join('\n')}
+.folder-fields { display: grid; gap: 1rem; }
+.folder-choices { display: flex; flex-wrap: wrap; gap: 0.25rem; min-inline-size: 0; margin: 0; padding: 0; border: 0; }
+.folder-choices > legend { padding: 0 0 0.375rem; font-size: var(--font-size-sm); font-weight: var(--font-weight-semibold); }
+.folder-choice { position: relative; display: grid; place-items: center; inline-size: 2.75rem; block-size: 2.75rem; border-radius: 0.625rem; cursor: pointer; }
+.folder-choice:hover { background: var(--color-current); }
+.folder-choice:has(:checked) { background: var(--color-selected); outline: 2px solid var(--color-accent-text); outline-offset: -2px; }
+.folder-choice:has(:focus-visible) { outline: 2px solid var(--color-focus-ring); outline-offset: 2px; }
+.folder-swatch { inline-size: 1.25rem; block-size: 1.25rem; border-radius: 0.375rem; background: currentColor; }
+.folder-swatch[data-ink="0"] { border: 2px solid var(--color-border-strong); background: none; }
 .tree-tip { inset-inline: 0.75rem; white-space: normal; overflow-wrap: anywhere; pointer-events: none; }
 .account-row { display: flex; align-items: center; gap: 0.5rem; inline-size: 100%; min-block-size: 1.75rem; padding: 0 0.6875rem 0 0.75rem; border-radius: 0.625rem; font-size: var(--font-size-sm); }
 li:not([data-state="connected"]) > .account-row { min-block-size: 2.625rem; padding-block: 0.125rem; }
