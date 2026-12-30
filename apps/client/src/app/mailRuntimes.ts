@@ -39,7 +39,7 @@
 // periodic runs stay as the fallback. With `newMail` what a run brought into an inbox is announced (src/app/newMail.ts).
 // P25.05: the queue of the user's own folders belongs to the user, not to a mailbox: one dispatcher per open profile runs with
 // every pass, on `online`, when a feed says the folders changed and after something was queued (`kickFolders`). A server that
-// does not name `user_folders` gets no request.
+// does not name `user_folders` gets no request, and the store is told, so that folders kept from before hold nothing out of Primary.
 // P25.06: one scanner per open profile tests the mail against the filters of these folders (src/sync/folderScan.ts): after every
 // change of the mail, the folders or a filter.
 // P20.18: a wipe is marked in the record first (`KnownProfiles.mark`) and only its success forgets the profile. A marked
@@ -292,11 +292,22 @@ export function startMailRuntimes(o: MailRuntimesOptions): MailRuntimes {
   const withFolders = o.userFolders ?? (() => offers(o.server, 'user_folders'));
   /** The dispatcher of the open profile, while the server keeps folders. */
   const foldersNow = (): FolderOpDispatcher | null => (folders && withFolders() ? folders : null);
+  /** What the open profile was told last of whether the server keeps folders. */
+  let kept: boolean | null = null;
   let scanner: FolderScanner | null = null;
   const onChange = (): void => {
     notifier?.changed();
     o.onChange?.();
     void scanner?.run();
+  };
+  /** Without folders on the server those of this device decide no list: Primary has all of the inbox. */
+  const tellKept = (): void => {
+    const now = withFolders();
+    if (!folders || kept === now) return;
+    kept = now;
+    (profileStore as unknown as MailStoreCaller).call('setFoldersKept', now).then((changed) => {
+      if (changed) onChange();
+    }, () => { kept = null; }); // the next kick tells it again
   };
   let pass: Promise<boolean> | null = null;
   let again = false;
@@ -366,6 +377,7 @@ export function startMailRuntimes(o: MailRuntimesOptions): MailRuntimes {
     notifier = null;
     folders?.stop();
     folders = null;
+    kept = null;
     scanner?.stop();
     scanner = null;
   };
@@ -377,6 +389,7 @@ export function startMailRuntimes(o: MailRuntimesOptions): MailRuntimes {
       ...(o.onFolderResult ? { onResult: o.onFolderResult } : {}),
     });
     scanner = new FolderScanner({ store: profileStore as unknown as MailStoreCaller, onChange: () => o.onChange?.() });
+    tellKept();
     void scanner.run();
     void foldersNow()?.run();
   };
@@ -533,6 +546,7 @@ export function startMailRuntimes(o: MailRuntimesOptions): MailRuntimes {
     closed,
     kick,
     kickFolders(now = false) {
+      tellKept();
       void scanner?.run();
       void (now ? foldersNow()?.wake() : foldersNow()?.run());
     },

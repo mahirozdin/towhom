@@ -39,7 +39,7 @@ import {
   type DraftSaveNote, type LocalDraft, NO_SEND, placedAt, saveNote, type SendAnswer, sendOutcome, type SendOutcome, withSaveNote,
 } from './drafts';
 import {
-  ACTIVE_ACCOUNT, IN_USER_FOLDER, archiveCandidates, checkClassification, importanceOf, inboxWhere, type ClassificationInput, type Importance, type ImportanceDecision, type InboxCounts, type InboxQuery,
+  ACTIVE_ACCOUNT, FOLDERS_OFF_SETTING, IN_USER_FOLDER, archiveCandidates, checkClassification, importanceOf, inboxWhere, type ClassificationInput, type Importance, type ImportanceDecision, type InboxCounts, type InboxQuery,
   type MailboxAccount, type BoxCounts, type SmartCategory, HAS_REASON, IN_CATEGORY, IS_POSSIBLY_MISSED, IS_REVIEW, POSSIBLY_MISSED_DAYS,
   SMART_CATEGORIES, daysAgo,
 } from './importance';
@@ -1252,6 +1252,24 @@ export class LocalStore {
     });
   }
 
+  private foldersOff(): boolean {
+    return readSetting(this.db, FOLDERS_OFF_SETTING) !== null;
+  }
+
+  /**
+   * Whether the server keeps folders, by its latest handshake. While it does not, the folders of this device stay stored, with what waits,
+   * but take no mail out of Primary: nothing on the screen would lead to it. Whether that changed what the user sees.
+   */
+  setFoldersKept(kept: boolean): Promise<boolean> {
+    return this.serial(async () => {
+      if (kept !== this.foldersOff()) return false;
+      if (!kept && this.db.selectValue('SELECT 1 FROM user_folders LIMIT 1') === undefined) return false;
+      if (kept) run(this.db, 'DELETE FROM settings WHERE k = ?', [FOLDERS_OFF_SETTING]);
+      else writeSetting(this.db, FOLDERS_OFF_SETTING, new Uint8Array([1])); // only its presence says something
+      return true;
+    });
+  }
+
   /** The user's folders as they are with the waiting operations, in the user's order. */
   listUserFolders(): Promise<UserFolderView[]> {
     return this.serial(async () => {
@@ -1496,7 +1514,7 @@ export class LocalStore {
       const { since } = await this.readScreener();
       const { where, bind } = inboxWhere({}, 'primary', since);
       const primary = this.db.selectValue(`SELECT 1 FROM ${MSG_FROM} WHERE m.message_id = ? AND ${where}`, [messageId, ...bind]) !== undefined;
-      return { primary, ...foldersOfMessage(this.db, messageId, await this.readFilters(), since) };
+      return { primary, ...foldersOfMessage(this.db, messageId, this.foldersOff() ? [] : await this.readFilters(), since) };
     });
   }
 
@@ -1545,6 +1563,7 @@ export class LocalStore {
           takes: (d) => evaluate(d, facts).in,
         };
       }));
+      const releases = releasable(ask, rows);
       const senders = await Promise.all(ask.questions.map(async (q) => {
         const n = countSender(q, ask, rows, releases);
         return { ...n, latest: await Promise.all(n.latest.map(async (messageId) => {
@@ -1563,7 +1582,6 @@ export class LocalStore {
 
   /**
    * One step of the scan (sync/folderScan.ts): messages whose facts changed, else the next `limit` messages for the filters that
-      const releases = releasable(ask, rows);
    * have not seen them. Its place is stored, so it goes on after a restart; other calls get their turn between two steps.
    */
   scanFolderChunk(limit: number): Promise<ScanChunk> {

@@ -111,6 +111,21 @@ describe('what Primary holds', () => {
     await same(d, ['hand', 'f3', 'f2', 'f1']);
   });
 
+  it('the server keeps no folders any more: Primary has all of the inbox again, list and number; when it does again, all is as before', async () => {
+    const d = await mailboxes(own('A', filterOf(S), 1, 1), own('B', EMPTY, 2));
+    await mail(d, { f1: {}, hand: { from: M }, other: { from: M }, kept: {} });
+    await d.does(operation(place('B', 'hand')));
+    await d.does(operation(place('primary', 'kept')));
+    await same(d, ['kept', 'other']);
+    expect([await d.store.setFoldersKept(false), await d.store.setFoldersKept(false)]).toEqual([true, false]);
+    await same(d, ['kept', 'other', 'hand', 'f1']);
+    expect(await d.store.mailPlace('f1')).toEqual({ primary: true, folders: [], settled: true });
+    expect(await d.store.mailSpots(['hand'])).toEqual({ hand: { primary: true, folders: [] } });
+    expect([await d.store.setFoldersKept(true), await d.store.setFoldersKept(true)]).toEqual([true, false]);
+    await same(d, ['kept', 'other']);
+    expect([await inFolder(d, 'A'), await inFolder(d, 'B')]).toEqual([['f1'], ['hand']]);
+  });
+
   it('6: archived, only sent, Spam and Trash are not in it; what was sent to oneself is', async () => {
     const d = await mailboxes();
     await mail(d, { archived: { at: ['a-ar'] }, sent: { at: ['a-se'] }, spam: { at: ['a-ju'] }, trash: { at: ['a-tr'] }, self: { at: ['a-in', 'a-se'] } });

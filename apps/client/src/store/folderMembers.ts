@@ -6,7 +6,7 @@
 // chunk replacing the matches of its own range. A list walks `(folder_id, message)` from its end and stops at the page.
 // The functions run inside the calls of LocalStore; nothing here is a provider action (I-07) and no model runs (I-02).
 import { type Decider, type FolderDefinition, type MailFacts, evaluate, EMPTY_DEFINITION } from './folderFilter';
-import { ACTIVE_ACCOUNT, type HiddenMail, IN_SPAM_OR_TRASH, IN_USER_FOLDER, PLACE_COUNTS, notSnoozed } from './importance';
+import { ACTIVE_ACCOUNT, FOLDERS_COUNT, type HiddenMail, IN_SPAM_OR_TRASH, IN_USER_FOLDER, PLACE_COUNTS, notSnoozed } from './importance';
 import { SCREENER_DENIED, SCREENER_WAITING, screenerWaitingBind } from './screener';
 import { KEY_MAX_SECOND, KEY_SLOTS } from './search';
 import { run, type SqlDb, type SqlValue } from './sql';
@@ -290,7 +290,7 @@ export function foldersOfPage(db: SqlDb, rows: readonly number[]): Map<number, I
 function listedIn(db: SqlDb, messageIds: readonly string[], screenerSince: string | null): { messageId: string; folderId: string; notify: boolean }[] {
   const shown = shownWhere(screenerSince, undefined);
   return db.selectArrays(`SELECT m.message_id, u.folder_id, u.notify FROM messages m LEFT JOIN message_overlay o ON o.message = m.id CROSS JOIN user_folders u
-    WHERE m.message_id IN (SELECT value FROM json_each(?)) AND u.shown = 1 AND CASE WHEN ${PLACED}
+    WHERE m.message_id IN (SELECT value FROM json_each(?)) AND u.shown = 1 AND ${FOLDERS_COUNT} AND CASE WHEN ${PLACED}
       THEN EXISTS (SELECT 1 FROM folder_placements p WHERE p.message = m.id AND p.placed = 1 AND p.folder_id = u.folder_id)
       ELSE EXISTS (SELECT 1 FROM folder_matches f WHERE f.message = m.id AND f.folder_id = u.folder_id) END
     AND ${shown.sql} ORDER BY u.position`, [JSON.stringify(messageIds), ...shown.bind])

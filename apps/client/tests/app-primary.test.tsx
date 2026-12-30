@@ -7,7 +7,7 @@ import { act } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { startBack } from '../src/design/back';
 import type { FolderOp } from '../src/store/userFolders';
-import { ACC, type Mail, type Net, type SignInOptions, cleanUpApps, mailbox, openApp } from './app-support';
+import { ACC, type Mail, type Net, type SignInOptions, cleanUpApps, mailbox, openApp, signedIn, unmount } from './app-support';
 import { FakeFolderServer, filterOf, folderRoutes } from './folder-support';
 import { folder } from './store-support';
 
@@ -136,6 +136,22 @@ describe('the start view (P26.02)', () => {
     await a.settle();
     await unlock();
     await a.at('view:primary');
+  }, TIMEOUT);
+
+  it('the server keeps no folders any more: what a pinned folder held is in Primary again, in the list and in its number', async () => {
+    const a = await start({ has: [{ kind: 'create', folder: 'F', name: 'Firma', definition: filterOf(S), pinned: true }], mails: [mail('m1', 1), mail('m2', 2, 'can@baska.example')] });
+    await a.shown('.folder-strip [data-strip="F"]');
+    await a.until(() => a.rows().join() === 'm2');
+    expect(a.rows()).toEqual(['m2']);
+    await unmount();
+    a.net.features = [];
+    const b = await signedIn(a.store, [], a.net, a.c);
+    const rows = () => [...b.el.querySelectorAll<HTMLElement>('.mail-list .inbox-row')].map((x) => x.dataset['messageId']);
+    await b.until(() => rows().join() === 'm2,m1');
+    expect(rows()).toEqual(['m2', 'm1']);
+    const number = () => b.el.querySelector('.tree-item[data-view="primary"] .tree-count')?.textContent;
+    await b.until(() => number() === '2');
+    expect([number(), b.el.querySelector('.folder-strip'), b.el.querySelector('[data-user-folder]')]).toEqual(['2', null, null]);
   }, TIMEOUT);
 
   it('13: every account waits for a sign-in: the empty Primary says so', async () => {

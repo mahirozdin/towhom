@@ -20,7 +20,7 @@ export const STORE_METHODS = [
   'setOfflineScopeDefault', 'listOfflineScopes', 'previewOfflineScope', 'setOfflineScope', 'enforceOfflineScopes',
   'recordSyncResult', 'listSyncHealth',
   'getScreener', 'setScreener', 'recordScreenerChoice', 'recordPriority',
-  'applyUserFolders', 'listUserFolders', 'enqueueFolderOp', 'answerFolderOp', 'listFolderOps', 'claimFolderOp', 'settleFolderOp',
+  'applyUserFolders', 'setFoldersKept', 'listUserFolders', 'enqueueFolderOp', 'answerFolderOp', 'listFolderOps', 'claimFolderOp', 'settleFolderOp',
   'listUserFolder', 'countUserFolder', 'countFolderInPrimary', 'previewFolderChunk', 'listSenders', 'userFolderCounts', 'scanFolderChunk', 'folderScanProgress', 'mailPlace', 'mailSpots', 'senderMail',
 ] as const;
 export type StoreMethod = (typeof STORE_METHODS)[number];

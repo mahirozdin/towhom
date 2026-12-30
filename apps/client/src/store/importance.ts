@@ -244,15 +244,20 @@ export const IS_STARRED = `m.id IN (SELECT id FROM messages WHERE flagged = 1 UN
   THEN EXISTS (SELECT 1 FROM overlay_locations l WHERE l.message = m.id) AND NOT ${IN_ROLE('overlay_locations', "'junk', 'trash'")}
   ELSE EXISTS (SELECT 1 FROM message_locations l WHERE l.message = m.id) AND NOT ${IN_ROLE('message_locations', "'junk', 'trash'")} END))`;
 
+/** The setting that is there while the server keeps no folders (`setFoldersKept`). */
+export const FOLDERS_OFF_SETTING = 'user_folders.off';
+/** The folders the user sees. None while the server keeps none: what this device still knows of them decides nothing then. */
+export const FOLDERS_COUNT = `NOT EXISTS (SELECT 1 FROM settings WHERE k = '${FOLDERS_OFF_SETTING}')`;
+
 /** Of a placement `p`: the user put the message in Primary (no folder), or in a folder there is. A place in a folder that is gone counts as none. */
-export const PLACE_COUNTS = `(p.placed = 1 AND (p.folder_id IS NULL OR p.folder_id IN (SELECT folder_id FROM user_folders WHERE shown = 1)))`;
+export const PLACE_COUNTS = `(p.placed = 1 AND (p.folder_id IS NULL OR p.folder_id IN (SELECT folder_id FROM user_folders WHERE shown = 1 AND ${FOLDERS_COUNT})))`;
 /**
  * What makes inbox mail Primary (P26.01, ADR-0037 "Primary, pins and limits"): the user put it there, or put it nowhere and no
  * pinned folder matches it. The unary + looks the matches of the one message up instead of walking every pinned folder.
  */
 export const IN_PRIMARY = `coalesce((SELECT p.folder_id IS NULL FROM folder_placements p WHERE p.message = m.id AND ${PLACE_COUNTS}),
   NOT EXISTS (SELECT 1 FROM folder_matches x WHERE x.message = m.id
-    AND +x.folder_id IN (SELECT folder_id FROM user_folders WHERE shown = 1 AND pin_position IS NOT NULL)))`;
+    AND +x.folder_id IN (SELECT folder_id FROM user_folders WHERE shown = 1 AND pin_position IS NOT NULL AND ${FOLDERS_COUNT})))`;
 
 /** Leaves out what the live snoozes hide: one piece for the lists and the counts. */
 export function notSnoozed(snoozed: HiddenMail | undefined): { parts: string[]; bind: SqlValue[] } {

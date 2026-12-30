@@ -952,7 +952,7 @@ export function App({
   useEffect(() => {
     announces.current = server !== null && announcesNewMail(server);
     keepsFolders.current = server !== null && offers(server, 'user_folders');
-    if (keepsFolders.current) runner.kickFolders();
+    if (server !== null) runner.kickFolders(); // also when it keeps none any more
   }, [server, runner]);
   useEffect(() => {
     if (!notifyAnswer || !mailStore) return;

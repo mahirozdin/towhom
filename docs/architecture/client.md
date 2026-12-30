@@ -389,7 +389,7 @@ ADR: [ADR-0037 A folder is a definition plus a filter that lives in ToWhom](../a
   transaction per write (`applyUserFolders`, `listUserFolders`, `enqueueFolderOp`, `listFolderOps`, `claimFolderOp`, `settleFolderOp`), so a folder opens and changes offline. An operation that
   cannot count on what this device knows (a name in use, a folder that is gone) is refused at once and queued nowhere.
 - **`src/sync/userFolders.ts`**: `createUserFolderSource` is what a screen gets (`mailArea.tsx` → `SignedInMail` `folders`); `FolderOpDispatcher` sends the queue and reads the list. One per open
-  profile, run by `src/app/mailRuntimes.ts`; without `user_folders` in the features of the server it asks nothing. Rules: [sync](sync.md#the-queue-of-the-client-p2505).
+  profile, run by `src/app/mailRuntimes.ts`; without `user_folders` in the features of the server it asks nothing and tells the store (`setFoldersKept`): the folders stay on the device, and Primary has all of the inbox. Rules: [sync](sync.md#the-queue-of-the-client-p2505).
 - **What waits is unsent work:** a sign-out and the closing of a public computer's page ask first, and an offline sign-out keeps the profile of another server that holds some.
 - **`src/store/mailDomains.ts`** answers `registrableDomain`, `isPublicMailDomain` and `isSharedEnding`. It is a module of its own because its list has 95 KB.
 - **Both sides run the same example files** (`contracts/folder-schema/examples/`): `apps/client/tests/folder-filter.test.ts` and `backend/crates/domain/tests/folder_definition.rs`.
