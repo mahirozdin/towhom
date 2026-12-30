@@ -1,7 +1,7 @@
 # ToWhom Master TODO — P0 → P27
 
 - **Plan sürümü:** 1.0 · **Baseline:** 2026-12-03 · **Kaynak blueprint:** v2.0 ([docs/blueprint/email-client-blueprint-v2.0.md](docs/blueprint/email-client-blueprint-v2.0.md))
-- **Genel durum:** P0–P9 under way, P11 started; manual items block P0, P2, P3; P20–P23 (live MVP round), P24 and P25 have open tasks; P26 (Primary) has two review findings open, P27 comes next (status summary below).
+- **Genel durum:** P0–P9 under way, P11 started; manual items block P0, P2, P3; P20–P23 (live MVP round), P24 and P25 have open tasks; P26 (Primary) has two review findings and the fixes of the first walkthrough open, P27 comes next (status summary below).
 
 > Structural keywords stay Turkish because the task tooling parses them; all else is English. Phases are an order, not a schedule.
 
@@ -39,7 +39,7 @@
 | P23 | IN_PROGRESS | Live MVP: live acceptance | P23.08 |
 | P24 | IN_PROGRESS | Folders: shared boxes, sidebar | P24.09 |
 | P25 | IN_PROGRESS | Folders: folders and filters | P25.10 |
-| P26 | IN_PROGRESS | Folders: Primary, strip, moving | P26.10, P26.11 |
+| P26 | IN_PROGRESS | Folders: Primary, strip, moving | P26.10, P26.11, P26.12 |
 | P27 | NOT_STARTED | Folders: extras, Gmail tabs | P27.01 (⏸M25) |
 
 ## Sıradaki iş
@@ -689,14 +689,7 @@ The owner tries it on a private address; a permanent installation is a later rou
 
 ### Alt işler
 Full specification per task: [p24-shared-boxes.md](docs/development/folders/p24-shared-boxes.md).
-- [x] **P24.01 — Shared Archive, Spam and Trash in the store.** Lists and unread counts over all accounts; on Gmail, Archive is All Mail without the inbox. [Spec](docs/development/folders/p24-shared-boxes.md#p2401--shared-archive-spam-and-trash-in-the-store).
-- [x] **P24.02 — The path of a provider folder.** The server sends the parents of a folder: one optional contract field, one migration. [Spec](docs/development/folders/p24-shared-boxes.md#p2402--the-path-of-a-provider-folder). Kritik yol.
-- [x] ⛓P24.02 **P24.03 — Merge key and merged list.** "Faturalar" and "FATURALAR" are one row, "İş/Fatura" and "Kişisel/Fatura" two. [Spec](docs/development/folders/p24-shared-boxes.md#p2403--merge-key-and-merged-list).
-- [x] ⛓P24.03 **P24.04 — Move, Spam and Undo over several accounts.** Each message goes to the folder of its own account; one Undo. [Spec](docs/development/folders/p24-shared-boxes.md#p2404--move-spam-and-undo-over-several-accounts).
-- [x] ⛓P24.01,P24.03,P24.04 **P24.05 — Which row leaves the list.** One rule per message; an archived IMAP message leaves Spam and its folder at once. [Spec](docs/development/folders/p24-shared-boxes.md#p2405--which-row-leaves-the-list).
-- [x] ⛓P24.01,P24.05 **P24.06 — The three shared rows in the app.** Archive, Spam and Trash open the mail of every account, with empty texts. [Spec](docs/development/folders/p24-shared-boxes.md#p2406--the-three-shared-rows-in-the-app).
-- [x] ⛓P24.03,P24.06 **P24.07 — The new sidebar.** Boxes, folders in your accounts, then accounts with their connection state only. [Spec](docs/development/folders/p24-shared-boxes.md#p2407--the-new-sidebar).
-- [x] ⛓P24.07 **P24.08 — Boxes on the phone, baselines, live kit.** Visible way out of Boxes, 44 px targets, pictures and live steps follow the new sidebar. [Spec](docs/development/folders/p24-shared-boxes.md#p2408--boxes-on-the-phone-baselines-live-kit).
+- Closed (8): P24.01–.08 — [archive](docs/todo/archive.md#closed-titles-moved-from-todomd-size-budget-2026-12-31).
 - [ ] **P24.09 — Gmail-only move keeps the Archive target.** With only Gmail accounts selected in All Mail, "Move to" still offers Archive. Kaynak: P24 faz review.
 - [ ] **P24.10 — A second JMAP listing never mixes a new name with an old path.** A folder renamed between the two listings keeps name and path from one answer. Kaynak: P24 faz review.
 - [ ] **P24.11 — A browser test sees the errors of an automatically reloaded page.** After a network-change reload, the error check waits until the reload has ended. Kaynak: P24 faz review.
@@ -729,17 +722,9 @@ P25 puts the user's folders into the room left in the sidebar.
 
 ### Alt işler
 Full specification per task: [p25-folders-and-filters.md](docs/development/folders/p25-folders-and-filters.md).
-- [x] **P25.01 — Contract and server-side meaning.** `folder-definition.v1`, its example file made from the scenario table, and evaluation, change and undo as pure functions. [Spec](docs/development/folders/p25-folders-and-filters.md#p2501--contract-and-server-side-meaning). Kritik yol.
-- [x] ⛓P25.01 **P25.02 — The same meaning on the client.** The client passes the same example file; an unknown field is kept and turns editing off. [Spec](docs/development/folders/p25-folders-and-filters.md#p2502--the-same-meaning-on-the-client).
-- [x] ⛓P25.01 **P25.03 — Folders on the server.** Encrypted per user, at most 8 pins also from two devices at once, invisible to others and agents. [Spec](docs/development/folders/p25-folders-and-filters.md#p2503--folders-on-the-server). Kritik yol.
-- [x] ⛓P25.03 **P25.04 — Operations, history, undo, sync.** A permanent move is whole or absent; undo keeps what came later. Parts a, b. [Spec](docs/development/folders/p25-folders-and-filters.md#p2504--operations-history-undo-sync). Kritik yol.
-- [x] ⛓P25.02,P25.04 **P25.05 — Folders in the local store.** Folders open offline; one queue sends operations and settings in order. [Spec](docs/development/folders/p25-folders-and-filters.md#p2505--folders-in-the-local-store). Kritik yol.
-- [x] ⛓P25.05 **P25.06 — Membership, scan, counts.** Index walk, scan in chunks, progress and "at least"; speed and a new device are measured. Parts a, b. [Spec](docs/development/folders/p25-folders-and-filters.md#p2506--membership-scan-counts). Kritik yol.
-- [x] ⛓P25.06 **P25.07 — Folders in the sidebar.** "+" makes a folder, with a suggestion from its name; rename, colour, order, delete with Undo; the open folder's list, count and "at least" on the screen (moved from P25.06). [Spec](docs/development/folders/p25-folders-and-filters.md#p2507--folders-in-the-sidebar).
-- [x] ⛓P25.07 **P25.08 — Filter editor with live preview.** A readable sentence; what comes in and goes out is seen before saving. Parts a, b. [Spec](docs/development/folders/p25-folders-and-filters.md#p2508--filter-editor-with-live-preview).
-- [x] ⛓P25.08 **P25.09 — The folder's page.** The filter under the title, edited in place; empty, scanning and paused states; list of changes. [Spec](docs/development/folders/p25-folders-and-filters.md#p2509--the-folders-page).
-- [ ] **P25.10 — An ended sender survives a change of its field.** Changing From to Subject for new mail only keeps the earlier members (major). Kaynak: P25 faz review.
-- [ ] **P25.11 — A removed sender is not taken as moved.** The same address on a new card does not keep the removed entry's mail. Kaynak: P25 faz review.
+- Closed (9): P25.01–.09 — [archive](docs/todo/archive.md#closed-titles-moved-from-todomd-size-budget-2026-12-31).
+- [ ] **P25.10 — An ended sender survives a change of its field.** Changing From to Subject for new mail only keeps the earlier members (major). `definitionOf` in `features/folders/filterDraft.ts` counts the row as removed when the sender had ended before: ended 1 Dec, changed 2 Dec, the mail of 15 Nov leaves; one that had not ended stays. Its row or card still stands, so it is changed. One step with P25.11: `moved` follows the row, not the address. Kaynak: P25 faz review.
+- [ ] **P25.11 — A removed sender is not taken as moved.** The same address on a new card does not keep the removed entry's mail. Same function as P25.10, other direction: `moved` compares addresses, so a sender typed anew keeps an entry that was removed. Kaynak: P25 faz review.
 - [ ] **P25.12 — Provider folder names merge as before P25.** Names that differ by U+0085 stay two rows. Kaynak: P25 faz review.
 - [ ] **P25.13 — A refreshed history skips no change.** Older pages stay reachable after many new changes from another device. Kaynak: P25 faz review.
 
@@ -771,18 +756,20 @@ Released to users only together with P26: moving into a folder is built there.
 - **Blueprint:** — · docs: [folders](docs/product/folders.md), [ADR-0037](docs/adr/0037-user-folders-and-filters.md)
 
 ### Alt işler
-Full specification per task: [p26-primary-strip-drag.md](docs/development/folders/p26-primary-strip-drag.md).
-- [x] **P26.01 — Primary: one condition for list and count.** The inbox without what pinned folders or a move by hand took; first page ≤ 50 ms at 100,000 messages [TARGET]. [Spec](docs/development/folders/p26-primary-strip-drag.md#p2601--primary-one-condition-for-list-and-count).
-- [x] ⛓P26.01 **P26.02 — Start view, fallback, Back and notifications.** Primary on every server; a notice comes by the place of the message. [Spec](docs/development/folders/p26-primary-strip-drag.md#p2602--start-view-fallback-back-and-notifications).
-- [x] ⛓P26.02 **P26.03 — The strip, overflow and the keys 1–9.** Primary and the pinned folders in one row at every width; `1` is Primary. [Spec](docs/development/folders/p26-primary-strip-drag.md#p2603--the-strip-overflow-and-the-keys-19).
-- [x] ⛓P26.03 **P26.04 — Pin button, ninth pin, order.** Pin beside the name and in the editor; the ninth asks which one it replaces. [Spec](docs/development/folders/p26-primary-strip-drag.md#p2604--pin-button-ninth-pin-order).
-- [x] ⛓P26.04 **P26.05 — The held move and its undo in the queue.** Move and answer leave as one operation; a refused one brings the message back. [Spec](docs/development/folders/p26-primary-strip-drag.md#p2605--the-held-move-and-its-undo-in-the-queue). Kritik yol.
-- [x] ⛓P26.05 **P26.06 — Move to a folder once, by keyboard and button.** `V`, menu, first form of the panel, one Undo. [Spec](docs/development/folders/p26-primary-strip-drag.md#p2606--move-to-a-folder-once-by-keyboard-and-button).
-- [x] ⛓P26.06 **P26.07 — Make it permanent, in the same panel.** Sender or domain, earlier mail with its number, no second window. [Spec](docs/development/folders/p26-primary-strip-drag.md#p2607--make-it-permanent-in-the-same-panel).
-- [x] ⛓P26.07 **P26.08 — Dragging rows with the mouse.** Several messages, `Esc` cancels, 50 ms to feedback; folders are sorted the same way. Parts a, b. [Spec](docs/development/folders/p26-primary-strip-drag.md#p2608--dragging-rows-with-the-mouse).
-- [x] ⛓P26.08 **P26.09 — Phone: long press, move sheet, the same question.** Everything works without dragging. [Spec](docs/development/folders/p26-primary-strip-drag.md#p2609--phone-long-press-move-sheet-the-same-question).
-- [ ] **P26.10 — Bilinen sorun: a message of two chosen senders counts twice against the move limit.** `apps/client/src/store/senderMail.ts:107`: A and B with 997 hand-moved messages and one from both make 999 removals, refused as `too_many_messages`. Kaynak: P26 faz review.
+Full specification per task: [p26-primary-strip-drag.md](docs/development/folders/p26-primary-strip-drag.md); P26.12–.21: [p26-walkthrough-fixes.md](docs/development/folders/p26-walkthrough-fixes.md).
+- Closed (9): P26.01–.09 — [archive](docs/todo/archive.md#closed-titles-moved-from-todomd-size-budget-2026-12-31).
+- [ ] **P26.10 — Bilinen sorun: a message of two chosen senders counts twice against the move limit.** `apps/client/src/store/senderMail.ts:107`: A and B with 997 hand-moved messages and one from both make 999 removals, refused as `too_many_messages`. Give each message to one release list only (`releasable`, `countSender`): the server adds the lengths. Seen on the functions only when the shared message is the last that fits: 1,001. Kaynak: P26 faz review.
 - [ ] **P26.11 — A late folder list must not hide mail from Primary after support is off.** `apps/client/src/store/localStore.ts:1266`: with an empty table the off state is not saved, so a late pinned folder takes mail nobody can open. Kaynak: P26 faz review.
+- [ ] ⛓P26.11 **P26.12 — Typing after "+" never acts on mail.** The name field has the focus at once, proven on the built app; "New folder" in the palette. [Spec](docs/development/folders/p26-walkthrough-fixes.md#p2612--typing-after--never-acts-on-mail).
+- [ ] ⛓P26.12 **P26.13 — The editor never drops a typed value.** A wrong value stops Save in every frame, with its reason in view on a phone; "Edit" goes to the filter. [Spec](docs/development/folders/p26-walkthrough-fixes.md#p2613--the-editor-never-drops-a-typed-value).
+- [ ] ⛓P26.13 **P26.14 — Dragging names the real target.** Card and row for every kind of target, no scrolling over a visible one, contrast 4.5:1. [Spec](docs/development/folders/p26-walkthrough-fixes.md#p2614--dragging-names-the-real-target).
+- [ ] ⛓P26.14 **P26.15 — The panel says where the mail is.** Words before and after a lasting move into an unpinned folder; the main button is never cut. [Spec](docs/development/folders/p26-walkthrough-fixes.md#p2615--the-panel-says-where-the-mail-is).
+- [ ] ⛓P26.15 **P26.16 — The filter line and the names in a row.** Begins with the field, shortened by whole values, always says that more follows. [Spec](docs/development/folders/p26-walkthrough-fixes.md#p2616--the-filter-line-and-the-names-in-a-row).
+- [ ] ⛓P26.16 **P26.17 — The editor in place has room.** Whole values, a foot in one row, matches in view, menus open where there is room. [Spec](docs/development/folders/p26-walkthrough-fixes.md#p2617--the-editor-in-place-has-room).
+- [ ] ⛓P26.17 **P26.18 — Menus and notes that explain themselves.** Height of the Move menu, no Drafts or Sent for received mail, hints, the account that needs a sign-in. [Spec](docs/development/folders/p26-walkthrough-fixes.md#p2618--menus-and-notes-that-explain-themselves).
+- [ ] ⛓P26.18 **P26.19 — A pin keeps its place.** Undo of a deleted folder restores its place and says so; the ninth pin names the folder. [Spec](docs/development/folders/p26-walkthrough-fixes.md#p2619--a-pin-keeps-its-place).
+- [ ] ⛓P26.19 **P26.20 — One word per thing.** A suggestion without accents; Turkish texts; "All accounts". [Spec](docs/development/folders/p26-walkthrough-fixes.md#p2620--one-word-per-thing).
+- [ ] ⛓P26.20 **P26.21 — Nothing flickers, nothing waits.** A row that may go to a pinned folder waits up to 1 s; one press syncs; a hidden page sends the held move. [Spec](docs/development/folders/p26-walkthrough-fixes.md#p2621--nothing-flickers-nothing-waits). Kritik yol.
 
 ### Kabul kriterleri
 - Primary and its count agree in every scenario; removing a pin brings filtered mail back.

@@ -1135,3 +1135,42 @@ The lines of closed tasks of the open phases P8, P10, P16, P17 and P22, as they 
 - [x] **P22.45 — A sent message is in Sent at once.** [Detail](docs/todo/archive.md).
 - [x] **P22.46 — Writing on a small phone and with the largest text.** [Detail](docs/todo/archive.md).
 - [x] **P22.47 — Small truths.** [Detail](docs/todo/archive.md).
+
+## Closed titles moved from TODO.md (size budget, 2026-12-31)
+
+The lines of closed tasks of the open phases P24, P25 and P26, as they stood in TODO.md. They depend on each other in this order; the links are relative to the repository root.
+
+### P24 (closed titles)
+
+- [x] **P24.01 — Shared Archive, Spam and Trash in the store.** Lists and unread counts over all accounts; on Gmail, Archive is All Mail without the inbox. [Spec](docs/development/folders/p24-shared-boxes.md#p2401--shared-archive-spam-and-trash-in-the-store).
+- [x] **P24.02 — The path of a provider folder.** The server sends the parents of a folder: one optional contract field, one migration. [Spec](docs/development/folders/p24-shared-boxes.md#p2402--the-path-of-a-provider-folder). Kritik yol.
+- [x] ⛓P24.02 **P24.03 — Merge key and merged list.** "Faturalar" and "FATURALAR" are one row, "İş/Fatura" and "Kişisel/Fatura" two. [Spec](docs/development/folders/p24-shared-boxes.md#p2403--merge-key-and-merged-list).
+- [x] ⛓P24.03 **P24.04 — Move, Spam and Undo over several accounts.** Each message goes to the folder of its own account; one Undo. [Spec](docs/development/folders/p24-shared-boxes.md#p2404--move-spam-and-undo-over-several-accounts).
+- [x] ⛓P24.01,P24.03,P24.04 **P24.05 — Which row leaves the list.** One rule per message; an archived IMAP message leaves Spam and its folder at once. [Spec](docs/development/folders/p24-shared-boxes.md#p2405--which-row-leaves-the-list).
+- [x] ⛓P24.01,P24.05 **P24.06 — The three shared rows in the app.** Archive, Spam and Trash open the mail of every account, with empty texts. [Spec](docs/development/folders/p24-shared-boxes.md#p2406--the-three-shared-rows-in-the-app).
+- [x] ⛓P24.03,P24.06 **P24.07 — The new sidebar.** Boxes, folders in your accounts, then accounts with their connection state only. [Spec](docs/development/folders/p24-shared-boxes.md#p2407--the-new-sidebar).
+- [x] ⛓P24.07 **P24.08 — Boxes on the phone, baselines, live kit.** Visible way out of Boxes, 44 px targets, pictures and live steps follow the new sidebar. [Spec](docs/development/folders/p24-shared-boxes.md#p2408--boxes-on-the-phone-baselines-live-kit).
+
+### P25 (closed titles)
+
+- [x] **P25.01 — Contract and server-side meaning.** `folder-definition.v1`, its example file made from the scenario table, and evaluation, change and undo as pure functions. [Spec](docs/development/folders/p25-folders-and-filters.md#p2501--contract-and-server-side-meaning). Kritik yol.
+- [x] ⛓P25.01 **P25.02 — The same meaning on the client.** The client passes the same example file; an unknown field is kept and turns editing off. [Spec](docs/development/folders/p25-folders-and-filters.md#p2502--the-same-meaning-on-the-client).
+- [x] ⛓P25.01 **P25.03 — Folders on the server.** Encrypted per user, at most 8 pins also from two devices at once, invisible to others and agents. [Spec](docs/development/folders/p25-folders-and-filters.md#p2503--folders-on-the-server). Kritik yol.
+- [x] ⛓P25.03 **P25.04 — Operations, history, undo, sync.** A permanent move is whole or absent; undo keeps what came later. Parts a, b. [Spec](docs/development/folders/p25-folders-and-filters.md#p2504--operations-history-undo-sync). Kritik yol.
+- [x] ⛓P25.02,P25.04 **P25.05 — Folders in the local store.** Folders open offline; one queue sends operations and settings in order. [Spec](docs/development/folders/p25-folders-and-filters.md#p2505--folders-in-the-local-store). Kritik yol.
+- [x] ⛓P25.05 **P25.06 — Membership, scan, counts.** Index walk, scan in chunks, progress and "at least"; speed and a new device are measured. Parts a, b. [Spec](docs/development/folders/p25-folders-and-filters.md#p2506--membership-scan-counts). Kritik yol.
+- [x] ⛓P25.06 **P25.07 — Folders in the sidebar.** "+" makes a folder, with a suggestion from its name; rename, colour, order, delete with Undo; the open folder's list, count and "at least" on the screen (moved from P25.06). [Spec](docs/development/folders/p25-folders-and-filters.md#p2507--folders-in-the-sidebar).
+- [x] ⛓P25.07 **P25.08 — Filter editor with live preview.** A readable sentence; what comes in and goes out is seen before saving. Parts a, b. [Spec](docs/development/folders/p25-folders-and-filters.md#p2508--filter-editor-with-live-preview).
+- [x] ⛓P25.08 **P25.09 — The folder's page.** The filter under the title, edited in place; empty, scanning and paused states; list of changes. [Spec](docs/development/folders/p25-folders-and-filters.md#p2509--the-folders-page).
+
+### P26 (closed titles)
+
+- [x] **P26.01 — Primary: one condition for list and count.** The inbox without what pinned folders or a move by hand took; first page ≤ 50 ms at 100,000 messages [TARGET]. [Spec](docs/development/folders/p26-primary-strip-drag.md#p2601--primary-one-condition-for-list-and-count).
+- [x] ⛓P26.01 **P26.02 — Start view, fallback, Back and notifications.** Primary on every server; a notice comes by the place of the message. [Spec](docs/development/folders/p26-primary-strip-drag.md#p2602--start-view-fallback-back-and-notifications).
+- [x] ⛓P26.02 **P26.03 — The strip, overflow and the keys 1–9.** Primary and the pinned folders in one row at every width; `1` is Primary. [Spec](docs/development/folders/p26-primary-strip-drag.md#p2603--the-strip-overflow-and-the-keys-19).
+- [x] ⛓P26.03 **P26.04 — Pin button, ninth pin, order.** Pin beside the name and in the editor; the ninth asks which one it replaces. [Spec](docs/development/folders/p26-primary-strip-drag.md#p2604--pin-button-ninth-pin-order).
+- [x] ⛓P26.04 **P26.05 — The held move and its undo in the queue.** Move and answer leave as one operation; a refused one brings the message back. [Spec](docs/development/folders/p26-primary-strip-drag.md#p2605--the-held-move-and-its-undo-in-the-queue). Kritik yol.
+- [x] ⛓P26.05 **P26.06 — Move to a folder once, by keyboard and button.** `V`, menu, first form of the panel, one Undo. [Spec](docs/development/folders/p26-primary-strip-drag.md#p2606--move-to-a-folder-once-by-keyboard-and-button).
+- [x] ⛓P26.06 **P26.07 — Make it permanent, in the same panel.** Sender or domain, earlier mail with its number, no second window. [Spec](docs/development/folders/p26-primary-strip-drag.md#p2607--make-it-permanent-in-the-same-panel).
+- [x] ⛓P26.07 **P26.08 — Dragging rows with the mouse.** Several messages, `Esc` cancels, 50 ms to feedback; folders are sorted the same way. Parts a, b. [Spec](docs/development/folders/p26-primary-strip-drag.md#p2608--dragging-rows-with-the-mouse).
+- [x] ⛓P26.08 **P26.09 — Phone: long press, move sheet, the same question.** Everything works without dragging. [Spec](docs/development/folders/p26-primary-strip-drag.md#p2609--phone-long-press-move-sheet-the-same-question).
