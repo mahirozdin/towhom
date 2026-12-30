@@ -250,7 +250,7 @@ phone. The scenario table becomes one file both sides run.
   **does not apply the old value again**, because another device may have written a newer one. The key is looked up before `If-Match`, so a repeat after a lost answer is no conflict. Rows older than the history go with its sweep (P25.04). A foreign, deleted or unknown folder is `404`. The parameter `IfMatch` exists in the contract and is used here for the first time. The definition travels as a JSON text,
   as boxes do. `MAX_BODY` (`SA/src/http.rs`) is 64 KiB for the whole body, so these routes get their own limit (160 KiB [PROPOSED]: escaped quotes double).
 - `pinned` with `replaces` swaps in one transaction. Reordering sends one folder and its new place; the server moves the others.
-- **Privacy:** `export_account`, `MEMBER_ROWS` and `ORGANIZATION_ROWS` (`S/src/privacy.rs`) get the four tables; `folder_requests` is erased, not exported. The export holds names, filters and the history in plain text, placements as IDs.
+- **Privacy:** `export_account`, `revoke_holdings` (`S/src/memberships.rs`: every removal of a member, account deletion included) and `ORGANIZATION_ROWS` (`S/src/privacy.rs`) get the four tables; `folder_requests` is erased, not exported. The export holds names, filters and the history in plain text, placements as IDs.
 
 - **As built:** migration `20261229020000_user_folders`. `user_folders` also has `base_paused_at`, because a pause that leaves the history has to stay in the start. `request_digest` is keyed. A code
   (`name_in_use`, `id_in_use`, `stale_revision`, `too_many_pins`, …) is the `message` of `422 invalid_policy` or `409 conflict`, as for boxes. [DESIGN] Also: `invalid_name`; `not_pinned` for

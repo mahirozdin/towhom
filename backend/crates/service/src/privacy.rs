@@ -427,7 +427,8 @@ struct Held {
     others: i64,
 }
 
-/// Per-member rows (`organization_id`, `user_id`) deleted when a member leaves an organization that stays.
+/// Per-member rows (`organization_id`, `user_id`) deleted when a member leaves an organization that stays, beside
+/// what every removal takes (`Service::revoke_holdings`, the member's own folders included).
 const MEMBER_ROWS: &[&str] = &[
     "DELETE FROM priorities WHERE user_id = $1::uuid",
     "DELETE FROM user_overrides WHERE user_id = $1::uuid",
@@ -438,10 +439,6 @@ const MEMBER_ROWS: &[&str] = &[
     "DELETE FROM push_events WHERE user_id = $1::uuid",
     "DELETE FROM override_requests WHERE user_id = $1::uuid",
     "DELETE FROM working_hours WHERE user_id = $1::uuid",
-    "DELETE FROM folder_placements WHERE user_id = $1::uuid",
-    "DELETE FROM folder_operations WHERE user_id = $1::uuid",
-    "DELETE FROM folder_requests WHERE user_id = $1::uuid",
-    "DELETE FROM user_folders WHERE user_id = $1::uuid",
     "UPDATE devices SET revoked_at = now() WHERE user_id = $1::uuid AND revoked_at IS NULL",
 ];
 

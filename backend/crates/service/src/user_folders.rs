@@ -267,13 +267,25 @@ impl Owner {
         ids(&self.auth.context)
     }
 
-    /// Waits until no other write on this user's folders runs; held until the end of the transaction.
+    /// Waits until no other write on this user's folders runs; held until the end of the transaction. The membership
+    /// is read again under a row lock: a removal that ran meanwhile deleted the folders, and this write must not
+    /// leave a new one behind; a later removal waits for this write. (`FOR KEY SHARE` would answer the old row.)
     async fn lock(&mut self) -> Result<(), ServiceError> {
         let (organization, user) = self.ids();
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
             .bind(format!("towhom-folders:{organization}:{user}"))
             .execute(&mut *self.auth.tx)
             .await?;
+        sqlx::query(
+            "SELECT 1 FROM memberships
+              WHERE organization_id = $1::uuid AND user_id = $2::uuid AND status = 'active' AND deleted_at IS NULL
+                FOR SHARE",
+        )
+        .bind(organization)
+        .bind(user)
+        .fetch_optional(&mut *self.auth.tx)
+        .await?
+        .ok_or(ServiceError::NotFound)?;
         Ok(())
     }
 

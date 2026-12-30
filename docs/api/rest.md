@@ -277,7 +277,8 @@ Implemented in P14.01 (owner decision KR40, [ADR-0026](../adr/0026-membership-in
   → `400` (schema trigger); a removed member is invited again on the same row and starts with nothing.
 - **Remove** (`DELETE /v1/memberships/{id}`, owner or admin; P14.21): in the removal's transaction the member's live
   account grants and agent grants are revoked (tokens refused from the next request), team memberships end and webhook
-  endpoints (an agent's included) are deleted with their delivery log; a withdrawn invitation the same.
+  endpoints (an agent's included) are deleted with their delivery log, as are the member's own folders, filters and their
+  history there (P25.03); a withdrawn invitation the same.
 - **Accept** (`POST /v1/memberships/{id}/accept`, the invitee; `X-Organization-Id` absent or the inviting one, any other → `404`):
   `tenancy::authz::authorize_invitee` takes the organization from the caller's own open invitations
   (`towhom_user_invitations()`) and locks the membership in that organization's scoped transaction; it becomes

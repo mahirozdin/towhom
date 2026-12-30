@@ -56,8 +56,9 @@
 - **Own folders (P25.03).** A folder name and a filter are what the user typed: names, addresses, domains and words. They and
   the history of changes are field-encrypted, in no log, event or error text, and visible to nobody else, also not to
   members of the same mailbox or to agents. The export holds them in plain text, and messages placed by hand as IDs; the
-  recorded request keys are two hashes and are not exported. All four tables are erased with the account or the
-  membership.
+  recorded request keys are two hashes and are not exported. All four tables are erased with the account, and
+  when a member leaves or is removed from a team, that team's rows in the same transaction as the removal; a new invitation
+  brings nothing back.
 - From the request on the account is pending deletion: no token works and a new sign-in is refused; the erase
   runner (P17.03) completes it within the 30 days. A personal or single-member team organization is erased whole,
   other organizations only lose the membership; the owner of a team that still has other members is refused until

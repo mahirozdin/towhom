@@ -239,3 +239,96 @@ async fn an_export_without_folders_is_empty() {
         .expect("export");
     assert_eq!(export.folders, Default::default());
 }
+
+const M_READER_A: &str = "01900000-0000-7000-8000-00000003a002";
+
+/// Row 12, a member leaves a team because an admin removes them: their folders in that team go with the removal, so
+/// an invitation on the same row brings nothing back. Other members and their folders in another team stay.
+#[tokio::test]
+async fn a_removed_member_takes_their_folders_along() {
+    let f = ApiFixture::start().await.expect("fixture");
+    let s = &f.service;
+    let (owner, reader) = (caller(U_OWNER_A, ORG_A), caller(U_READER_A, ORG_A));
+    let elsewhere = caller(U_READER_A, ORG_B);
+    for c in [&owner, &reader] {
+        use_folders(s, c).await;
+    }
+    f.exec(&format!(
+        "INSERT INTO folder_placements (id, organization_id, user_id, mailbox_account_id, message_id, place, folder_id)
+         VALUES (uuidv7(), '{ORG_A}', '{U_READER_A}', '{ACCT_A}', '{}', 'folder', '{}');
+         INSERT INTO folder_requests (id, organization_id, user_id, key_hash, request_digest)
+         VALUES (uuidv7(), '{ORG_B}', '{U_READER_A}', sha256('k'), sha256('r'));",
+        MSG_A[0],
+        id(1)
+    ))
+    .await;
+    let in_a = format!("organization_id = '{ORG_A}' AND user_id = '{U_READER_A}'");
+    assert_eq!(rows(&f, &in_a).await, [2, 1, 4, 1]);
+
+    let membership: Uuid = M_READER_A.parse().expect("membership");
+    s.remove_membership(&owner, "rm-1", None, membership)
+        .await
+        .expect("remove");
+    assert_eq!(rows(&f, &in_a).await, [0; 4]);
+    assert_eq!(
+        rows(&f, &format!("user_id = '{U_OWNER_A}'")).await,
+        [2, 0, 4, 1]
+    );
+    assert_eq!(
+        rows(&f, &format!("organization_id = '{ORG_B}'")).await,
+        [0, 0, 0, 1]
+    );
+
+    f.exec(&format!(
+        "UPDATE memberships SET status = 'active' WHERE id = '{M_READER_A}'"
+    ))
+    .await;
+    for c in [&reader, &elsewhere] {
+        let export = s.export_account(c, "e1", None).await.expect("export");
+        assert_eq!(export.folders, Default::default());
+    }
+}
+
+/// A write that was let in just before the removal and waits for it leaves no folder behind.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_write_during_the_removal_leaves_no_folder() {
+    let f = ApiFixture::start().await.expect("fixture");
+    let removal = f
+        .exec_held(&format!(
+            "SELECT 1 FROM memberships WHERE id = '{M_READER_A}' FOR UPDATE;
+             UPDATE memberships SET status = 'removed' WHERE id = '{M_READER_A}';"
+        ))
+        .await;
+    let s = f.service.clone();
+    let write = tokio::spawn(async move {
+        let folder = NewFolder {
+            folder: id(1),
+            name: NAME.to_owned(),
+            icon: None,
+            color: None,
+            definition: None,
+            pinned: false,
+        };
+        s.create_user_folder(&caller(U_READER_A, ORG_A), "late", &folder)
+            .await
+    });
+    // The write is past its authorization once it waits for the held row.
+    let mut waits = 0;
+    for _ in 0..200 {
+        waits = f
+            .count(
+                "SELECT count(*) FROM pg_stat_activity
+                  WHERE datname = current_database() AND wait_event_type = 'Lock'",
+            )
+            .await;
+        if waits > 0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert_eq!(waits, 1, "the write waits for the removal");
+    removal.commit().await.expect("commit");
+    let answer = write.await.expect("join");
+    assert_eq!(rows(&f, "true").await, [0; 4]);
+    assert_eq!(answer, Err(ServiceError::NotFound));
+}

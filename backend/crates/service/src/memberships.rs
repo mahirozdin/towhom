@@ -395,8 +395,9 @@ impl Service {
     /// P14.21: everything a removed membership held goes with the removal, in its transaction, so a re-invite of
     /// the same row restores nothing: live account grants are revoked, team memberships end (team grants reach
     /// accounts too), live agent grants are revoked (their tokens are refused from the next request) and the
-    /// member's webhook endpoints — an agent's included — are deleted with their delivery log. Revoked grants stay
-    /// as history; nothing at the provider changes.
+    /// member's webhook endpoints — an agent's included — are deleted with their delivery log. The member's own
+    /// folders, filters, placements and their history are deleted too (P25.03). Revoked grants stay as history;
+    /// nothing at the provider changes.
     pub(crate) async fn revoke_holdings(
         tx: &mut sqlx::PgConnection,
         membership: Uuid,
@@ -408,6 +409,14 @@ impl Service {
             "DELETE FROM team_members WHERE membership_id = $1::uuid",
             "DELETE FROM webhook_endpoints WHERE membership_id = $1::uuid",
             "UPDATE agent_grants SET revoked_at = now() WHERE membership_id = $1::uuid AND revoked_at IS NULL",
+            "DELETE FROM folder_placements t USING memberships m
+              WHERE m.id = $1::uuid AND t.organization_id = m.organization_id AND t.user_id = m.user_id",
+            "DELETE FROM folder_operations t USING memberships m
+              WHERE m.id = $1::uuid AND t.organization_id = m.organization_id AND t.user_id = m.user_id",
+            "DELETE FROM folder_requests t USING memberships m
+              WHERE m.id = $1::uuid AND t.organization_id = m.organization_id AND t.user_id = m.user_id",
+            "DELETE FROM user_folders t USING memberships m
+              WHERE m.id = $1::uuid AND t.organization_id = m.organization_id AND t.user_id = m.user_id",
         ] {
             sqlx::query(sql).bind(&id).execute(&mut *tx).await?;
         }
