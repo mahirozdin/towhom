@@ -91,10 +91,13 @@ describe('10: the numbers of the sidebar', () => {
       await new Promise((r) => { setTimeout(r, 250); });
       return a.box.envelopes(s);
     } });
+    await act(async () => { await source().change({ kind: 'create', folder: 'F', name: 'Firma', definition: filterOf(S) }); });
     a.box.deliver(...mails);
     await act(async () => a.c.online());
     await a.until(() => reads.length > 0 && a.seen.some((s) => s.path.endsWith('/envelopes')));
     const from = Date.now();
+    // "at least": what the store says of the folder's number until the fill and the scan are over (on the screen: P25.07)
+    expect(await a.call('folderScanProgress')).toEqual([{ folderId: 'F', done: expect.any(Number) as number, total: 200, complete: false }]);
     await vi.waitFor(async () => {
       await a.settle();
       expect(await a.call('listMissingEnvelopes', ACC, 1, [], 'headers')).toEqual([]);
@@ -105,6 +108,11 @@ describe('10: the numbers of the sidebar', () => {
     expect(reads.filter((t) => t > from).length).toBeLessThanOrEqual(Math.ceil(took / 2000) + 2);
     await a.until(() => a.el.querySelector('[data-view="all"]')?.textContent?.includes('99+') === true);
     expect(a.el.querySelector('[data-view="all"]')?.textContent).toContain('99+');
+    await vi.waitFor(async () => {
+      await a.settle();
+      expect(await a.call('folderScanProgress')).toEqual([{ folderId: 'F', done: 200, total: 200, complete: true }]);
+    }, 5000);
+    expect(await a.call('userFolderCounts')).toEqual({ F: 100 });
   }, 40_000);
 });
 

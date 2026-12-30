@@ -476,9 +476,10 @@ addresses).
 
 - **As built:** migration 26; the SQL is in `C/store/folderMembers.ts`. Filters that stand at the same message are scanned together (at most 20), so many folders on a new device cost one walk. `folder_dirty` is written
   by a trigger, whoever changes a message. `scanFolderChunk` answers `more`, `scanned`, `changed`; the screen hears of a scan at most every 2 s. `folder_scans` has a row for every folder with a filter.
-- **As built, what P25.07 connects:** `MailWorkspace` has no list of a folder yet, so it reads neither `userFolderCounts` nor `folderScanProgress`. P25.07 hands both, and the pager, the IDs of `hiddenBySnooze` as `snoozed`, in the
-  read of `CountReads`; calls `opened()` of the source when a folder is opened (the first one asks for storage); and names the list `{ userFolder }` to `leavesShown`.
-- **Senders of pinned folders first: not built.** The live measurement is NOT RUN ([ADR-0032](../../adr/0032-envelopes-two-steps-and-user-work-first.md#envelopes-in-two-steps)), and a step without a measured gain does not stay.
+- **Moved to P25.07:** `MailWorkspace` has no list of a folder before that task, so what the screen does with this part (rows 10, 14, 15 and 16 on the screen) is in the scope of
+  [P25.07](#p2507--folders-in-the-sidebar) and its rows 14–18. Here these rows are proven in the store, in `CountReads`, in `leavesShown` and at the source that the app hands to the mail screen.
+- **Senders of pinned folders first: not built, not measured.** The live measurement is NOT RUN; it waits as MV-15 of [TODO](../../../TODO.md), and until then the row in
+  [ADR-0032](../../adr/0032-envelopes-two-steps-and-user-work-first.md#envelopes-in-two-steps) is open: neither confirmed nor struck.
 
 **Out of scope.** The list of Primary and its count (P26). A faster path for filters with senders only: the chunked scan is inside its budget.
 
@@ -546,6 +547,9 @@ mailbox of 20,000 messages. **They can be run when this task is done, and the ow
 - **Suggestion** (`suggest.ts`, used by P25.08): from the senders on this device, only a domain whose first label **is** the typed name (`nameKey`, spaces out): "Firma" → `firma.example`, also when all mail comes from
   `mail.firma.example`. Never a second company of the same owner, a public domain or a shared ending. The user adds more. With no such domain only "Subject contains" and "Folder without a filter" are offered.
 - **Delete** asks with the number of messages, then shows a notice with Undo. If the deleted folder is open, the start view opens.
+- **The list and the numbers, connected (from P25.06):** `MailWorkspace` opens a folder with the pager's `{ userFolder }` and calls `opened()` of the source; names the list `{ userFolder }` to `leavesShown`; reads
+  `userFolderCounts` and `folderScanProgress` in the read of `CountReads`; and gives the messages and threads of `hiddenBySnooze` as `snoozed` to the list and to the number, and reads both again when a snooze is new, ended or undone.
+  Until a folder's progress is `complete`, its count says "at least" (sidebar: tooltip and screen reader text), and its empty list does not say that it is empty. The full progress line is P25.09.
 
 **Design.** States `strip-1` (sidebar only, without the pins), `folder#menu`, `phone#kutular`. Sizes are for comfortable density.
 
@@ -578,8 +582,13 @@ mailbox of 20,000 messages. **They can be run when this task is done, and the ow
 | 11 | Only keyboard: create, open the row menu, move later twice, delete | Possible; the focus is never on `<body>` |
 | 12 | 200 folders, a name of 80 characters, a text size of 150 %, 390 px | The sidebar scrolls as one; names are cut, with the whole name in the tooltip; no overflow |
 | 13 | A provider folder of the same name | Two rows, told apart by section and by the screen reader's text |
+| 14 | Real App, headers still arriving, a folder with a filter | Its count grows, read at most every 2 s together with the others, and says "at least"; after the end it is exact and says so no more |
+| 15 | Real App: a folder is open and nothing matched yet, the fill runs; then it ends | Never "empty" while the progress is not complete; then the empty text |
+| 16 | Real App: archive, delete, Spam and a move to a provider folder on a row of the open folder | stays, leaves, leaves, stays |
+| 17 | Real App: an unread message of the open folder is snoozed, then its whole thread; Undo; the snooze ends; started offline while it runs | Gone from the list and from the count, a page stays full; back in both without a reload; hidden from the start |
+| 18 | Real App: a folder made on another device is opened first; again; on a public computer | One request to keep the storage; none; none |
 
-**First red.** `T/app-folders.test.tsx` rows 1, 3, 4, 8 through `openApp`; `T/folder-suggest.test.ts` (new) rows 5–7; `T/folder-list-ui.test.tsx` (new) 9–11, 13. The capability test fails until the probe exists.
+**First red.** `T/app-folders.test.tsx` rows 1, 3, 4, 8, 14–18 through `openApp`; `T/folder-suggest.test.ts` (new) rows 5–7; `T/folder-list-ui.test.tsx` (new) 9–11, 13. The capability test fails until the probe exists.
 **Gates.** `i18n:check`, `T/css-classes.test.ts`, `T/accessibility-audit.test.tsx`; Playwright `E/workspace-support.ts` and `E/a11y.spec.ts` (sidebar with folders, menu; EN and TR, light and dark); new visual states `folders` at
 1440 and 390 in `E/design-visual.spec.ts`; `bundle:check`.
 **Docs.** [ux](../../product/ux.md) UX-02; [client](../../architecture/client.md).

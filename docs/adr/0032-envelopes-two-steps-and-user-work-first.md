@@ -52,6 +52,7 @@ User work waits in two queues:
   identifier. As with the rest, nothing is stored on the backend. A message whose envelope is older than the field is unknown, never "no newsletter".
 - **[DESIGN] Filling order (P25):** visible rows, then senders in the filters of pinned folders, then newest first. The middle step stays only if a live measurement shows a gain.
   **Not built (P25.06, 2026-12-30):** the measurement needs a real mailbox, and `live.sh` is started by a person only. Without a measured gain the app fills visible rows, then newest first.
+  The middle step is open until MV-15 of [TODO](../../TODO.md) is run: a gain builds it, no gain strikes it here.
 
 ### User work first
 

@@ -735,7 +735,7 @@ Full specification per task: [p25-folders-and-filters.md](docs/development/folde
 - [x] ⛓P25.03 **P25.04 — Operations, history, undo, sync.** A permanent move is whole or absent; undo keeps what came later. Parts a, b. [Spec](docs/development/folders/p25-folders-and-filters.md#p2504--operations-history-undo-sync). Kritik yol.
 - [x] ⛓P25.02,P25.04 **P25.05 — Folders in the local store.** Folders open offline; one queue sends operations and settings in order. [Spec](docs/development/folders/p25-folders-and-filters.md#p2505--folders-in-the-local-store). Kritik yol.
 - [x] ⛓P25.05 **P25.06 — Membership, scan, counts.** Index walk, scan in chunks, progress and "at least"; speed and a new device are measured. Parts a, b. [Spec](docs/development/folders/p25-folders-and-filters.md#p2506--membership-scan-counts). Kritik yol.
-- [ ] ⛓P25.06 **P25.07 — Folders in the sidebar.** "+" makes a folder, with a suggestion from its name; rename, colour, order, delete with Undo. [Spec](docs/development/folders/p25-folders-and-filters.md#p2507--folders-in-the-sidebar).
+- [ ] ⛓P25.06 **P25.07 — Folders in the sidebar.** "+" makes a folder, with a suggestion from its name; rename, colour, order, delete with Undo; the open folder's list, count and "at least" on the screen (moved from P25.06). [Spec](docs/development/folders/p25-folders-and-filters.md#p2507--folders-in-the-sidebar).
 - [ ] ⛓P25.07 **P25.08 — Filter editor with live preview.** A readable sentence; what comes in and goes out is seen before saving. Parts a, b. [Spec](docs/development/folders/p25-folders-and-filters.md#p2508--filter-editor-with-live-preview).
 - [ ] ⛓P25.08 **P25.09 — The folder's page.** The filter under the title, edited in place; empty, scanning and paused states; list of changes. [Spec](docs/development/folders/p25-folders-and-filters.md#p2509--the-folders-page).
 
@@ -885,6 +885,7 @@ The trial address moves to the new version only with the owner's word. What come
 | MV-12 | P27.07 | Move a read message to another tab in Gmail: time until the app shows it, and whether `MODSEQ` reported it (ADR-0038) | Web, phone | OPEN |
 | MV-13 | P24.08 | Step 33 of the live kit: Archive on a real Gmail account: ToWhom's number equals All Mail without inbox, Sent, Drafts, Spam and Trash; read-only, counts only | Web | OPEN |
 | MV-14 | P27.09 | Both phones: first page of Primary and a pinned folder; Move sheet, sender menu, Why here, Select all, bell, Gmail offer by touch only | iOS, Android | OPEN |
+| MV-15 | P25.06 | Filling order of [ADR-0032](docs/adr/0032-envelopes-two-steps-and-user-work-first.md#envelopes-in-two-steps), once folders can be pinned (P26.04): a person starts `live.sh` with a real mailbox and an empty device; time until the first page of each pinned folder, without and with a trial that fetches the senders of pinned folders first. Gain → a task that builds it; no gain → strike the row in the ADR | Web | OPEN |
 
 ## Faz üstü yayın blokajları
 
