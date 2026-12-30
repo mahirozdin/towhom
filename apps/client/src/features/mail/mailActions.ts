@@ -340,13 +340,11 @@ export function moveTargets(targets: readonly StoredMessage[], folders: readonly
   const entry = (key: string, name: string, role: FolderRole | null, to: FolderTargets): MoveTarget =>
     ({ key, name, role, targets: to, missing: accounts.flatMap((a) => (to[a.accountId] === undefined ? [a.accountId] : [])) });
   const boxes = MOVE_BOXES.flatMap((role) => {
-    const first = own.find((f) => f.role === role);
+    const found = accounts.flatMap(({ accountId }) =>
+      (role === 'archive' ? destinationFolder({ kind: 'archive' }, accountId, own) : own.find((f) => f.accountId === accountId && f.role === role)) ?? []);
+    const first = found[0];
     if (!first) return [];
-    const to = accounts.flatMap(({ accountId }) => {
-      const f = role === 'archive' ? destinationFolder({ kind: 'archive' }, accountId, own) : own.find((x) => x.accountId === accountId && x.role === role);
-      return f ? [[accountId, f.folderId] as const] : [];
-    });
-    return [entry(`role:${role}`, names.roles[role] ?? first.name, role, Object.fromEntries(to))];
+    return [entry(`role:${role}`, names.roles[role] ?? first.name, role, Object.fromEntries(found.map((f) => [f.accountId, f.folderId])))];
   });
   const shut = new Set(own.filter(closed).map((f) => `${f.accountId} ${f.folderId}`));
   const rows = groupFolders(own, accounts, names.roles)

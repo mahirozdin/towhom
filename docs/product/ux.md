@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-30 — P26.09, P26.08, P26.07, P26.06, P26.04, P26.03, P26.02, P25.09, P25.08, P25.07, P24.08, P24.07, P24.06, P24.05, P24.04, P24.02, P24.00, P22.47, P22.46, P22.44, P22.43, P22.41, P22.40, P22.38, P23.06, P22.37, P22.36, P22.35, P22.34, P22.33, P22.32, P22.31, P22.30, P22.22, P20.26, P22.21, P22.20, P22.19, P22.18, P22.17, P22.16, P22.15, P22.13, P22.12, P22.10, P20.25, P22.08, P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
+> Last updated: 2026-12-31 — P24.09, P26.09, P26.08, P26.07, P26.06, P26.04, P26.03, P26.02, P25.09, P25.08, P25.07, P24.08, P24.07, P24.06, P24.05, P24.04, P24.02, P24.00, P22.47, P22.46, P22.44, P22.43, P22.41, P22.40, P22.38, P23.06, P22.37, P22.36, P22.35, P22.34, P22.33, P22.32, P22.31, P22.30, P22.22, P20.26, P22.21, P22.20, P22.19, P22.18, P22.17, P22.16, P22.15, P22.13, P22.12, P22.10, P20.25, P22.08, P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -657,7 +657,8 @@ folder of its own mailbox; when all are in Spam, **Not spam** moves each to its 
 a draft, has neither. Where only some of the selected mailboxes have a Spam folder the item is off with "Not in {accounts}"; where none has one there is no
 button. No text claims that the provider learns from it.
 **A selection over several mailboxes (P24.04)** has Move too: one row for the folders of the same name or path
-([merge key](../development/folders/p24-shared-boxes.md#merge-key)) and one each for Inbox, Archive, Spam and Trash; Archive of a Gmail mailbox is its All Mail.
+([merge key](../development/folders/p24-shared-boxes.md#merge-key)) and one each for Inbox, Archive, Spam and Trash; Archive of a Gmail mailbox is its All Mail,
+also when all of the selected mailboxes are Gmail (P24.09).
 Each message goes to the folder of its own mailbox, with one notice and one Undo. A row that one of the mailboxes does not have stays in
 the menu, off, with "Not in {accounts}": typing finds it, the arrows and `Enter` pass over it. A move is never made for a part of the selection because
 a folder is missing. A message that is in the chosen folder already stays as it is and is not counted, so on JMAP it keeps its other folders;

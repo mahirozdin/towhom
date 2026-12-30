@@ -558,6 +558,27 @@ describe('a selection over several mailboxes (P24.04)', () => {
     expect(entry(await read('a1', 'j1'), 'Faturalar').targets).toEqual({ a: 'a-fa', j: 'j-fa' });
   });
 
+  it('4: messages of Gmail mailboxes only have Archive too: the All Mail of each (P24.09)', async () => {
+    const { store, caller, read, places } = await three();
+    await store.upsertAccount({ ...account('h'), provider_preset: 'gmail' });
+    await store.upsertFolders('h', [at('h-in', ['INBOX'], 'inbox'), at('h-all', ['[Gmail]', 'All Mail'], 'all'), at('h-tr', ['[Gmail]', 'Trash'], 'trash')]);
+    await store.upsertMessages('h', [message('h1', iso(6), ['h-in', 'h-all']), message('h2', iso(7), ['h-all'])]);
+    await store.upsertMessages('g', [message('g2', iso(8), ['g-all'])]);
+    const folders = await store.listMailboxFolders();
+    const archive = (messages: StoredMessage[], known = folders) => moveTargets(messages, known, NAMES).filter((x) => x.key === 'role:archive');
+    const messages = await read('g1', 'h1');
+    const offered = archive(messages);
+    expect(offered).toEqual([{ key: 'role:archive', name: 'Archive', role: 'archive', targets: { g: 'g-all', h: 'h-all' }, missing: [] }]);
+    // archived already: it would change nothing
+    expect(archive(await read('g2', 'h2'))).toEqual([]);
+    // All Mail hidden from the app in one of them: off, with its name; in both: there is nothing to archive to
+    expect(archive(messages, folders.filter((f) => f.folderId !== 'g-all'))).toMatchObject([{ targets: { h: 'h-all' }, missing: ['g'] }]);
+    expect(archive(messages, folders.filter((f) => f.role !== 'all'))).toEqual([]);
+    const r = await runBatch(caller, { kind: 'move', targets: offered[0]?.targets ?? {} }, messages, ids);
+    expect([doneCount(r), r.failed]).toEqual([2, []]);
+    expect(await places('g1', 'h1')).toEqual([['g-all'], ['h-all']]);
+  });
+
   it('of one mailbox the menu is its own folders, none of them off', async () => {
     const { read, menu } = await three();
     expect(menu(await read('a1', 'a2')).map((x) => [x.key, x.targets, x.missing])).toEqual(
