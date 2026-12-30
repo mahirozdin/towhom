@@ -1,13 +1,13 @@
 // @vitest-environment jsdom
 // SPDX-License-Identifier: AGPL-3.0-only
-// P25.08 through the real <App/> (docs/development/folders/p25-folders-and-filters.md "Filter editor with live preview", rows 1, 7, 9,
-// 14 and 16 to 18): the editor of a folder's filter over a fake server that keeps folders, and a real local store.
+// P25.08 through the real <App/> (docs/development/folders/p25-folders-and-filters.md "Filter editor with live preview", rows 1, 6, 7,
+// 9 to 12 and 14 to 18): the editor of a folder's filter over a fake server that keeps folders, and a real local store.
 import { act } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { MailStoreCaller } from '../src/store/mailbox';
 import type { FolderOp } from '../src/store/userFolders';
 import { ACC, type Mail, type Net, type SignInOptions, cleanUpApps, mailbox, openApp } from './app-support';
-import { EMPTY, FakeFolderServer, apiError, filterOf, folderRoutes, sendersOf } from './folder-support';
+import { EMPTY, FakeFolderServer, apiError, filterOf, folderRoutes, operation, place, sendersOf } from './folder-support';
 import { folder } from './store-support';
 
 cleanUpApps();
@@ -22,12 +22,12 @@ const mail = (id: string, minute: number, address = S, over: Partial<Mail> = {})
 const create = (id: string, name = id, definition?: string): FolderOp => ({ kind: 'create', folder: id, name, ...(definition === undefined ? {} : { definition }) });
 const domains = (...values: string[]) => JSON.stringify({ version: 1, senders: values.map((value) => ({ kind: 'domain', value })), cards: [], except: { senders: [], rows: [] } });
 
-async function start(o: SignInOptions & { has?: FolderOp[]; mails?: Mail[] } = {}) {
+async function start(o: SignInOptions & { has?: FolderOp[]; mails?: Mail[]; also?: ReturnType<typeof folder>[] } = {}) {
   const net: Net = { online: true, accounts: [ACC], features: ['user_folders'] };
   const server = new FakeFolderServer();
   for (const op of o.has ?? []) server.other(op);
   folderRoutes(net, server);
-  const box = mailbox(net, ACC, { folders: [folder('in', 'INBOX', 'inbox'), folder('ar', 'Arşiv', 'archive')], mails: o.mails ?? [] });
+  const box = mailbox(net, ACC, { folders: [folder('in', 'INBOX', 'inbox'), folder('ar', 'Arşiv', 'archive'), ...(o.also ?? [])], mails: o.mails ?? [] });
   const b = await openApp(net, o);
   const q = <T extends HTMLElement = HTMLElement>(s: string) => b.el.querySelector<T>(s);
   const a = {
@@ -96,6 +96,37 @@ describe('a new folder', () => {
     await a.sees('the list', () => a.list().join() === 'm2,m1');
     expect(a.server.requests.map((r) => [r.what, r.body])).toEqual([['create', expect.objectContaining({ name: 'Firma', definition: domains('firma.example') })]]);
     expect(document.activeElement?.id).toBe('workspace-list-title');
+  }, TIMEOUT);
+
+  it('6: a public domain is accepted, with the hint that it takes mail from everyone there; a company domain has no such hint', async () => {
+    const a = await start({ mails: [mail('m1', 1, 'veli@gmail.com'), mail('m2', 2)] });
+    await a.press('[data-action="folder-new"]');
+    await a.shown('#folder-name');
+    await a.type('#folder-name', 'Aile');
+    const hints = () => [...a.el.querySelectorAll(`${LIST} .filter-hint`)].map((x) => x.textContent);
+    await a.value(LIST, 'firma.example');
+    expect([a.values(), hints()]).toEqual([['firma.example'], ['Subdomains included']]);
+    await a.value(LIST, 'gmail.com');
+    expect([a.values(), hints()]).toEqual([['firma.example', 'gmail.com'], ['Subdomains included', 'gmail.com is a public mail service. This takes mail from everyone there.']]);
+    expect(a.q(`${LIST} .field-error`)).toBeNull();
+    await a.counted('Create and take in 2 messages');
+    await a.save();
+    await a.gone('.folder-editor');
+    await a.sees('sent', () => a.server.requests.length === 1);
+    expect(a.server.requests[0]?.body).toMatchObject({ definition: domains('firma.example', 'gmail.com') });
+  }, TIMEOUT);
+
+  it('11: mail without a sender or a subject is drawn with the texts of the list, and a message in two provider folders once', async () => {
+    const card = JSON.stringify({ version: 1, senders: [{ kind: 'address', value: S }], cards: [{ id: '0193d3c2-7a10-7000-8000-00000000c001', rows: [{ field: 'subject', any: ['fatura'] }] }], except: { senders: [], rows: [] } });
+    const a = await start({ has: [create('F', 'Firma', card)], mails: [mail('m1', 1, '', { subject: 'Fatura' }), mail('m2', 2, S, { subject: '' }), mail('m3', 3, S, { folders: ['in', 'ar'] })] });
+    await a.edit('F');
+    await a.sees('counted', () => a.head() === '3 messages in the folder after saving, 3 now');
+    const drawn = () => [...a.el.querySelectorAll('.preview-row')].map((x) => [x.querySelector('.preview-name')?.textContent, x.querySelector('.preview-subject')?.textContent]);
+    expect(drawn()).toEqual([[S, 'Konu m3'], [S, '(no subject)'], ['(unknown sender)', 'Fatura']]);
+    expect(a.q('.preview-row[data-message-id="m1"] [data-action="refuse-sender"]')).toBeNull(); // there is no address to keep out
+    await a.press(`${LIST} [aria-label="Remove ${S}"]`);
+    await a.sees('goes out', () => a.q('.preview-row[data-message-id="m2"]')?.dataset['change'] === 'out');
+    expect(a.q('.preview-row[data-message-id="m2"] s')?.textContent).toBe('(no subject)');
   }, TIMEOUT);
 
   it('12: headers still arrive: every number says "at least" and grows, and the focus and what is typed stay', async () => {
@@ -194,6 +225,27 @@ describe('a folder that is there', () => {
     await a.sees('sent', () => a.server.requests.length === 3);
     expect(a.server.requests.slice(1).map((r) => [r.what, r.body])).toEqual([['update F', { name: 'Firma A.Ş.' }], ['update F', { icon: 'folder', color: 3 }]]);
     expect(a.seen.some((s) => s.path === '/v1/actions')).toBe(false); // I-07
+  }, TIMEOUT);
+
+  it('10: matches in Spam and Trash and what was moved by hand are named apart, and are in no number', async () => {
+    const at = (id: string, minute: number, ...folders: string[]) => mail(id, minute, S, { folders });
+    const a = await start({
+      has: [create('F', 'Firma'), create('G', 'Diğer')], also: [folder('ju', 'Spam', 'junk'), folder('tr', 'Çöp', 'trash')],
+      mails: [mail('m1', 1), at('j1', 2, 'ju'), at('t1', 3, 'tr'), mail('h1', 4), mail('h2', 5), mail('h3', 6)],
+    });
+    const notes = () => [...a.el.querySelectorAll<HTMLElement>('[data-preview-note]')].map((x) => [x.dataset['previewNote'], x.textContent]);
+    await a.edit('F');
+    await a.value(LIST, S);
+    await a.counted('Save: 4 in, 0 out');
+    expect(notes()).toEqual([['blocked', '2 more matches are in Spam or Trash and are not added.']]);
+    await a.press('[data-action="folder-close"]');
+    await a.press('[data-action="folder-discard"]');
+    await a.call('enqueueFolderOp', operation(place('G', 'h1', 'h2'), place('primary', 'h3')));
+    await a.edit('F');
+    await a.value(LIST, S);
+    await a.counted('Save: 1 in, 0 out');
+    expect(notes()).toEqual([['blocked', '2 more matches are in Spam or Trash and are not added.'], ['byHand', '3 messages were moved by hand and stay where they are.']]);
+    expect([a.head(), a.rows()]).toEqual(['1 message in the folder after saving, 0 now', [['m1', 'in']]]);
   }, TIMEOUT);
 
   it('7: the same value in the filter and under Except: refused at both', async () => {
