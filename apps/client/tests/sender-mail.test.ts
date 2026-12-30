@@ -23,10 +23,9 @@ async function mail(all: Record<string, [string | null, string?, string?]>, defi
   await d.store.upsertFolders('a', [folder('in', 'INBOX', 'inbox'), folder('ar', 'Arşiv', 'archive'), folder('ju', 'Spam', 'junk'), folder('tr', 'Çöp', 'trash')]);
   await d.store.setCursor('a', 'c0', '2026-12-29T09:00:00Z');
   await d.store.applyUserFolders([own('A', 1, definitions.A), own('B', 2, definitions.B), own('C', 3, definitions.C)]);
-  for (const [i, [id, [from, at = 'in', subject = `Konu ${id}`]]] of Object.entries(all).entries()) {
-    await d.store.upsertMessages('a', [message(id, iso(i), [at])]);
-    if (from !== null) await d.store.putEnvelopes([{ messageId: id, envelope: { sender: from, subject, snippet: '' }, participants: [{ role: 'from', address: from }] }]);
-  }
+  await d.store.upsertMessages('a', Object.entries(all).map(([id, [, at = 'in']], i) => message(id, iso(i), [at])));
+  await d.store.putEnvelopes(Object.entries(all).flatMap(([id, [from, , subject = `Konu ${id}`]]) =>
+    (from === null ? [] : [{ messageId: id, envelope: { sender: from, subject, snippet: '' }, participants: [{ role: 'from' as const, address: from }] }])));
   while ((await d.store.scanFolderChunk(100)).more);
   const into = readFilter(definitions.B ?? EMPTY)?.definition;
   if (!into) throw new Error('no filter');
@@ -83,4 +82,13 @@ describe('senderMail', () => {
     await d.put('primary', 'x');
     expect((await d.ask([S], { target: 'primary', source: 'A' })).senders[0]).toMatchObject({ messages: 3, elsewhere: 1, release: ['m2'] });
   });
+  it('two senders with 601 each by hand in A, one of each moved: what is let go keeps to the 1,000 messages of one operation, the newest first', async () => {
+    const T = 'can@baska.example';
+    const d = await mail({ s0: [S], t0: [T], ...Object.fromEntries(Array.from({ length: 1200 }, (_, i) => [`${i % 2 ? 't' : 's'}${i + 1}`, [i % 2 ? T : S] as [string]])) });
+    await d.put('A', ...Array.from({ length: 600 }, (_, i) => (i % 2 ? `t${i + 1}` : `s${i + 1}`)), 's0', 't0');
+    await d.put('A', ...Array.from({ length: 600 }, (_, i) => (i % 2 ? `t${i + 601}` : `s${i + 601}`)));
+    await d.put('B', 's0', 't0');
+    const { senders } = await d.ask([S, T], { source: 'A', moved: ['s0', 't0'] });
+    expect(senders.map((x) => [x.release.length, x.release[0], x.release.at(-1)])).toEqual([[499, 's1199', 's203'], [499, 't1200', 't204']]);
+  }, 30_000);
 });

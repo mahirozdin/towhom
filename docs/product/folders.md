@@ -102,7 +102,7 @@ The message moves at once. Then **one** panel asks about the next ones: at the l
 - **From a place that is no folder** (All Inbox, search): nothing is taken out of a folder by itself. Folders that also take the sender are shown with a box to take the sender out of them.
 - "Also goes to" names a folder whose filter names the sender. One whose condition holds for anybody, such as a subject, is not listed, nor is one that is paused.
 - **Not asked either [PROPOSED]:** when the target's filter is paused or was made with a newer version, and for more than 30 senders, because one operation holds 100 changes. From All Inbox to Primary the source is the one folder the messages lay in;
-  with several there is no question. Of one sender at most 1,000 messages are taken out of the source by hand in one operation, the newest first; the rest stays there.
+  with several there is no question. One operation holds at most 1,000 messages, the moved ones and those of all chosen senders together: what lies in the source by hand is taken out up to that number, the newest first; the rest stays there.
 - An archived message can go into a folder, not to Primary; that target is dim and names "Move to inbox", which is a real move.
 - Dropping where nothing would change does nothing. Later replies in a conversation do not follow a moved message.
 

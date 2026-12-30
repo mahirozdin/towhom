@@ -60,7 +60,7 @@ import {
   type FolderFilter, type FolderScanProgress, type HiddenMail, type InUserFolders, type MailPlace, type MailSpot, type PreviewChunk, type PreviewRow, type ScanChunk, type UserFolderQuery, PREVIEW_ROWS, asksForAttachments, filterChangedTx, folderFilter,
   PLACED, foldersOfMail, foldersOfMessage, foldersOfMessages, foldersOfPage, hasFilter, mailArrives, messagesInFolder, nextScanStep, previewOf, previewStep, scanProgress, unreadByFolder, userFolderPage, writeMatchesTx, writeScanStepTx,
 } from './folderMembers';
-import { type SenderMailAnswer, type SenderMailAsk, type SenderRow, type Writer, asksMore, asksToCc, countSender, mailOfSenders, writerOf, writers } from './senderMail';
+import { type SenderMailAnswer, type SenderMailAsk, type SenderRow, type Writer, asksMore, asksToCc, countSender, mailOfSenders, releasable, writerOf, writers } from './senderMail';
 import {
   type EnqueuedFolderOp, type FolderOp, type FolderOpOutcome, type FolderOpState, type Folders, type QueuedFolderOp, type SealedOp, type UndoneMessages, type UserFolderView,
   type FolderPatch,
@@ -1546,7 +1546,7 @@ export class LocalStore {
         };
       }));
       const senders = await Promise.all(ask.questions.map(async (q) => {
-        const n = countSender(q, ask, rows);
+        const n = countSender(q, ask, rows, releases);
         return { ...n, latest: await Promise.all(n.latest.map(async (messageId) => {
           const row = all.find((r) => r[2] === messageId);
           return { messageId, subject: (await envelope(Number(row?.[1]), messageId))?.subject ?? '', receivedAt: String(row?.[4]) };
@@ -1563,6 +1563,7 @@ export class LocalStore {
 
   /**
    * One step of the scan (sync/folderScan.ts): messages whose facts changed, else the next `limit` messages for the filters that
+      const releases = releasable(ask, rows);
    * have not seen them. Its place is stored, so it goes on after a restart; other calls get their turn between two steps.
    */
   scanFolderChunk(limit: number): Promise<ScanChunk> {
