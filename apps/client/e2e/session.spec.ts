@@ -5,7 +5,7 @@
 // sign-in, also with no connection; a second tab offers "Use here", and taking over moves the store and the text being
 // written to it, back and forth, without ending the session.
 import { expect } from '@playwright/test';
-import { ridesOutNetworkChange } from './network-change';
+import { ownReloadsEnded, ridesOutNetworkChange } from './network-change';
 import { test } from './own-profile';
 import { SessionBackend, asksAboutDraft, expectMail, signIn } from './session-support';
 
@@ -45,6 +45,7 @@ test('session: a second tab takes the mail and the unsaved text over, and gives 
   // Back to the first tab.
   await page.getByRole('button', { name: 'Use here', exact: true }).click();
   await expectMail(page);
+  expect(await ownReloadsEnded(second)).toEqual([]);
   await second.close();
   await page.reload();
   await expectMail(page);

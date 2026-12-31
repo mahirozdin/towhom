@@ -9,7 +9,8 @@
 // errors when the load is whole, and never of those of a page that was replaced. A test does not know of a load it did not
 // ask for and may read its errors before that load is over: `test`, Playwright's with such a `page`, waits for the load at
 // the end and fails with the errors that came with it. A spec that opens its own page wraps it with ridesOutNetworkChange
-// and awaits ownReloadsEnded before it checks the errors. (Electron serves app:// without the network.)
+// and expects no errors from ownReloadsEnded, which knows them without a listener too, before it checks its own.
+// (Electron serves app:// without the network.)
 import { test as base, type Frame, type Page, type Request } from '@playwright/test';
 
 const CHANGED = 'ERR_NETWORK_CHANGED';
@@ -89,21 +90,18 @@ export function ridesOutNetworkChange(page: Page): Page {
   const goto = page.goto.bind(page);
   const reload = page.reload.bind(page);
   const on = page.on.bind(page) as (event: string, listener: (...args: never[]) => void) => Page;
-  /** Errors of whole pages that a load the test did not ask for brought, as its listeners were told. */
+  /** Errors of whole pages that a load the test did not ask for brought, whether or not the test listens. */
   const unasked: string[] = [];
   page.on = ((event: string, listener: (e: Error) => void) => on(event, event !== 'pageerror' ? listener : (e: Error) => {
     if (held === null) listener(e);
-    else {
-      const own = repair !== null;
-      held.push(() => {
-        if (own && !page.isClosed()) unasked.push(e.message);
-        listener(e);
-      });
-    }
+    else held.push(() => { listener(e); });
   })) as Page['on'];
   /** Loads the test asked for and that still run: they look after themselves. */
   let asked = 0;
   let repair: Promise<void> | null = null;
+  on('pageerror', (e: Error) => {
+    if (repair !== null) held?.push(() => { if (!page.isClosed()) unasked.push(e.message); });
+  });
   const ask = async <T>(load: () => Promise<T>): Promise<T> => {
     asked += 1;
     try {

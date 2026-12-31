@@ -111,7 +111,7 @@ marked, colour codes are removed; P17.30, P17.34); the `@timing` scenarios then 
 A new Docker network on the host makes Chromium cancel requests in flight (`ERR_NETWORK_CHANGED`); specs take `test` from
 [network-change.ts](../../apps/client/e2e/network-change.ts), which loads the page again for that error only, also when the
 page itself had started the load (back from the sign-in); what the lost page threw does not reach the test, and what the page loaded in its place threw fails the test, also when
-its error check came first (P24.11). A visual baseline of the app waits with `settled` until the screen shows what the fake server holds. Measured 2026-12-22 in two groups:
+its error check came first or it has no `pageerror` listener (P24.11). A visual baseline of the app waits with `settled` until the screen shows what the fake server holds. Measured 2026-12-22 in two groups:
 `app corpus surfaces selfhost` 308 s, `bench selfhost` 450 s.
 
 Wired in P4.05 ([infra/smoke/run.sh](../../infra/smoke/run.sh), about 25 s): build `towhom-api` → start it with the

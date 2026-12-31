@@ -730,6 +730,7 @@ for (const [locale, theme] of [['en-GB', 'light'], ['tr-TR', 'dark']] as const) 
     await other.goto('/');
     await expect(other.locator('[data-start="elsewhere"]')).toBeVisible();
     expect(await serious(other)).toEqual([]);
+    expect(await ownReloadsEnded(other)).toEqual([]);
     await ownReloadsEnded(page);
     expect(errors).toEqual([]);
     await context.close();
@@ -745,6 +746,7 @@ for (const [browserLocale, lang] of [['tr-TR', 'tr'], ['en-GB', 'en'], ['de-DE',
     await expect(page.locator('html')).toHaveAttribute('lang', lang);
     await expect(page.locator('html')).toHaveAttribute('dir', 'ltr');
     expect(await serious(page)).toEqual([]);
+    expect(await ownReloadsEnded(page)).toEqual([]);
     await context.close();
   });
 }
@@ -1007,6 +1009,7 @@ test('Snooze on the day of a clock change says the time that counts (P22.04)', a
   await expect(page.locator('[data-reminder-result]')).toHaveText(/Sunday, March 28, 2027 at 3:30.AM/);
   await page.locator('[data-action="reminder-custom"]').click();
   await expect.poll(() => page.evaluate(() => (globalThis as unknown as { __towhomE2E: { reminders: string[] } }).__towhomE2E.reminders)).toEqual(['snooze 2027-03-28T01:30:00.000Z']);
+  expect(await ownReloadsEnded(page)).toEqual([]);
   await context.close();
 });
 

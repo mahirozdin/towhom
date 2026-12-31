@@ -14,7 +14,7 @@ import { ownReloadsEnded, providePage, ridesOutNetworkChange } from '../e2e/netw
  * still in flight at the load event; what the old page still throws before this one is there, and what this one throws. */
 type Load = { failed?: string[]; throws?: string; late?: string; before?: string; error?: string };
 
-function fakePage(loads: Load[]) {
+function fakePage(loads: Load[], listens = true) {
   const page = new EventEmitter();
   const urls: string[] = [];
   let afterLoad: (() => void) | null = null;
@@ -48,7 +48,7 @@ function fakePage(loads: Load[]) {
   const loses = (errorText: string, resourceType = 'script', url = '/m.js') =>
     page.emit('requestfailed', { resourceType: () => resourceType, url: () => url, failure: () => ({ errorText }) });
   const errors: string[] = [];
-  wrapped.on('pageerror', (e) => errors.push(e.message));
+  if (listens) wrapped.on('pageerror', (e) => errors.push(e.message));
   return { page: wrapped, urls, emitter: page, idle, loses, throws, errors };
 }
 const CHANGED = 'net::ERR_NETWORK_CHANGED';
@@ -205,5 +205,20 @@ describe('ridesOutNetworkChange', () => {
     await run([{}, { failed: [CHANGED], error: 'of a lost page' }, {}], ({ loses }) => { loses(CHANGED); });
     // errors outside such a reload are for the checks of the test alone
     await run([{ error: 'of the load asked for' }], ({ throws }) => { throws('later'); });
+  });
+
+  // Review of P24, r1: session.spec.ts has no listener, so nothing kept what the page loaded again threw
+  it('fails a test without a listener of its own, and names each error once with two listeners', async () => {
+    const silent = fakePage([{}, { failed: [CHANGED], error: 'of a lost page' }, { error: 'of the whole page' }], false);
+    await expect(providePage(silent.page, async (page) => {
+      await page.goto('/a');
+      silent.loses(CHANGED);
+      await settle();
+    })).rejects.toThrow(/threw: of the whole page$/);
+    const two = fakePage([{}, { error: 'of the whole page' }]);
+    two.page.on('pageerror', () => undefined);
+    await two.page.goto('/a');
+    two.loses(CHANGED);
+    expect(await ownReloadsEnded(two.page)).toEqual(['of the whole page']);
   });
 });
