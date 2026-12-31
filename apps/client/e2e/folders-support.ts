@@ -237,7 +237,7 @@ export const SCENARIOS: Scenario[] = [
       const errors = await open(page, url('?folders=1'));
       await page.locator('[data-action="folder-new"]').focus();
       await page.keyboard.press('Enter');
-      await expect(page.locator('#folder-name')).toBeFocused();
+      await expect(page.locator('.folder-editor #folder-name')).toBeFocused();
       await page.keyboard.type('Example'); // 1
       await expect(page.locator('[data-suggestion="domain"]')).toBeAttached();
       await page.keyboard.press('Tab'); // 2

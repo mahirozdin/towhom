@@ -6,7 +6,7 @@
 // chooses. Its own chunk of the mail area.
 // P25.09: on the folder's page it stands in the place of the filter line and the list (`frame` 'place'), without the name. "Widen" takes
 // the same unsaved state into the dialog, "Shrink" brings it back. When the user goes to another list, unsaved changes ask first.
-import { type FocusEvent, type FormEvent, type KeyboardEvent, type MouseEvent, useEffect, useId, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react';
+import { type FocusEvent, type FormEvent, type KeyboardEvent, type MouseEvent, type RefObject, useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal, flushSync } from 'react-dom';
 import { newDraftId } from '../../composer/draftId';
 import { currentAppearance, rowHeight, subscribeAppearance } from '../../design/appearance';
@@ -35,6 +35,7 @@ import { useFolderPreview } from './folderPreview';
 import { amount, counted } from './counts';
 import { PinSwap } from './PinSwap';
 import { PreviewCount, PreviewPane } from './PreviewPane';
+import type { Caret } from './lazyPart';
 import { nameProblem, refusalText } from './refusals';
 import { suggestDomain } from './suggest';
 import type { PinWish } from './usePins';
@@ -50,6 +51,8 @@ export interface FilterEditorProps {
   folder: UserFolderView | null;
   /** The folder it was opened for; null: a new one. */
   opened: UserFolderView | null;
+  /** What was typed as the name of a new folder before the editor was there, and where the caret was (P26.12). */
+  typed?: { readonly name: string; readonly caret: RefObject<Caret | null> } | undefined;
   /** The saved filters of this folder that wait for the user's answer. */
   kept: readonly QueuedFolderOp[];
   /** The pinned folders in the order of their pins. */
@@ -110,7 +113,7 @@ function start(now: string | undefined, edits: readonly { readonly base: string;
 
 type Failure = { readonly kind: 'refused'; readonly code: FolderRefusal } | { readonly kind: 'busy'; readonly id: string } | { readonly kind: 'conflict' | 'full' | 'big' };
 
-export function FilterEditor({ store, source, folder, opened, kept, pins, onPin, accounts, version, change, onSaved, onRemove, onClose, frame = 'dialog', slot = null, onFrame, onReturn, onMessage }: FilterEditorProps) {
+export function FilterEditor({ store, source, folder, opened, typed: early, kept, pins, onPin, accounts, version, change, onSaved, onRemove, onClose, frame = 'dialog', slot = null, onFrame, onReturn, onMessage }: FilterEditorProps) {
   const t = useT();
   const id = useId();
   const phone = usePhone();
@@ -127,7 +130,7 @@ export function FilterEditor({ store, source, folder, opened, kept, pins, onPin,
   const [answers, setAnswers] = useState<readonly string[]>(() => kept.map((q) => q.id));
   const [draft, dispatch] = useReducer(changeDraft, first.draft);
   const [conflicts, setConflicts] = useState(first.conflicts);
-  const [fields, setFields] = useState<FolderFields>(() => (opened ? { name: opened.name, icon: opened.icon, color: opened.color } : NEW_FOLDER));
+  const [fields, setFields] = useState<FolderFields>(() => (opened ? { name: opened.name, icon: opened.icon, color: opened.color } : { ...NEW_FOLDER, name: early?.name ?? '' }));
   const [look, setLook] = useState(false);
   const [wrongName, setWrongName] = useState<string | null>(null);
   const [problem, setProblem] = useState<DraftProblem | null>(null);
@@ -143,6 +146,11 @@ export function FilterEditor({ store, source, folder, opened, kept, pins, onPin,
   const panel = useRef<HTMLFormElement>(null);
   const closer = useRef<HTMLButtonElement>(null);
   const busy = useRef(false);
+  const nameField = useRef<HTMLInputElement>(null);
+  const earlyCaret = early?.caret;
+  useLayoutEffect(() => { // after the dialog gave the field the focus
+    if (earlyCaret?.current) nameField.current?.setSelectionRange(...earlyCaret.current);
+  }, [earlyCaret]);
   useEffect(() => {
     let live = true;
     void source.offer().then((o) => { if (live) setOffer(o); }, () => undefined);
@@ -454,7 +462,7 @@ export function FilterEditor({ store, source, folder, opened, kept, pins, onPin,
               </button>
               <Field label={t('folders.form.name')} id="folder-name" error={wrongName}>
                 {(input) => (
-                  <input {...input} className="input" type="text" dir="auto" autoComplete="off" {...(isNew ? { 'data-autofocus': '' } : {})} value={fields.name} onChange={(e) => {
+                  <input {...input} ref={nameField} className="input" type="text" dir="auto" autoComplete="off" {...(isNew ? { 'data-autofocus': '' } : {})} value={fields.name} onChange={(e) => {
                     setFields({ ...fields, name: e.currentTarget.value });
                     setWrongName(null);
                   }} />

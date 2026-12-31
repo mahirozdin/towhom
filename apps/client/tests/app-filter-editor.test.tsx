@@ -78,7 +78,7 @@ describe('a new folder', () => {
   it('1: the first suggestion: the domain is in the request, and the folder opens with its mail', async () => {
     const a = await start({ mails: [mail('m1', 1), mail('m2', 2, 'b@mail.firma.example'), mail('m3', 3, B)] });
     await a.press('[data-action="folder-new"]');
-    await a.shown('#folder-name');
+    await a.shown('.folder-editor #folder-name');
     expect(document.activeElement?.id).toBe('folder-name');
     await a.type('#folder-name', 'Firma');
     await a.shown('[data-suggestion="domain"]');
@@ -101,7 +101,7 @@ describe('a new folder', () => {
   it('6: a public domain is accepted, with the hint that it takes mail from everyone there; a company domain has no such hint', async () => {
     const a = await start({ mails: [mail('m1', 1, 'veli@gmail.com'), mail('m2', 2)] });
     await a.press('[data-action="folder-new"]');
-    await a.shown('#folder-name');
+    await a.shown('.folder-editor #folder-name');
     await a.type('#folder-name', 'Aile');
     const hints = () => [...a.el.querySelectorAll(`${LIST} .filter-hint`)].map((x) => x.textContent);
     await a.value(LIST, 'firma.example');
@@ -141,7 +141,7 @@ describe('a new folder', () => {
     a.box.deliver(mail('m3', 3), mail('m4', 4));
     await a.online();
     await a.press('[data-action="folder-new"]');
-    await a.shown('#folder-name');
+    await a.shown('.folder-editor #folder-name');
     await a.type('#folder-name', 'Firma');
     await a.shown('[data-suggestion="domain"]');
     await a.press('[data-suggestion="domain"]');
@@ -278,7 +278,7 @@ describe('a folder that is there', () => {
   it('14: in a new folder the row goes, and the next one has the focus; a listed address leaves the list', async () => {
     const a = await start({ mails: [mail('m1', 1), mail('m2', 2, M), mail('m3', 3, B)] });
     await a.press('[data-action="folder-new"]');
-    await a.shown('#folder-name');
+    await a.shown('.folder-editor #folder-name');
     await a.value(LIST, `${S}, ${M}, ${B}`);
     await a.sees('rows', () => a.rows().length === 3);
     const refuse = a.q('.preview-row[data-message-id="m2"] [data-action="refuse-sender"]');

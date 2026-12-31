@@ -1,6 +1,6 @@
 # Verification
 
-> Last updated: 2026-12-31 — P24.11, P25.09, P25.08, P25.07, P25.02, P24.08, P23.09, P23.04, P22.33, P23.05, P23.01, P22.26, P22.24, P20, P22.11, P22.09, P22.08, P17.37, P21.01, P20.13, P20.03, P17.26, P17.36, P17.35, P17.34, P17.31, P17.30, P16.29, P17.12, P16.23, P14.25, P17.03, P17.06, P17.05, P17.02, P17.01, P16.10, P14.12, P12.09, P16.01
+> Last updated: 2026-12-31 — P26.12, P24.11, P25.09, P25.08, P25.07, P25.02, P24.08, P23.09, P23.04, P22.33, P23.05, P23.01, P22.26, P22.24, P20, P22.11, P22.09, P22.08, P17.37, P21.01, P20.13, P20.03, P17.26, P17.36, P17.35, P17.34, P17.31, P17.30, P16.29, P17.12, P16.23, P14.25, P17.03, P17.06, P17.05, P17.02, P17.01, P16.10, P14.12, P12.09, P16.01
 > Source: project system ([ADR-0016](../adr/0016-project-system.md), [ADR-0018](../adr/0018-ci-self-hosted-manual-local-merge-gate.md)) · Owner of: verification layers K1–K4, the merge gate, the run test and the status of every machine-enforced gate
 
 A rule that only a document states is a wish; a gate enforces it. Every invariant in [AGENTS.md](../../AGENTS.md)
@@ -129,7 +129,7 @@ backend-up run executes every spec in `apps/client/e2e/`: since P6.10 also
 Electron shell (its own `app://` test build, a virtual X display on Linux; the fake provider answers `/v1/*` through
 Playwright request routing until the backend serves sync and actions). Since P22.08 also `overflow.spec.ts` (nothing sticks out at ten
 widths, about 5 min), `states.spec.ts` (axe on every state and, at 390 px, on every screen) and `design-visual.spec.ts` (65 baselines of
-the shipped app; `--update-snapshots` only for a wanted change, with the reason in the commit). Since P11.05 the flow also runs the reader corpus
+the shipped app; `--update-snapshots` only for a wanted change, with the reason in the commit), since P26.12 `new-folder-built.spec.ts` (what is typed right after "+"; it builds the app itself, because the development server shows a chunk at another moment). Since P11.05 the flow also runs the reader corpus
 gate (`apps/client/playwright.corpus.config.ts`, [tests/html-corpus/](../../tests/html-corpus/README.md)): golden-corpus
 structure + visual regression and the escape probes with their controls in Chromium, Firefox, WebKit and the Electron
 shell (Firefox/WebKit are installed into the shared Playwright cache when missing; WebKit's missing host libraries come

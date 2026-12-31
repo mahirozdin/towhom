@@ -44,6 +44,7 @@ const COMMAND_LABEL: Readonly<Record<Exclude<CommandId, PinnedCommand>, MessageK
   'nav.drafts': 'commands.cmd.drafts',
   'settings.open': 'commands.cmd.settings',
   'filter.allAccounts': 'commands.cmd.allAccounts',
+  'folders.new': 'folders.new',
   'shortcuts.open': 'commands.cmd.shortcuts',
 };
 

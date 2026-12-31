@@ -178,7 +178,7 @@ describe('the filter on the page', () => {
     await a.press('[data-action="folder-new"]');
     await a.shown('[role="alertdialog"]');
     await a.press('[data-action="folder-discard"]');
-    await a.shown('#folder-name');
+    await a.shown('.folder-editor #folder-name');
     expect([a.q('.folder-editor h2')?.textContent, a.q('.filter-place')]).toEqual(['New folder', null]);
     await a.press('[data-action="folder-cancel"]');
     await a.edit();

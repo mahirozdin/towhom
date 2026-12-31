@@ -358,7 +358,7 @@ describe('the box in the editor', () => {
   const text = (a: Awaited<ReturnType<typeof start>>) => box(a)?.closest('label')?.textContent;
   const add = async (a: Awaited<ReturnType<typeof start>>, name: string) => {
     await a.press('[data-action="folder-new"]');
-    await a.shown('#folder-name');
+    await a.shown('.folder-editor #folder-name');
     await a.type('#folder-name', name);
   };
   const edit = async (a: Awaited<ReturnType<typeof start>>, id: string) => {

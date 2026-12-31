@@ -506,6 +506,8 @@
   "folders.title": "Folders",
   "folders.badge": "Folder",
   "folders.new": "New folder",
+  "folders.opening": "Opening…",
+  "folders.opening.failed": "This part could not be loaded. Check the connection and try again.",
   "folders.lives": "Folders exist only in ToWhom. The folders in your accounts don't change.",
   "folders.more": "More actions for {folder}",
   "folders.unreadPartial": "at least {count} unread",

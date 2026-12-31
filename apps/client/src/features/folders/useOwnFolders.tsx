@@ -5,7 +5,8 @@
 // P25.09: one editor at a time. On the folder's page it stands in the list pane (`slot`), or as a dialog after "Widen" and where one
 // pane is all there is; what the user asks for next waits until its unsaved changes were answered. The list of changes takes
 // operations back, and says what that did; when it is closed by then, a notice does.
-import { type ReactNode, Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+// P26.12: from the press that opens one of the two until it has the focus, a letter is no command (`opening`).
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import type { FolderHistoryItem } from '../../generated/api';
 import { useT } from '../../i18n/I18nProvider';
@@ -18,14 +19,15 @@ import type { TreeFolder } from './FolderList';
 import type { FolderCommands } from './folderMenu';
 import type { FilterAccount } from './FilterCards';
 import { DeleteFolder, FolderNameForm } from './FolderNameForm';
+import { type Caret, OpeningPart, lazyPart, useLazyPart } from './lazyPart';
 import { pinnedOf, usePins } from './usePins';
 import { type FolderNotice, failureText, undoneText } from './refusals';
 
-const loadEditor = () => import('./FilterEditor');
-/** The filter editor (P25.08): its own chunk, fetched once the folders are on screen. */
-const FilterEditor = lazy(() => loadEditor().then((m) => ({ default: m.FilterEditor })));
-const loadChanges = () => import('./FolderChanges');
-const FolderChanges = lazy(() => loadChanges().then((m) => ({ default: m.FolderChanges })));
+/** The filter editor (P25.08) and the list of changes: their own chunks, fetched once the folders are on screen. */
+const editorPart = lazyPart(() => import('./FilterEditor').then((m) => m.FilterEditor));
+const changesPart = lazyPart(() => import('./FolderChanges').then((m) => m.FolderChanges));
+/** Where one of them has the focus. */
+const PARTS = '.folder-editor, .filter-place, .folder-changes';
 
 export interface OwnFoldersOptions {
   /** Omitted = the server keeps no folders: there is no list, no command and no request. */
@@ -61,6 +63,8 @@ export interface OwnFolders {
   /** Reads list and numbers, without what the snoozes hide; what it answers shows them, together with other numbers. Never rejects. */
   read(hidden: HiddenMail): Promise<() => void>;
   dialog: ReactNode;
+  /** The editor or the list of changes was asked for and does not have the focus yet: a single key is no command. */
+  opening(): boolean;
   /** All messages of the open folder, while `counted`. */
   count: number | null;
   /** This session forgets what was scanned (a public computer). */
@@ -78,8 +82,8 @@ export interface OwnFolders {
   lasting: boolean;
 }
 
-/** `folder` null: a new one. `kept`: its saved filters that wait for the user's answer. */
-interface Editor { turn: number; folder: UserFolderView | null; kept: readonly QueuedFolderOp[]; place: boolean; wide: boolean }
+/** `folder` null: a new one, `name` as typed before the editor was there (`composing`: in the middle of a letter). `kept`: its saved filters that wait for the user's answer. */
+interface Editor { turn: number; name: string; composing: boolean; folder: UserFolderView | null; kept: readonly QueuedFolderOp[]; place: boolean; wide: boolean }
 interface Asking { kind: 'rename' | 'look'; folder: UserFolderView }
 /** The question before a folder is deleted; it can stand over the editor. */
 interface Deleting { folder: UserFolderView; count: number | null; partial: boolean }
@@ -176,14 +180,29 @@ export function useOwnFolders(o: OwnFoldersOptions): OwnFolders {
     setDeleting({ folder, count, partial: scanning(folder) !== null });
   };
   const editors = useRef(0);
-  const open = (e: Omit<Editor, 'turn' | 'wide'>) => {
-    const made = { ...e, turn: ++editors.current, wide: false };
+  const caret = useRef<Caret | null>(null);
+  /** Since the press: `asked` until a part has the focus, `reading` while what it opens with is read. */
+  const press = useRef({ asked: false, reading: 0 });
+  useEffect(() => {
+    const onFocus = (e: FocusEvent) => {
+      if (e.target instanceof Element && e.target.closest(PARTS)) press.current.asked = false;
+    };
+    document.addEventListener('focusin', onFocus);
+    return () => document.removeEventListener('focusin', onFocus);
+  }, []);
+  const open = (e: Pick<Editor, 'folder' | 'kept' | 'place'>) => {
+    press.current.asked = true;
+    caret.current = null;
+    const made = { ...e, turn: ++editors.current, wide: false, name: '', composing: false };
     if (editor === null) setEditor(made);
     else if (editor.folder !== null && editor.folder.folderId === e.folder?.folderId) setEditor({ ...editor, wide: !e.place }); // the same filter: in the other frame
     else setNext(made);
   };
   const openFilter = async (folder: UserFolderView, place: boolean) => {
+    press.current.asked = true;
+    press.current.reading += 1;
     const kept = folder.conflicts.length === 0 ? [] : (await store.call('listFolderOps').catch(() => [])).filter((q) => folder.conflicts.includes(q.id));
+    press.current.reading -= 1;
     open({ folder, kept, place });
   };
   const closeEditor = () => {
@@ -251,6 +270,7 @@ export function useOwnFolders(o: OwnFoldersOptions): OwnFolders {
     movePin: (folder, place) => now.current.pins.move(folder, place),
     ...(pausable ? { pause: (folder: UserFolderView) => void now.current.pause(folder).catch(nothing) } : {}),
     ...(history ? { changes: (folder: UserFolderView) => {
+      press.current.asked = true;
       setSaid(null);
       setChangesOf(folder);
     } } : {}),
@@ -259,39 +279,47 @@ export function useOwnFolders(o: OwnFoldersOptions): OwnFolders {
   const close = () => setAsking(null);
   const hasList = list !== null;
   useEffect(() => {
-    if (hasList) for (const load of [loadEditor, loadChanges]) void load().catch(nothing); // they open at once, and without a connection
+    if (hasList) for (const part of [editorPart, changesPart]) part.load(); // they open at once, and without a connection
   }, [hasList]);
   const folderOf = (f: UserFolderView | null | undefined) => list?.find((x) => x.folderId === f?.folderId) ?? null;
   const edited = folderOf(editor?.folder);
   const here = editor !== null && editor.folder?.folderId === o.currentId;
   const frame = next !== null ? 'away' : !editor?.place || editor.wide || !o.inPlace ? 'dialog' : here && edited !== null ? 'place' : 'away';
   const shownChanges = folderOf(changesOf);
+  const loadedEditor = useLazyPart(editorPart, editor !== null);
+  const loadedChanges = useLazyPart(changesPart, shownChanges !== null);
+  const FilterEditor = editor?.composing ? null : loadedEditor.part;
+  const FolderChanges = loadedChanges.part;
+  const opening = () => press.current.asked && (press.current.reading > 0 || editor !== null || shownChanges !== null);
   const dialog = !source ? null : (
     <>
-      {editor === null ? null : (
-        <Suspense>
-          <FilterEditor key={editor.turn} store={store} source={source} opened={editor.folder} folder={edited} kept={editor.kept} pins={pinnedOf(list ?? [])} onPin={pins.set} accounts={o.accounts}
-            version={numbers} change={change} onSaved={() => {
-              void readList(source).then((show) => show(), nothing);
-              o.onChanged();
-            }} onRemove={(folder) => void askDelete(folder)} onClose={(made) => {
-              closeEditor();
-              if (made !== undefined) o.onOpen(made);
-            }} frame={frame} slot={slot} onFrame={editor.place && o.inPlace ? (wide) => setEditor({ ...editor, wide }) : undefined}
-            onReturn={() => {
-              setNext(null);
-              if (editor.folder && !here) o.onOpen(editor.folder.folderId);
-            }} onMessage={o.onMessage} />
-        </Suspense>
+      {editor === null ? null : FilterEditor === null ? (
+        <OpeningPart key={editor.turn} title={t(editor.folder === null ? 'folders.new' : 'folders.edit')} failed={loadedEditor.failed} onRetry={editorPart.load} onClose={closeEditor} frame={frame} slot={slot}
+          {...(editor.folder === null ? { name: {
+            value: editor.name, caret, onChange: (name) => setEditor((e) => e && { ...e, name }), onComposing: (composing, name) => setEditor((e) => e && { ...e, name, composing }),
+          } } : {})} />
+      ) : (
+        <FilterEditor key={editor.turn} typed={{ name: editor.name, caret }} store={store} source={source} opened={editor.folder} folder={edited} kept={editor.kept} pins={pinnedOf(list ?? [])} onPin={pins.set} accounts={o.accounts}
+          version={numbers} change={change} onSaved={() => {
+            void readList(source).then((show) => show(), nothing);
+            o.onChanged();
+          }} onRemove={(folder) => void askDelete(folder)} onClose={(made) => {
+            closeEditor();
+            if (made !== undefined) o.onOpen(made);
+          }} frame={frame} slot={slot} onFrame={editor.place && o.inPlace ? (wide) => setEditor({ ...editor, wide }) : undefined}
+          onReturn={() => {
+            setNext(null);
+            if (editor.folder && !here) o.onOpen(editor.folder.folderId);
+          }} onMessage={o.onMessage} />
       )}
       {asking === null ? null : (
         <FolderNameForm mode={asking.kind} initial={asking.folder} onClose={close}
           onSave={({ name, icon, color }) => set(asking.folder, asking.kind === 'rename' ? { name } : { icon, color })} />
       )}
-      {shownChanges === null || !history ? null : (
-        <Suspense>
-          <FolderChanges folder={shownChanges} history={history} days={offer?.history_days ?? null} said={said} onUndo={(item) => undoChange(shownChanges, item)} onClose={() => setChangesOf(null)} />
-        </Suspense>
+      {shownChanges === null || !history ? null : FolderChanges === null ? (
+        <OpeningPart title={t('folders.changes.title', { folder: shownChanges.name })} failed={loadedChanges.failed} onRetry={changesPart.load} onClose={() => setChangesOf(null)} />
+      ) : (
+        <FolderChanges folder={shownChanges} history={history} days={offer?.history_days ?? null} said={said} onUndo={(item) => undoChange(shownChanges, item)} onClose={() => setChangesOf(null)} />
       )}
       {deleting === null ? null : (
         <DeleteFolder name={deleting.folder.name} count={deleting.count} partial={deleting.partial} onDelete={() => void remove(deleting.folder).catch(nothing)} onClose={() => setDeleting(null)} />
@@ -300,7 +328,7 @@ export function useOwnFolders(o: OwnFoldersOptions): OwnFolders {
     </>
   );
   return {
-    list, items, scanning, commands, read, dialog, turn, movable: offer?.changes.includes('place') === true, lasting: (['add', 'close', 'pin'] as const).every((c) => offer?.changes.includes(c) === true), slot: setSlot, editing: frame === 'place', temporary: source?.temporary ?? false,
+    list, items, scanning, commands, read, dialog, opening, turn, movable: offer?.changes.includes('place') === true, lasting: (['add', 'close', 'pin'] as const).every((c) => offer?.changes.includes(c) === true), slot: setSlot, editing: frame === 'place', temporary: source?.temporary ?? false,
     count: numbers.count !== null && numbers.count.folder === o.currentId ? numbers.count.n : null, editHere: (folder) => void openFilter(folder, true),
   };
 }

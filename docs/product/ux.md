@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-31 — P24.09, P26.09, P26.08, P26.07, P26.06, P26.04, P26.03, P26.02, P25.09, P25.08, P25.07, P24.08, P24.07, P24.06, P24.05, P24.04, P24.02, P24.00, P22.47, P22.46, P22.44, P22.43, P22.41, P22.40, P22.38, P23.06, P22.37, P22.36, P22.35, P22.34, P22.33, P22.32, P22.31, P22.30, P22.22, P20.26, P22.21, P22.20, P22.19, P22.18, P22.17, P22.16, P22.15, P22.13, P22.12, P22.10, P20.25, P22.08, P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
+> Last updated: 2026-12-31 — P26.12, P24.09, P26.09, P26.08, P26.07, P26.06, P26.04, P26.03, P26.02, P25.09, P25.08, P25.07, P24.08, P24.07, P24.06, P24.05, P24.04, P24.02, P24.00, P22.47, P22.46, P22.44, P22.43, P22.41, P22.40, P22.38, P23.06, P22.37, P22.36, P22.35, P22.34, P22.33, P22.32, P22.31, P22.30, P22.22, P20.26, P22.21, P22.20, P22.19, P22.18, P22.17, P22.16, P22.15, P22.13, P22.12, P22.10, P20.25, P22.08, P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -200,6 +200,7 @@ button. Locked by `apps/client/tests/commands.test.ts` and `apps/client/tests/co
 | Needs review (a server that sorts mail) | `Shift+R` |
 | Open settings (P22.02) | `Mod+,`; none in a browser on a Mac, which keeps it |
 | Make this move permanent (P26.07) | none, in the palette while the panel after a move asks; it puts the focus on the chosen answer |
+| New folder (P26.12) | none, in the palette; what "+" beside "Folders" does. Not there on a server without folders |
 | All Inbox, Drafts, Important, all mailboxes | none, in the palette |
 
 - **Layouts.** A symbol is the character typed, without the Shift, AltGr or Option that typed it, so on Turkish Q `/`
@@ -219,7 +220,7 @@ button. Locked by `apps/client/tests/commands.test.ts` and `apps/client/tests/co
   In Drafts they go to a row and `O` opens it. In Scheduled and Not sent they go to a row; there is nothing to open, so the hint
   of the empty reader does not name `O`.
 - **Writing.** The composer opens with the focus in it (an answer: in the text), so the next letter is text; an answer opens at
-  once, also while its original is still being read ([below](#compose)). Until its field has the focus no single key is a command (P22.15). No key
+  once, also while its original is still being read ([below](#compose)). Until its field has the focus no single key is a command (P22.15); the same from "+" beside "Folders" to the name field (P26.12). No key
   changes a message that the composer covers ([Compose](#compose) says what each key does beside one). `Mod+Enter` is the Send button, with its review and undo, and does nothing elsewhere.
 - Keys also work while the focus is in the message text (`ReaderFrame.tsx` hands them to the app).
 - **Move (P22.02):** `V`, the palette or the button of the action bar open one menu (`features/mail/MoveMenu.tsx`) with the

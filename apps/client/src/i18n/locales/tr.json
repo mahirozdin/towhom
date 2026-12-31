@@ -506,6 +506,8 @@
   "folders.title": "Klasörler",
   "folders.badge": "Klasör",
   "folders.new": "Yeni klasör",
+  "folders.opening": "Açılıyor…",
+  "folders.opening.failed": "Bu bölüm yüklenemedi. Bağlantıyı kontrol edip yeniden deneyin.",
   "folders.lives": "Klasörler yalnız ToWhom'da durur. Hesaplarınızdaki klasörler değişmez.",
   "folders.more": "{folder} klasörü için diğer işlemler",
   "folders.unreadPartial": "en az {count} okunmamış",

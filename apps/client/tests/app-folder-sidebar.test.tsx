@@ -2,13 +2,32 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // P25.07 through the real <App/> (docs/development/folders/p25-folders-and-filters.md "Folders in the sidebar"): the user makes, names,
 // orders, deletes and opens folders in the sidebar, over a fake server that keeps them, with and without a connection.
+// P26.12: from the press on "+" until the editor is there every letter goes into the name; its chunk comes late or not at all here.
+// What the built app does at this moment is in e2e/new-folder-built.spec.ts.
 import { act } from 'react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type * as LazyPartModule from '../src/features/folders/lazyPart';
+import type { LazyPart } from '../src/features/folders/lazyPart';
 import type { MailStoreCaller } from '../src/store/mailbox';
 import type { FolderOp } from '../src/store/userFolders';
 import { ACC, ORG, type Mail, type Net, type SignInOptions, cleanUpApps, connectivity, mailbox, openApp, signedIn, unmount } from './app-support';
 import { FakeFolderServer, add, apiError, filterOf, folderRoutes, operation, place } from './folder-support';
 import { folder } from './store-support';
+
+/** The chunks of the editor and of the changes: each `load` waits for `chunks.before`. `renew`: neither was ever loaded. */
+const chunks = vi.hoisted(() => ({ before: (): Promise<unknown> => Promise.resolve(), renew: [] as (() => void)[] }));
+vi.mock('../src/features/folders/lazyPart', async (importOriginal) => {
+  const real = await importOriginal<typeof LazyPartModule>();
+  return {
+    ...real,
+    lazyPart: <P,>(bring: Parameters<typeof real.lazyPart<P>>[0]): LazyPart<P> => {
+      const make = () => real.lazyPart<P>(() => chunks.before().then(bring));
+      let part = make();
+      chunks.renew.push(() => { part = make(); });
+      return { load: () => part.load(), state: () => part.state(), subscribe: (changed) => part.subscribe(changed) };
+    },
+  };
+});
 
 cleanUpApps();
 afterEach(() => {
@@ -64,7 +83,7 @@ async function start(o: SignInOptions & { has?: FolderOp[]; mails?: Mail[]; prep
     /** "+": the editor of a new folder, which is a chunk of its own. */
     async add() {
       await b.press('[data-action="folder-new"]');
-      await app.shown('#folder-name');
+      await app.shown('.folder-editor #folder-name');
     },
     async remove(id: string) {
       await app.menu(id, 'delete');
@@ -621,4 +640,172 @@ describe('the list and the numbers of a folder', () => {
       expect(a.q('[data-notice="folder"] [role="status"]')).not.toBeNull();
     }, TIMEOUT);
   });
+});
+
+describe('the editor and the changes before their chunk is there (P26.12)', () => {
+  let arrive: () => void;
+  let fail: () => void;
+  /** The next chunk waits until `arrive` or `fail`. */
+  const hold = () => {
+    const wait = new Promise<void>((resolve, reject) => {
+      arrive = resolve;
+      fail = () => reject(new TypeError('Failed to fetch dynamically imported module'));
+    });
+    chunks.before = () => wait;
+  };
+  beforeEach(() => {
+    for (const renew of chunks.renew) renew();
+    hold();
+  });
+  afterEach(() => { chunks.before = () => Promise.resolve(); });
+
+  const begin = async (o: Parameters<typeof start>[0] = {}) => {
+    const a = await start({ mails: [mail('m1', 1), mail('m2', 2)], ...o });
+    await a.lists('m2', 'm1');
+    return Object.assign(a, {
+      async key(key: string) {
+        const code = /^[a-z]$/i.test(key) ? `Key${key.toUpperCase()}` : '';
+        await act(async () => { (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent('keydown', { key, code, bubbles: true, cancelable: true })); });
+        await a.settle();
+      },
+      name: () => a.q<HTMLInputElement>('#folder-name'),
+      dialogs: () => [...a.el.querySelectorAll('[role="dialog"] h2')].map((x) => x.textContent),
+      later: (what: () => void) => act(async () => what()),
+      acted: () => a.seen.filter((s) => s.path === '/v1/actions').length,
+    });
+  };
+
+  it('3: a late chunk: the dialog stands at once with the focus in the name, which goes on in the editor with its caret', async () => {
+    const a = await begin();
+    await a.press('[data-action="folder-new"]');
+    expect([a.dialogs(), document.activeElement === a.name(), a.q('.folder-editor')]).toEqual([['New folder'], true, null]);
+    expect(a.q('.part-opening')?.textContent).toBe('Opening…');
+    await a.type('#folder-name', 'Eski');
+    a.name()?.setSelectionRange(1, 3);
+    await a.later(arrive);
+    await a.shown('.folder-editor');
+    const field = a.name();
+    expect([a.dialogs(), field?.value, field?.selectionStart, field?.selectionEnd, document.activeElement === field]).toEqual([['New folder'], 'Eski', 1, 3, true]);
+    await a.type('#folder-name', 'Eskiler');
+    expect(a.name()?.value).toBe('Eskiler');
+    await a.submit('#folder-name');
+    await a.named('Eskiler');
+    expect(a.acted()).toBe(0);
+  }, TIMEOUT);
+
+  it('3: a letter an input method is still making is finished before the editor comes', async () => {
+    const a = await begin();
+    await a.press('[data-action="folder-new"]');
+    const compose = (type: string) => act(async () => { a.name()?.dispatchEvent(new CompositionEvent(type, { bubbles: true })); });
+    await compose('compositionstart');
+    await a.type('#folder-name', 'か');
+    const field = a.name();
+    await a.later(arrive);
+    await a.settle();
+    expect([a.q('.folder-editor'), a.name() === field]).toEqual([null, true]);
+    await a.type('#folder-name', '家');
+    await compose('compositionend');
+    await a.shown('.folder-editor');
+    expect([a.name()?.value, document.activeElement === a.name()]).toEqual(['家', true]);
+  }, TIMEOUT);
+
+  it('4: a chunk that cannot be loaded says so and keeps the name; "Try again" goes on with it', async () => {
+    const a = await begin();
+    await a.press('[data-action="folder-new"]');
+    await a.type('#folder-name', 'Eski');
+    await a.later(fail);
+    await a.shown('.part-opening [role="alert"]');
+    expect(a.q('.part-opening [role="alert"]')?.textContent).toContain('This part could not be loaded. Check the connection and try again.');
+    expect([a.dialogs(), a.name()?.value]).toEqual([['New folder'], 'Eski']);
+    hold();
+    await a.press('[data-action="part-again"]');
+    expect([a.q('.part-opening')?.textContent, document.activeElement === a.name()]).toEqual(['Opening…', true]);
+    await a.later(arrive);
+    await a.shown('.folder-editor');
+    expect([a.dialogs(), a.name()?.value]).toEqual([['New folder'], 'Eski']);
+  }, TIMEOUT);
+
+  it('4: a chunk that failed while nobody waited for it is fetched again by the press', async () => {
+    const a = await begin();
+    await a.later(fail);
+    hold();
+    await a.press('[data-action="folder-new"]');
+    expect(a.q('.part-opening')?.textContent).toBe('Opening…');
+    await a.later(arrive);
+    await a.shown('.folder-editor');
+  }, TIMEOUT);
+
+  it('5: Escape before the chunk is there: closed, the focus on "+", nothing opens later, and keys are commands again', async () => {
+    const a = await begin();
+    await a.press('.inbox-row[data-message-id="m1"]');
+    await act(async () => a.q('[data-action="folder-new"]')?.focus());
+    await a.press('[data-action="folder-new"]');
+    await a.type('#folder-name', 'Eski');
+    await a.key('Escape');
+    expect([a.dialogs(), document.activeElement?.getAttribute('data-action')]).toEqual([[], 'folder-new']);
+    await a.later(arrive);
+    await a.settle();
+    expect([a.dialogs(), a.q('.folder-editor')]).toEqual([[], null]);
+    await a.key('e');
+    await a.until(() => a.acted() === 1);
+    expect(a.acted()).toBe(1);
+    await a.add();
+    expect(a.name()?.value).toBe('');
+  }, TIMEOUT);
+
+  it.each([['filter', 'Edit folder', '.folder-editor'], ['changes', 'Changes in Firma', '.folder-changes']])('6: "%s" with a late chunk: its title, "Opening…", and no key does anything', async (item, title, part) => {
+    const a = await begin({ has: [create('F', 'Firma', filterOf(S))] });
+    await a.shown('[data-user-folder="F"]');
+    await a.press('.inbox-row[data-message-id="m1"]');
+    await a.menu('F', item);
+    expect([a.dialogs(), a.q('.part-opening')?.textContent, a.q('[role="dialog"]')?.contains(document.activeElement)]).toEqual([[title], 'Opening…', true]);
+    const [rows, at] = [a.rows(), a.selection()];
+    for (const k of ['e', '#', '1', 'Enter']) await a.key(k);
+    expect([a.acted(), a.rows(), a.selection(), a.dialogs()]).toEqual([0, rows, at, [title]]);
+    await a.later(arrive);
+    await a.shown(part);
+    expect([a.dialogs(), a.q('[role="dialog"]')?.contains(document.activeElement)]).toEqual([[title], true]);
+    await a.key('Escape');
+    expect(a.dialogs()).toEqual([]);
+  }, TIMEOUT);
+
+  it('7: the editor in place with a late chunk: the line stands there, E archives nothing, the editor takes the focus', async () => {
+    const a = await begin({ has: [create('F', 'Firma', filterOf(S))] });
+    await a.open('F');
+    await a.lists('m2', 'm1');
+    await a.press('.inbox-row[data-message-id="m1"]');
+    await a.press('[data-action="filter-line"]');
+    expect([a.dialogs(), a.q('.filter-slot .part-opening')?.textContent, document.activeElement === a.q('.part-opening')]).toEqual([[], 'Opening…', true]);
+    await a.key('e');
+    await act(async () => (document.activeElement as HTMLElement).blur()); // wherever the focus is
+    await a.key('e');
+    await a.later(arrive);
+    await a.shown('.filter-place');
+    await a.settle();
+    expect(a.q('.filter-place')?.contains(document.activeElement)).toBe(true);
+    expect(a.acted()).toBe(0);
+  }, TIMEOUT);
+
+  it('7: in place Escape closes it, another list too; a late chunk opens nothing', async () => {
+    const a = await begin({ has: [create('F', 'Firma', filterOf(S))] });
+    await a.open('F');
+    await a.press('[data-action="filter-line"]');
+    await a.key('Escape');
+    expect([a.q('.part-opening'), document.activeElement?.getAttribute('data-action')]).toEqual([null, 'filter-line']);
+    await a.press('[data-action="filter-line"]');
+    await a.press('[data-view="all"]');
+    expect(a.q('.part-opening')).toBeNull();
+    await a.later(arrive);
+    await a.settle();
+    expect([a.q('.filter-place'), a.q('.folder-editor'), a.selection()]).toEqual([null, null, 'view:all']);
+  }, TIMEOUT);
+
+  it('Turkish: what stands there until the chunk is there, and when it cannot be loaded', async () => {
+    const a = await begin({ language: 'tr-TR' });
+    await a.press('[data-action="folder-new"]');
+    expect([a.dialogs(), a.q('.part-opening')?.textContent]).toEqual([['Yeni klasör'], 'Açılıyor…']);
+    await a.later(fail);
+    await a.shown('[data-action="part-again"]');
+    expect(a.q('.part-opening')?.textContent).toBe('Bu bölüm yüklenemedi. Bağlantıyı kontrol edip yeniden deneyin.Yeniden dene');
+  }, TIMEOUT);
 });

@@ -123,7 +123,7 @@ for (const [query, width] of [['', 1280], ['&locale=tr&theme=dark', 1280], ['&lo
       await expect(more).toBeFocused();
     }
     await page.locator('[data-action="folder-new"]').click();
-    await expect(page.locator('#folder-name')).toBeFocused();
+    await expect(page.locator('.folder-editor #folder-name')).toBeFocused();
     await page.keyboard.press('Enter');
     await expect(page.locator('.field-error')).toBeVisible();
     expect(await serious(page), 'refused').toEqual([]);

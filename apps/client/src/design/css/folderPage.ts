@@ -8,6 +8,8 @@ export const folderPageCss = `
 .folder-filter { flex: none; min-inline-size: 0; padding: 0 0.75rem 0.5rem; }
 .folder-filter[data-editing="true"] { display: flex; flex: 1 1 auto; min-block-size: 0; padding: 0; }
 .filter-slot { display: flex; flex: 1 1 auto; min-inline-size: 0; min-block-size: 0; }
+.part-opening:focus-visible { outline: none; }
+.part-opening-place { display: grid; flex: 1; align-content: start; justify-items: start; gap: 0.75rem; min-inline-size: 0; padding: 0.875rem 1.25rem; }
 .filter-line { display: flex; align-items: center; gap: 0.75rem; inline-size: 100%; min-block-size: 2.25rem; padding: 0.5rem 0.625rem; border-radius: 0.625rem; background: var(--color-surface); font-size: var(--font-size-sm); text-align: start; }
 button.filter-line:hover { background: var(--color-current); }
 .filter-line[data-tone="warning"] { flex-wrap: wrap; background: var(--color-warning-soft); }

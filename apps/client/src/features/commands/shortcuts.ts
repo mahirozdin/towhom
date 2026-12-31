@@ -35,7 +35,7 @@ export const COMMAND_IDS = [
   'palette.open', 'compose.new', 'compose.send', 'search.focus',
   'mail.archive', 'mail.trash', 'mail.move', 'folders.makePermanent', 'mail.reply', 'mail.replyAll', 'mail.forward', 'mail.star',
   'mail.markRead', 'mail.markUnread', 'mail.toggleRead', 'mail.snooze', 'mail.undo',
-  'nav.next', 'nav.previous', 'nav.open', 'mail.select', 'nav.back', 'nav.primary', ...PINNED_COMMANDS, 'nav.important', 'nav.review', 'nav.all', 'nav.drafts', 'filter.allAccounts',
+  'nav.next', 'nav.previous', 'nav.open', 'mail.select', 'nav.back', 'nav.primary', ...PINNED_COMMANDS, 'nav.important', 'nav.review', 'nav.all', 'nav.drafts', 'filter.allAccounts', 'folders.new',
   'settings.open', 'shortcuts.open',
 ] as const;
 export type CommandId = (typeof COMMAND_IDS)[number];
@@ -77,6 +77,7 @@ export const DEFAULT_BINDINGS: Readonly<Record<CommandId, string | null>> = {
   'nav.all': null,
   'nav.drafts': null,
   'filter.allAccounts': null,
+  'folders.new': null,
   'settings.open': 'Mod+,',
   'shortcuts.open': '?',
 };
@@ -304,4 +305,4 @@ export function isTypingTarget(t: TargetLike | null | undefined): boolean {
 const MODEL_COMMANDS: readonly CommandId[] = ['nav.important', 'nav.review'];
 
 /** The commands a server has no use for: not listed among the shortcuts, and their keys are free. `folders`: it keeps the user's folders. */
-export const absentCommands = (classification: boolean, folders: boolean): readonly CommandId[] => [...(classification ? [] : MODEL_COMMANDS), ...(folders ? [] : ['folders.makePermanent' as const, ...PINNED_COMMANDS])];
+export const absentCommands = (classification: boolean, folders: boolean): readonly CommandId[] => [...(classification ? [] : MODEL_COMMANDS), ...(folders ? [] : ['folders.new' as const, 'folders.makePermanent' as const, ...PINNED_COMMANDS])];

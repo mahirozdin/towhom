@@ -1874,6 +1874,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     } : {}),
     // the panel never takes the focus by itself: this is the way to it by keyboard
     ...(moves.ask ? { 'folders.makePermanent': () => workspaceRoot.current?.querySelector<HTMLElement>('.move-question input[type="radio"]:checked')?.focus() } : {}),
+    ...(own.list ? { 'folders.new': own.commands.add } : {}),
     'nav.primary': () => select(PRIMARY),
     ...Object.fromEntries(pins.slice(0, PINNED_COMMANDS.length).map(({ folder }, i) => [PINNED_COMMANDS[i], () => openPinned(folder.folderId)])),
     'nav.all': () => select(ALL_INBOX),
@@ -1895,8 +1896,8 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     if (command === 'mail.archive') act({ kind: 'archive' }, [m]);
     else if (command === 'mail.toggleRead') act({ kind: 'set_read', value: !m.flags.seen }, [m]);
   };
-  /** An answer is on its way, or its composer is and its field has the focus in a moment (P22.15). */
-  const typingSoon = () => (awaited.current !== null && awaited.current === paneTurn.current) || (composedId !== null && focusComposer.current === composedId);
+  /** An answer is on its way, or its composer is and its field has the focus in a moment (P22.15); or the editor of a folder is (P26.12). */
+  const typingSoon = () => own.opening() || (awaited.current !== null && awaited.current === paneTurn.current) || (composedId !== null && focusComposer.current === composedId);
   const busyAnswer = (mode: ReplyMode) => (answering && !answering.failed && answering.messageId === openId && answering.mode === mode ? { 'aria-busy': true } : {});
   const cmd = useWorkspaceCommands({
     store, config: commands, handlers, typingSoon, onAccount: switchAccount, onGesture, onPress: pressed, onDrag: dragRow, ...(search ? { onSearch: searchFor } : {}), absent: absentCommands(classification, userFolders !== undefined),
