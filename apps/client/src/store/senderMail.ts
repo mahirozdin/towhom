@@ -29,7 +29,7 @@ export interface SenderMail {
   readonly placed: number;
   /** The newest first, at most three. */
   readonly latest: readonly { readonly messageId: string; readonly subject: string; readonly receivedAt: string }[];
-  /** They lie in the source by hand, the newest first: of all senders together, and with the moved ones, what a server takes in one operation. */
+  /** They lie in the source by hand, the newest first: of all senders together, and with the moved ones, what a server takes in one operation. One of two senders is in the list of the first only. */
   readonly release: readonly string[];
 }
 export interface SenderMailAnswer {
@@ -87,24 +87,33 @@ export interface SenderRow {
 
 const byHandInSource = (ask: SenderMailAsk, r: SenderRow) => ask.source !== null && r.placed && r.folder === ask.source;
 
-/** What one operation lets go of the source: the limit is that of all its messages, so the senders share what the move leaves of it. */
-export function releasable(ask: SenderMailAsk, rows: readonly SenderRow[]): ReadonlySet<string> {
+/**
+ * What one operation lets go of the source, the newest first, and the question that names it. The limit is that of all its messages, so the
+ * senders share what the move leaves of it; the server adds the lengths of the lists, so a message of two senders stands in one list only.
+ */
+export function releasable(ask: SenderMailAsk, rows: readonly SenderRow[]): ReadonlyMap<string, SenderQuestion> {
   const room = Math.max(0, MAX_RELEASED - new Set(ask.moved).size);
-  return new Set(rows.filter((r) => byHandInSource(ask, r) && ask.questions.some((q) => covers(q.sender, r.writer))).slice(0, room).map((r) => r.messageId));
+  const releases = new Map<string, SenderQuestion>();
+  for (const r of rows) {
+    if (releases.size >= room) break;
+    if (!byHandInSource(ask, r) || releases.has(r.messageId)) continue;
+    const by = ask.questions.find((q) => covers(q.sender, r.writer));
+    if (by) releases.set(r.messageId, by);
+  }
+  return releases;
 }
 
-/** Sorts the rows for one question; `releases`: those of all questions (`releasable`). */
-export function countSender({ sender, definition }: SenderQuestion, ask: SenderMailAsk, rows: readonly SenderRow[], releases: ReadonlySet<string>): Omit<SenderMail, 'latest'> & { latest: string[] } {
+/** Sorts the rows for one question of `ask`; `releases`: those of all questions (`releasable`). */
+export function countSender(question: SenderQuestion, ask: SenderMailAsk, rows: readonly SenderRow[], releases: ReadonlyMap<string, SenderQuestion>): Omit<SenderMail, 'latest'> & { latest: string[] } {
+  const { sender, definition } = question;
   const d = definition === null ? null : readFilter(definition)?.definition ?? null;
   const moved = new Set(ask.moved);
   const n = { messages: 0, elsewhere: 0, placed: 0 };
   const latest: string[] = [];
-  const release: string[] = [];
   for (const r of rows) {
     if (!covers(sender, r.writer)) continue;
     const here = r.placed && (r.folder ?? 'primary') === ask.target;
     const inSource = byHandInSource(ask, r);
-    if (releases.has(r.messageId)) release.push(r.messageId);
     if (r.placed && !here && !inSource) {
       n.placed++;
       if (r.folder !== null) n.elsewhere++;
@@ -116,5 +125,5 @@ export function countSender({ sender, definition }: SenderQuestion, ask: SenderM
     n.messages++;
     if (latest.length < EXAMPLES && !moved.has(r.messageId)) latest.push(r.messageId);
   }
-  return { ...n, latest, release };
+  return { ...n, latest, release: [...releases].filter(([, by]) => by === question).map(([messageId]) => messageId) };
 }

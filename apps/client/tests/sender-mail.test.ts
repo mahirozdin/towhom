@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import type { UserFolder } from '../src/generated/api';
 import type { Sender } from '../src/store/folderFilter';
 import { edit } from '../src/store/folderOperations';
-import type { SenderMail } from '../src/store/senderMail';
+import { type SenderMail, type SenderMailAsk, type SenderRow, countSender, releasable } from '../src/store/senderMail';
 import { readFilter } from '../src/store/userFolders';
 import { EMPTY, FakeFolderServer, device, filterOf, operation, place } from './folder-support';
 import { account, folder, message } from './store-support';
@@ -16,7 +16,7 @@ const one = (value: string): Sender => ({ kind: value.includes('@') ? 'address' 
 const own = (id: string, position: number, definition = EMPTY): UserFolder => ({ folder_id: id, name: id, icon: 'folder', color: 0, definition, position, notify: false, revision: 1, pin_position: position });
 const iso = (i: number) => new Date(Date.parse('2026-12-01T10:00:00Z') + i * 60_000).toISOString().replace('.000Z', 'Z');
 
-/** `[from, folder at the provider, subject]`, a minute apart, the last one the newest; without a sender its headers are not there yet. */
+/** `[from, folder at the provider, subject]`, a minute apart, the last one the newest; without a sender its headers are not there yet, and "a, b" is from both. */
 async function mail(all: Record<string, [string | null, string?, string?]>, definitions: { A?: string; B?: string; C?: string } = {}) {
   const d = await device(new FakeFolderServer());
   await d.store.upsertAccount(account('a'));
@@ -25,7 +25,7 @@ async function mail(all: Record<string, [string | null, string?, string?]>, defi
   await d.store.applyUserFolders([own('A', 1, definitions.A), own('B', 2, definitions.B), own('C', 3, definitions.C)]);
   await d.store.upsertMessages('a', Object.entries(all).map(([id, [, at = 'in']], i) => message(id, iso(i), [at])));
   await d.store.putEnvelopes(Object.entries(all).flatMap(([id, [from, , subject = `Konu ${id}`]]) =>
-    (from === null ? [] : [{ messageId: id, envelope: { sender: from, subject, snippet: '' }, participants: [{ role: 'from' as const, address: from }] }])));
+    (from === null ? [] : [{ messageId: id, envelope: { sender: from, subject, snippet: '' }, participants: from.split(', ').map((address) => ({ role: 'from' as const, address })) }])));
   while ((await d.store.scanFolderChunk(100)).more);
   const into = readFilter(definitions.B ?? EMPTY)?.definition;
   if (!into) throw new Error('no filter');
@@ -91,4 +91,23 @@ describe('senderMail', () => {
     const { senders } = await d.ask([S, T], { source: 'A', moved: ['s0', 't0'] });
     expect(senders.map((x) => [x.release.length, x.release[0], x.release.at(-1)])).toEqual([[499, 's1199', 's203'], [499, 't1200', 't204']]);
   }, 30_000);
+  it('a message of two chosen senders is let go once, and by the one who is chosen when the other is not (P26.10)', async () => {
+    const T = 'can@baska.example';
+    const d = await mail({ m1: [S], both: [`${S}, ${T}`], m2: [T], x: [S] });
+    await d.put('A', 'm1', 'both', 'm2');
+    await d.put('B', 'x');
+    const release = async (...who: string[]) => (await d.ask(who, { source: 'A' })).senders.map((s) => s.release);
+    expect((await release(S, T)).flat().sort()).toEqual(['both', 'm1', 'm2']);
+    expect(await release(S)).toEqual([['both', 'm1']]);
+    expect(await release(T)).toEqual([['m2', 'both']]);
+  });
+  // two were moved, so 998 more fit into the 1,000 of one operation; the server adds the lengths of the lists
+  it.each([0, 500, 996, 997])('998 messages by hand in A, the one at place %i from both senders: all are let go, each once (P26.10)', (shared) => {
+    const [a, b] = [one(S), one('can@baska.example')];
+    const row = (i: number, writer: Sender): SenderRow => ({ writer, messageId: `m${i}`, receivedAt: iso(-i), placed: true, folder: 'A', inSource: false, takes: () => true });
+    const rows = Array.from({ length: 998 }, (_, i) => (i === shared ? [row(i, a), row(i, b)] : [row(i, i % 2 ? a : b)])).flat();
+    const ask: SenderMailAsk = { target: 'B', source: 'A', moved: ['x', 'y'], questions: [a, b].map((sender) => ({ sender, definition: null })) };
+    const released = ask.questions.flatMap((q) => countSender(q, ask, rows, releasable(ask, rows)).release);
+    expect([released.length, new Set(released).size]).toEqual([998, 998]);
+  });
 });
