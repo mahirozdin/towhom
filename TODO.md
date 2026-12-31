@@ -39,7 +39,7 @@
 | P23 | IN_PROGRESS | Live MVP: live acceptance | P23.08 |
 | P24 | IN_PROGRESS | Folders: shared boxes, sidebar | P24.12, P24.13, P24.14 |
 | P25 | IN_PROGRESS | Folders: folders and filters | P25.14, P25.15 |
-| P26 | IN_PROGRESS | Folders: Primary, strip, moving | P26.16, P26.17, P26.18 |
+| P26 | IN_PROGRESS | Folders: Primary, strip, moving | P26.17, P26.18, P26.19 |
 | P27 | NOT_STARTED | Folders: extras, Gmail tabs | P27.01 (⏸M25) |
 
 ## Sıradaki iş
@@ -769,7 +769,7 @@ Full specification per task: [p26-primary-strip-drag.md](docs/development/folder
 - [x] ⛓P26.12 **P26.13 — The editor never drops a typed value.** A wrong value stops Save in every frame, with its reason in view on a phone; "Edit" goes to the filter. [Spec](docs/development/folders/p26-walkthrough-fixes.md#p2613--the-editor-never-drops-a-typed-value).
 - [x] ⛓P26.13 **P26.14 — Dragging names the real target.** Card and row for every kind of target, no scrolling over a visible one, contrast 4.5:1. [Spec](docs/development/folders/p26-walkthrough-fixes.md#p2614--dragging-names-the-real-target).
 - [x] ⛓P26.14 **P26.15 — The panel says where the mail is.** Words before and after a lasting move into an unpinned folder; the main button is never cut. [Spec](docs/development/folders/p26-walkthrough-fixes.md#p2615--the-panel-says-where-the-mail-is).
-- [ ] ⛓P26.15 **P26.16 — The filter line and the names in a row.** Begins with the field, shortened by whole values, always says that more follows. [Spec](docs/development/folders/p26-walkthrough-fixes.md#p2616--the-filter-line-and-the-names-in-a-row).
+- [x] ⛓P26.15 **P26.16 — The filter line and the names in a row.** Begins with the field, shortened by whole values, always says that more follows. [Spec](docs/development/folders/p26-walkthrough-fixes.md#p2616--the-filter-line-and-the-names-in-a-row).
 - [ ] ⛓P26.16 **P26.17 — The editor in place has room.** Whole values, a foot in one row, matches in view, menus open where there is room. [Spec](docs/development/folders/p26-walkthrough-fixes.md#p2617--the-editor-in-place-has-room).
 - [ ] ⛓P26.17 **P26.18 — Menus and notes that explain themselves.** Height of the Move menu, no Drafts or Sent for received mail, hints, the account that needs a sign-in. [Spec](docs/development/folders/p26-walkthrough-fixes.md#p2618--menus-and-notes-that-explain-themselves).
 - [ ] ⛓P26.18 **P26.19 — A pin keeps its place.** Undo of a deleted folder restores its place and says so; the ninth pin names the folder. [Spec](docs/development/folders/p26-walkthrough-fixes.md#p2619--a-pin-keeps-its-place).

@@ -56,28 +56,31 @@ export interface InboxRowProps {
 export interface FolderTag { readonly name: string; readonly icon: string; readonly color: number }
 
 
-/** Folders of the user a row names before it counts the rest. */
-const FOLDERS_NAMED = 2;
+/** Characters of a folder's name in a row; the whole name is in the tooltip and for screen readers. */
+const NAME_CHARS = 16;
+function shortened(name: string): string {
+  const all = [...name];
+  return all.length > NAME_CHARS ? `${all.slice(0, NAME_CHARS).join('').trimEnd()}…` : name;
+}
 
-/** "Also in A, B +1", or that the user put the message here. Every name can be cut to the eye, never the number. */
+/** "Also in A and 2 more", or that the user put the message here. Only the name can be cut, never the number. */
 function InFolders({ of, names }: { of: NonNullable<StoredMessage['userFolders']>; names: ReadonlyMap<string, string> }) {
   const t = useT();
-  if (of.byHand) return <span className="inbox-folders">{t('folders.byHand')}</span>;
+  if (of.byHand) return <span className="inbox-folders"><span className="inbox-folder">{t('folders.byHand')}</span></span>;
   const others = [...names].filter(([id]) => of.folders.includes(id)).map(([, name]) => name);
-  const more = others.length > FOLDERS_NAMED ? ` +${others.length - FOLDERS_NAMED}` : null;
-  const [before = '', after = ''] = t('folders.also').split('{folder}');
+  const name = others[0] ?? '';
+  const short = shortened(name);
+  const count = others.length - 1;
+  const [before = '', after = ''] = (count > 0 ? t('folders.alsoMore', { count }) : t('folders.also')).split('{folder}');
   return (
     <span className="inbox-folders" title={t('folders.also', { folder: others.join(', ') })}>
       {before ? <span>{before}</span> : null}
-      {others.slice(0, FOLDERS_NAMED).map((name, i) => <span key={i} className="inbox-folder">{i > 0 ? ', ' : ''}<bdi>{name}</bdi></span>)}
-      {more ? <span className="inbox-folder-more">{more}</span> : null}
+      <span className="inbox-folder" aria-hidden={short !== name || undefined}><bdi>{short}</bdi></span>
+      {short === name ? null : <span className="visually-hidden">{name}</span>}
       {after ? <span>{after}</span> : null}
     </span>
   );
 }
-
-/** Characters of a folder's name in a row of Primary; the whole name is in the tooltip and for screen readers. */
-const TAG_CHARS = 16;
 
 /** The first unpinned folder that has the message too, and how many more there are. */
 function InFolder({ tags }: { tags: readonly FolderTag[] }) {
@@ -85,11 +88,10 @@ function InFolder({ tags }: { tags: readonly FolderTag[] }) {
   const [first] = tags;
   if (first === undefined) return null;
   const more = tags.length > 1 ? ` +${tags.length - 1}` : '';
-  const name = [...first.name];
   return (
     <span className="inbox-tag" title={t('folders.of', { folder: tags.map((f) => f.name).join(', ') })}>
       <span className="folder-ink" data-ink={first.color}><Icon of={folderShape(first.icon)} small /></span>
-      <span className="inbox-tag-name" aria-hidden="true"><bdi>{name.length > TAG_CHARS ? `${name.slice(0, TAG_CHARS).join('').trimEnd()}…` : first.name}</bdi></span>
+      <span className="inbox-tag-name" aria-hidden="true"><bdi>{shortened(first.name)}</bdi></span>
       {more ? <span aria-hidden="true">{more}</span> : null}
       <span className="visually-hidden">{t('folders.of', { folder: first.name })}{more}</span>
     </span>

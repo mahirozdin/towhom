@@ -606,7 +606,7 @@ describe('16: another device changes the filter while the editor is open', () =>
     a.net.online = true;
     await a.online();
     await a.shown('[data-action="open-filter"]');
-    expect(a.q('.filter-line')?.textContent).toBe('Your change to this filter waits: the same condition was changed on another device.Subject contains "dekont".Open filter');
+    expect(a.q('.filter-line')?.textContent).toBe('Your change to this filter waits: the same condition was changed on another device.Subject contains "dekont".Subject: "dekont"Open filter');
     expect((await a.call('listUserFolders'))[0]?.definition).toBe(card('dekont'));
     await a.press('[data-action="open-filter"]');
     await a.shown('.filter-question');

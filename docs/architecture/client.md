@@ -1,6 +1,6 @@
 # Client architecture — one codebase, six surfaces
 
-> Last updated: 2026-12-31 — P26.15, P26.14, P26.13, P26.12, P26.09, P26.08, P26.07, P26.06, P26.04, P26.03, P26.02, P26.01, P25.09, P25.08, P25.07, P25.06, P25.05, P25.02, P24.07, P24.04, P24.03, P24.01, P23.17, P22.43, P22.41, P22.37, P22.35, P22.32, P22.31, P22.30, P22.29, P22.25, P22.19, P22.17, P22.13, P22.12, P22.08, P22.07, P22.06, P22.04, P22.03, P22.02, P22.01, P21.18, P21.14, P20.18, P21.12, P21.10, P21.09, P21.03, P21.08, P21.05
+> Last updated: 2026-12-31 — P26.16, P26.15, P26.14, P26.13, P26.12, P26.09, P26.08, P26.07, P26.06, P26.04, P26.03, P26.02, P26.01, P25.09, P25.08, P25.07, P25.06, P25.05, P25.02, P24.07, P24.04, P24.03, P24.01, P23.17, P22.43, P22.41, P22.37, P22.35, P22.32, P22.31, P22.30, P22.29, P22.25, P22.19, P22.17, P22.13, P22.12, P22.08, P22.07, P22.06, P22.04, P22.03, P22.02, P22.01, P21.18, P21.14, P20.18, P21.12, P21.10, P21.09, P21.03, P21.08, P21.05
 > Source: blueprint §6.1–§6.6 · Owner of: ToWhom's single TypeScript/React client, its shells, surface matrix, client rules, local storage/offline, HTML mail rendering and notifications.
 
 Related: [system overview](overview.md) · [sync](sync.md) · [data model (client SQLite schema)](data-model.md) · [threat model](../security/threat-model.md) · [performance budget](../benchmarks/performance-budget.md)
@@ -424,6 +424,8 @@ ADR: [ADR-0037 A folder is a definition plus a filter that lives in ToWhom](../a
 - **The page of a folder (P25.09):** `FilterLine.tsx` stands under the title, `FolderHead.tsx` has the icon and the menu (`folderMenu.ts`, one for page and sidebar). `useOwnFolders` holds the one editor there can be, also while it stands in the list
   pane: it is drawn into an element of the line with a portal, so "Widen" changes only its frame and the unsaved filter, the half-typed value and the focus stay. What the user opens meanwhile (another list, another editor) waits until the question about unsaved
   changes is answered. `userFolderPage` says of every row which folders have the message and whether it was put there by hand (`StoredMessage.userFolders`), from the walk itself.
+- **The line of the filter (P26.16):** `lineParts(words, definition, step)` in `FilterSentence.tsx` is pure and leaves out one whole part more at each step; `lineSteps` says how many there are. `FilterLine.tsx` looks for the first step with three lines by halves, so 500 senders are
+  about nine measures, in an unseen element of the same width beside the line, and draws it: in a layout effect when filter or language change, and, without React, when the pane has another width (`ResizeObserver`) or the root another text size (`MutationObserver`). No frame shows a line that is too long.
 - **Changes (P25.09):** `FolderChanges.tsx` reads `GET /v1/folder-operations` a page at a time through `UserFolderSource.history` and keeps nothing; `changeText.ts` puts an operation into words from the side of one folder. Its Undo is an entry of the queue
   ([sync](sync.md#the-queue-of-the-client-p2505)). The dialog says what came of it; when it is closed by then, a notice does.
 - **The strip (P26.03):** `FolderStrip.tsx` is in the first row of the grid of `MailWorkspace` (`css/workspace.ts`; that row has no height without it), over list and reader, so the list still counts from its own top. Every item stays in the document

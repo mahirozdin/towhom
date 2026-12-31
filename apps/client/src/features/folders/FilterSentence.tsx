@@ -5,7 +5,7 @@
 import type { ReactNode } from 'react';
 import type { Locale, MessageKey } from '../../i18n';
 import { type Translate, useLocale, useT } from '../../i18n/I18nProvider';
-import { FILTER_FIELDS, type FolderDefinition, type Row, type Sender, type Window, isEmpty } from '../../store/folderFilter';
+import { FILTER_FIELDS, type FolderDefinition, type Row, type Sender, type SenderEntry, type Window, isEmpty } from '../../store/folderFilter';
 import type { Entry } from '../../store/folderOperations';
 import { formatSize } from '../mail/formatSize';
 
@@ -33,13 +33,18 @@ const joined = (all: readonly (readonly SentencePart[])[], between: string) => a
 /** Values a sentence names before it counts the rest. */
 const NAMED = 4;
 
-/** "a, b or c"; many of them end with their number. */
-function anyOf(w: SentenceWords, values: readonly string[]): SentencePart[] {
-  const named = values.length > NAMED + 1 ? values.slice(0, NAMED) : values;
+/** "a, b or c". */
+function listed(w: SentenceWords, all: readonly (readonly SentencePart[])[]): SentencePart[] {
+  const last = all.at(-1) ?? [];
+  return all.length < 2 ? [...last] : [...joined(all.slice(0, -1), ', '), ...words(` ${w.t('folders.join.or')} `), ...last];
+}
+
+/** "a, b or c"; many of them, or those after the first `most`, end with their number. */
+function anyOf(w: SentenceWords, values: readonly string[], most = values.length > NAMED + 1 ? NAMED : values.length): SentencePart[] {
+  const named = values.slice(0, most);
   const all = named.map(value);
   if (named.length < values.length) all.push(words(w.t('folders.sentence.more', { count: values.length - named.length })));
-  const last = all.pop() ?? [];
-  return all.length === 0 ? last : [...joined(all, ', '), ...words(` ${w.t('folders.join.or')} `), ...last];
+  return listed(w, all);
 }
 
 export const dateOf = (iso: string, locale: Locale) => new Intl.DateTimeFormat(locale, { dateStyle: 'medium' }).format(new Date(iso));
@@ -101,6 +106,103 @@ export function sentenceParts(w: SentenceWords, d: FolderDefinition): SentencePa
   const [first, ...rest] = all;
   // a value keeps its own letters, also at the beginning
   return first && !first.value ? [{ ...first, text: first.text.charAt(0).toLocaleUpperCase(locale) + first.text.slice(1) }, ...rest] : all;
+}
+
+// ── The line under a folder's title (P26.16) ───────────────────────────────────────────────────────────────────────
+// It begins with the field and leaves out whole parts, each with its number, until it fits; FilterLine.tsx measures.
+
+interface Condition { readonly row: Row; readonly window: Window }
+interface Group { readonly rows: readonly Row[]; readonly window: Window }
+
+/** Senders of a list, those of one time as one condition. */
+function byTime(entries: readonly SenderEntry[]): Condition[] {
+  const times = new Map<string, SenderEntry[]>();
+  for (const e of entries) times.set(`${e.after} ${e.before}`, [...(times.get(`${e.after} ${e.before}`) ?? []), e]);
+  return [...times.values()].map((any) => ({ row: { field: 'from', any }, window: any[0] ?? {} }));
+}
+
+function partsOf(d: FolderDefinition): { groups: Group[]; except: Condition[] } {
+  const cards = d.cards.filter((c) => !isEmpty(c)).map((c) => ({ rows: c.rows as readonly Row[] | undefined ?? [], window: c }));
+  return {
+    groups: [...cards, ...byTime(d.senders).map(({ row, window }) => ({ rows: [row], window }))],
+    except: [...byTime(d.except.senders), ...d.except.rows.map((row) => ({ row, window: row }))],
+  };
+}
+
+/** Values a row names; 1 where there is nothing to leave out. */
+const valuesOf = (r: Row) => ('any' in r && Array.isArray(r.any) ? Math.max(1, r.any.length) : 1);
+const sum = (all: readonly number[]) => all.reduce((a, b) => a + b, 0);
+
+/** How many each of them still names after `left` values went: always one of those that name most, the last one first. */
+function named(counts: readonly number[], left: number): number[] {
+  let most = Math.max(1, ...counts);
+  for (;;) {
+    const those = counts.filter((n) => n >= most).length;
+    if (most === 1 || left < those) break;
+    left -= those;
+    most--;
+  }
+  const out = counts.map((n) => Math.min(n, most));
+  for (let i = out.length - 1; i >= 0 && left > 0; i--) if (most > 1 && out[i] === most) { out[i] = most - 1; left--; }
+  return out;
+}
+
+/** The numbers of what can go: values, groups after the first, the exception, conditions of the first group after its first, and what is left of the groups. */
+function toLeave({ groups, except }: ReturnType<typeof partsOf>): Leaves {
+  const counts = [...groups.flatMap((g) => g.rows), ...except.map((e) => e.row)].map(valuesOf);
+  const [first] = groups;
+  const alone = groups.length === 1 && first?.rows.length === 1 && except.length === 0 && first.window.after === undefined && first.window.before === undefined;
+  return [sum(counts) - counts.length, Math.max(0, groups.length - 1), except.length > (groups.length > 0 ? 0 : 1) ? 1 : 0, Math.max(0, (first?.rows.length ?? 0) - 1), first && !alone ? 1 : 0];
+}
+type Leaves = [values: number, groups: number, except: number, rows: number, rest: number];
+
+/** How many lengths the line of a filter has: `lineParts` takes 0 (everything) to one less. */
+export const lineSteps = (d: FolderDefinition): number => 1 + sum(toLeave(partsOf(d)));
+
+/** The line of a filter after `step` whole parts were left out. Every group and the exception are seen in some form at every step. */
+export function lineParts(w: SentenceWords, d: FolderDefinition, step: number): SentencePart[] {
+  const { t, locale } = w;
+  const has = partsOf(d);
+  const { groups, except } = has;
+  if (groups.length === 0 && except.length === 0) return words(t('folders.filter.none'));
+  let left = Math.max(0, step);
+  const [noValues, noGroups, noExcept, noRows, noRest] = toLeave(has).map((n) => {
+    const now = Math.min(n, left);
+    left -= now;
+    return now;
+  }) as Leaves;
+  const counts = named([...groups.flatMap((g) => g.rows), ...except.map((e) => e.row)].map(valuesOf), noValues);
+  let at = 0;
+  const and = ` ${t('folders.join.and')} `;
+  const more = (key: 'conditions' | 'groups', n: number) => (n === 0 ? [] : [words(t(`folders.line.${key}`, { count: n }))]);
+  const condition = (r: Row, bare = false): SentencePart[] => {
+    const most = counts[at++] ?? 1;
+    if (!FILTER_FIELDS.includes(r.field)) return words(t('folders.line.unknown'));
+    if (r.field === 'has_attachment') return words(t(r.is ? 'folders.line.attachment' : 'folders.line.noAttachment'));
+    if (r.field === 'size') return fillParts(t('folders.line.size'), { size: value(formatSize(r.larger_than, locale)) });
+    const texts = r.field === 'subject' ? r.any.map((word) => t('folders.sentence.word', { word }))
+      : r.field === 'account' ? r.any.map((id) => w.accountName(id) ?? t('folders.value.accountGone')) : r.any.map((s) => s.value);
+    const values = anyOf(w, texts, most);
+    return bare && (r.field === 'from' || r.field === 'subject') ? values : fillParts(t(`folders.line.${r.field}`), { values });
+  };
+  const during = (parts: readonly SentencePart[], { after, before }: Window): SentencePart[] => {
+    if (after === undefined && before === undefined) return [...parts];
+    const key = after === undefined ? 'folders.line.until' : before === undefined ? 'folders.line.since' : 'folders.line.between';
+    return [...parts, ...words(` (${t(key, { date: dateOf(after ?? before ?? '', locale), end: dateOf(before ?? after ?? '', locale) })})`)];
+  };
+  // every row is read, so that the numbers of the later ones are theirs
+  const all = groups.map((g, i) => {
+    const rows = g.rows.map((r) => condition(r));
+    const out = i === 0 ? noRows : 0;
+    return during(joined([...rows.slice(0, rows.length - out), ...more('conditions', out)], and), g.window);
+  });
+  // the last resort of a narrow line with the largest text: numbers only
+  const shown = noRest > 0 ? words(groups.length > 1 ? t('folders.line.groupCount', { count: groups.length }) : t('folders.line.conditionCount', { count: groups[0]?.rows.length ?? 0 }))
+    : joined([joined(all.slice(0, all.length - noGroups), `; ${t('folders.join.orElse')} `), ...more('groups', noGroups)].filter((p) => p.length > 0), and);
+  if (except.length === 0) return shown;
+  const last = noExcept > 0 ? words(t('folders.line.exceptCount', { count: except.length }))
+    : fillParts(t('folders.line.except'), { values: listed(w, except.map((e) => during(condition(e.row, true), e.window))) });
+  return joined([shown, last].filter((p) => p.length > 0), ' · ');
 }
 
 export const partsText = (parts: readonly SentencePart[]) => parts.map((p) => p.text).join('');

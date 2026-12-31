@@ -83,7 +83,12 @@ async function start(o: SignInOptions & { has?: FolderOp[]; mails?: Mail[]; seco
       await act(async () => { q(`${row} .value-input`)?.focus(); });
       await a.key('Enter');
     },
-    line: () => q('.filter-line')?.textContent,
+    /** What a screen reader reads of the line: the whole sentence, never the shortened one beside it (P26.16). */
+    line: () => {
+      const line = q('.filter-line')?.cloneNode(true) as HTMLElement | undefined;
+      for (const el of line?.querySelectorAll('[aria-hidden="true"]') ?? []) el.remove();
+      return line?.textContent;
+    },
     list: () => all('.mail-list .inbox-row').map((x) => x.dataset['messageId']),
     async lists(...ids: string[]) { await a.sees(`the list is ${a.list().join()}, not ${ids.join()}`, () => a.list().join() === ids.join()); },
     row: (id: string) => q(`.inbox-row[data-message-id="${id}"]`),
@@ -266,6 +271,13 @@ describe('states', () => {
     await a.press('[data-select="m2"]');
     await a.onTicked('trash');
     await a.sees('empty', () => a.q('.inbox-empty h2')?.textContent === 'No message matches this filter yet.');
+  }, TIMEOUT);
+
+  it('P26.16: the eye sees the line that begins with the field, the tooltip has the whole sentence; nothing of the measure stays', async () => {
+    const a = await start({ has: [create('F', 'Firma', filterOf(S))], mails: [mail('m1', 1)] });
+    await a.open('F');
+    const seen = a.q('.filter-line-sentence:not(.filter-line-measure)');
+    expect([seen?.textContent, seen?.title, seen?.getAttribute('aria-hidden'), a.q('.filter-line-measure')?.textContent]).toEqual([`From: ${S}`, `From ${S}.`, 'true', '']);
   }, TIMEOUT);
 
   it('5: paused: the line says so, new mail does not come; "Resume" lets it in, and the focus stays on the line', async () => {
@@ -478,24 +490,43 @@ describe('the folder and its rows', () => {
     expect(await a.mailActions()).toEqual([]); // I-07: nor for a deletion and its undo
   }, TIMEOUT);
 
-  it('9: a message in four folders names two and counts the rest, in the row and in its accessible name; every text is plain and the row keeps its height', async () => {
+  it('9: a message in four folders names the first of the others and counts the rest (P26.16, 10), in the row and in its accessible name; every text is plain and the row keeps its height', async () => {
     const long = `${'Ş'.repeat(290)}<i>`;
     const a = await start({
-      has: [create('F', 'Firma', filterOf(S)), create('A', 'Banka & <b>Co</b>', filterOf(S)), create('Z', 'Boş'), create('B', 'Vergi', filterOf(S)), create('C', 'Yedek', filterOf(S))],
+      has: [create('F', 'Firma', filterOf(S)), create('A', 'Banka <b>Co</b>', filterOf(S)), create('Z', 'Boş'), create('B', 'Vergi', filterOf(S)), create('C', 'Yedek', filterOf(S))],
       mails: [mail('m1', 1, S, { from: { name: long, address: S }, subject: 'Fatura <b>x</b>' }), mail('m2', 2, '', {})],
     });
     await a.does(operation(place('F', 'm2')));
     await a.open('F');
     await a.sees('the folders', () => a.all('.inbox-folders').length === 2);
-    expect(a.row('m1')?.querySelector('.inbox-folders')?.textContent).toBe('Also in Banka & <b>Co</b>, Vergi +1');
-    expect(a.row('m1')?.textContent).toContain('Also in Banka & <b>Co</b>, Vergi +1');
-    expect(a.row('m1')?.querySelector<HTMLElement>('.inbox-folders')?.title).toBe('Also in Banka & <b>Co</b>, Vergi, Yedek');
+    expect(a.row('m1')?.querySelector('.inbox-folders')?.textContent).toBe('Also in Banka <b>Co</b> and 2 more');
+    expect(a.row('m1')?.textContent).toContain('Also in Banka <b>Co</b> and 2 more');
+    expect(a.row('m1')?.querySelector<HTMLElement>('.inbox-folders')?.title).toBe('Also in Banka <b>Co</b>, Vergi, Yedek');
     expect([a.row('m1')?.querySelector('.inbox-sender')?.textContent, a.row('m1')?.querySelector('b, i')]).toEqual([long, null]);
     expect([a.row('m2')?.querySelector('.inbox-folders')?.textContent, a.row('m2')?.querySelector('.inbox-sender')?.textContent]).toEqual(['Moved by hand', '(unknown sender)']);
     expect(new Set(a.all('.inbox-item').map((x) => x.style.height)).size).toBe(1);
     await a.press('[data-view="all"]');
     await a.sees('All Inbox', () => a.list().length === 2);
     expect(a.q('.inbox-folders')).toBeNull();
+  }, TIMEOUT);
+
+  it.each([
+    ['en', 'Also in Müşteri sözleşme… and 1 more', 'Also in Müşteri sözleşmeleri and 1 more', 'Also in Vergi'],
+    ['tr', 'Müşteri sözleşme… ve 1 klasörde daha var', 'Müşteri sözleşmeleri ve 1 klasörde daha var', 'Vergi klasöründe de var'],
+  ] as const)('P26.16, 10 and 11 (%s): 16 characters of the first name to the eye, the whole one to a screen reader; one other folder has no number', async (locale, seen, read, one) => {
+    const a = await start({
+      language: locale, has: [create('F', 'Firma', filterOf(S, B)), create('A', 'Müşteri sözleşmeleri', filterOf(S)), create('B', 'Vergi', filterOf(S, B))],
+      mails: [mail('m1', 1, S), mail('m2', 2, B)],
+    });
+    await a.open('F');
+    await a.sees('the folders', () => a.all('.inbox-folders').length === 2);
+    const text = (id: string, without: string) => {
+      const el = a.row(id)?.querySelector('.inbox-folders')?.cloneNode(true) as HTMLElement;
+      for (const x of el.querySelectorAll(without)) x.remove();
+      return el.textContent;
+    };
+    expect([text('m1', '.visually-hidden'), text('m1', '[aria-hidden]'), text('m2', '.none')]).toEqual([seen, read, one]);
+    expect(a.row('m1')?.querySelector<HTMLElement>('.inbox-folders')?.title).toContain('Müşteri sözleşmeleri, Vergi');
   }, TIMEOUT);
 
   it('11: archived the open message stays; deleted, the next one opens; another device deletes one', async () => {

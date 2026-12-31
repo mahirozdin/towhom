@@ -10,7 +10,7 @@
 // `deliver(n)` puts n newer ones on top, as a sync does), and `density(name)` switches the density in place; P24.07 adds `labels=1` (40 folders
 // more, some with awkward names, and the third mailbox) and `textScale(n)`; P26.14 adds `labels=n` (n of them) and `foot=1` (the foot of the sidebar); P25.07 adds `folders=1` (three folders of the user, one of them with a
 // filter, and the offline source over them); P25.09 adds `folders=states` (one folder more for each state of its page) and `folders=public` (the
-// same on a public computer); P26.03 adds `folders=pinned` (eight pinned folders for the strip, and one message with a text) and P26.04 `folders=ninth` (one more without a pin); P26.06 adds `folders=long` (names of 80 characters, one sender in seven filters), P26.07 `folders=ask` (47 messages of one sender and two of a public mail service, all mail read) and `actions=1` (mail actions, whose notices stay, and the search); P17.07 adds `commands=1` (the command layer: shortcuts, palette) for the keyboard-only journey of e2e/a11y.spec.ts.
+// same on a public computer); P26.03 adds `folders=pinned` (eight pinned folders for the strip, and one message with a text) and P26.04 `folders=ninth` (one more without a pin); P26.06 adds `folders=long` (names of 80 characters, one sender in seven filters), P26.16 `folders=line` (long filters, and rows in several folders), P26.07 `folders=ask` (47 messages of one sender and two of a public mail service, all mail read) and `actions=1` (mail actions, whose notices stay, and the search); P17.07 adds `commands=1` (the command layer: shortcuts, palette) for the keyboard-only journey of e2e/a11y.spec.ts.
 import { StrictMode, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { MailWorkspace } from '../../src/features/mail/MailWorkspace';
@@ -172,8 +172,38 @@ async function seedFolders(): Promise<void> {
       ...[3, 4, 5, 6, 7, 8].map((n) => own(n, name(`Arşiv ${n}`), 0, ['mehmet@example.com.tr']))]);
   }
   if (folderMode === 'ask') await seedAsk();
+  if (folderMode === 'line') await seedLines();
   if (withStates) await seedStates();
   while ((await store.call('scanFolderChunk', 500)).more);
+}
+/** P26.16: filters that are too long for the line under the title, and rows that are in other folders too. */
+async function seedLines(): Promise<void> {
+  const id = (n: number) => `0193d3c2-7a10-7000-8000-${String(n).padStart(12, '0')}`;
+  const senders = (...values: string[]) => values.map((value) => ({ kind: 'address', value }));
+  const from = (...values: string[]) => ({ field: 'from', any: senders(...values) });
+  const subject = (...any: string[]) => ({ field: 'subject', any });
+  const filter = (list: string[], cards: object[][] = [], except: object[] = []) => ({
+    version: 1, senders: senders(...list), cards: cards.map((rows, i) => ({ id: id(i + 1), rows })), except: { senders: [], rows: except.map((row, i) => ({ id: id(100 + i), ...row })) },
+  });
+  const two = (more: string[] = []) => filter(['muhasebe@firma.example', 'destek@firma.example'], [[from('bilgi@bulutbayi.example', 'fatura@limanenerji.example', 'post@nordlys.example'), subject('fatura', 'makbuz', ...more)]], [subject('reklam')]);
+  const most = filter([], Array.from({ length: 16 }, (_, g) => [
+    from(...Array.from({ length: 6 }, (_, i) => `kisi${i}.grup${g}@firma.example`)), subject('fatura', 'makbuz'), { field: 'to_cc', any: senders('ben@example.org', 'biz@example.org') }, { field: 'has_attachment', is: true },
+    { field: 'size', larger_than: 5_000_000 }, subject('dekont'), subject('ödeme'), subject('tahsilat'),
+  ]), Array.from({ length: 8 }, (_, i) => subject(`reklam ${i}`, 'kampanya')));
+  const folders = (waits: object) => ([
+    ['four', 'Dört gönderici', filter(['can@example.org', 'mehmet@example.com.tr', 'ayse.demirtas@posta.example', 'yonetim@kiyidernegi.example'])],
+    ['many', 'Beş yüz', filter(Array.from({ length: 500 }, (_, i) => `kisi${i}@firma.example`))],
+    ['two', 'İki grup', two()], ['paused', 'Durdurulmuş', two()], ['waits', 'Bekleyen', waits], ['most', 'En çok', most],
+    ['long', 'Uzun', filter([`bilgi@${'uzun-bir-ad.'.repeat(6)}example`, 'can@baska.example'])],
+    ['plain', 'Düz yazı', filter([], [[subject('<b>x</b> {count}', '\u05d7\u05e9\u05d1\u05d5\u05e0\u05d9\u05ea 7')]])],
+    ['a', 'Müşteri sözleşmeleri ve ekleri', filter(['can@example.org'])], ['b', 'Seyahat planları ve biletler', filter(['can@example.org'])], ['c', 'Banka hesap özetleri', filter(['can@example.org'])], ['d', 'Vergi', filter(['mehmet@example.com.tr'])],
+  ] as const).map(([key, name, definition], i) => ({
+    folder_id: `uf-${key}`, name, icon: 'folder', color: i % 7, position: 1 + i, notify: false, revision: 1, definition: JSON.stringify(definition), ...(key === 'paused' ? { paused_at: '2026-12-28T09:00:00Z' } : {}),
+  }));
+  await store.call('applyUserFolders', folders(two()));
+  await store.call('enqueueFolderOp', { kind: 'filter', folder: 'uf-waits', base: JSON.stringify(two()), definition: JSON.stringify(two(['dekont'])) });
+  await store.call('applyUserFolders', folders(two(['ödeme'])));
+  await store.call('claimFolderOp', new Date().toISOString());
 }
 /** The newest message is one of 47 of its sender; every mailbox has read all of its mail, so that no number is "at least". */
 async function seedAsk(): Promise<void> {

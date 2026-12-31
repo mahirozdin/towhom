@@ -17,6 +17,9 @@
 //     scrolls, onto a folder far below in the sidebar, which scrolls near its edge and beyond it, but never under a pointer that is over a whole target (P26.14, rows 7 and 8); no target changes its place while messages are dragged, the
 //     card stands beside the pointer on the right side and whole on the screen, also from right to left and with text at 200 %; a folder and a pin
 //     get another place in their own list;
+//   * the line of a filter (P26.16, rows 1 to 9) has at most three lines at 1440, 1024 and 390 px and at 360 px with text at 200 %, whole values, and a further group
+//     and an exception always in some form, also paused or waiting; it is measured again before a frame is drawn. A row (rows 10 and 11) names one other folder, and the
+//     text of the message stands beside it with at least 6rem or not at all;
 //   * "Don't let in" is reached by keyboard and seen when its row has the focus.
 import AxeBuilder from '@axe-core/playwright';
 import { expect, type Page } from '@playwright/test';
@@ -90,7 +93,142 @@ const cardOf = (page: Page) => page.evaluate(() => {
   return { left: r.left, right: r.right, top: r.top, height: r.height, whole: r.width > 0 && r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight };
 });
 
+/** Opens a folder from the sidebar, or from the boxes of a phone. */
+async function openFolder(page: Page, id: string): Promise<void> {
+  if (!(await page.locator('.workspace-sidebar').isVisible())) await page.locator('[data-action="boxes"], [data-action="toggle-sidebar"], [data-action="back"]').filter({ visible: true }).first().click();
+  await page.locator(`[data-user-folder="${id}"]`).click();
+  await expect(page.locator(`[data-selection="user-folder:${id}"] .filter-line`)).toBeVisible();
+}
+/** The line of the filter as it is drawn. `whole`: nothing of it is cut away; `cut`: its values with an ellipsis. */
+const lineOf = (page: Page) => page.evaluate(() => {
+  const el = document.querySelector<HTMLElement>('.filter-line-sentence:not(.filter-line-measure)');
+  if (!el) throw new Error('no line');
+  const values = [...el.querySelectorAll<HTMLElement>('b')];
+  const own = el.getBoundingClientRect();
+  return {
+    text: el.textContent, title: el.title, lines: Math.round(el.clientHeight / Number.parseFloat(getComputedStyle(el).lineHeight)),
+    whole: el.scrollHeight <= el.clientHeight + 1 && [...el.children].every((x) => { const r = x.getBoundingClientRect(); return r.left >= own.left - 1 && r.right <= own.right + 1 && r.bottom <= own.bottom + 1; }),
+    cut: values.filter((x) => x.scrollWidth > x.clientWidth + 1 && getComputedStyle(x).display === 'inline-block').map((x) => x.textContent),
+    // a value stands on one line
+    broken: values.filter((x) => new Set([...x.getClientRects()].map((r) => Math.round(r.top))).size > 1).map((x) => x.textContent), tags: el.querySelectorAll('b b, script').length,
+  };
+});
+
 export const SCENARIOS: Scenario[] = [
+  ...(['en', 'tr'] as const).map((locale): Scenario => ({
+    name: `the line of a filter has three lines at most and says what is left out, in ${locale} (P26.16)`,
+    run: async (page, url) => {
+      const en = locale === 'en';
+      for (const [width, scale] of [[1440, 1], [1024, 1], [390, 1], [360, 2]] as const) {
+        await page.setViewportSize({ width, height: 800 });
+        const errors = await open(page, url(`?folders=line&locale=${locale}&textScale=${scale}`));
+        const texts: Record<string, string> = {};
+        for (const id of ['four', 'many', 'two', 'paused', 'waits', 'most', 'long', 'plain']) {
+          await openFolder(page, `uf-${id}`);
+          const at = `${width} ${id}`;
+          const line = await lineOf(page);
+          texts[id] = line.text;
+          // only a value wider than the whole line is cut
+          expect({ at, ...line, lines: line.lines <= 3 }).toEqual({ at, ...line, lines: true, whole: true, broken: [], tags: 0, cut: id === 'long' || scale === 2 ? line.cut : [] });
+          expect(line.cut.length, at).toBeLessThanOrEqual(1);
+          expect(await pageFaults(page), at).toEqual([]);
+          expect(await serious(page), at).toEqual([]);
+        }
+        const at = `${width}: ${JSON.stringify(texts, null, 1)}`;
+        expect(texts['four'], at).toMatch(en ? /^From: can@example\.org/ : /^Gönderen: can@example\.org/);
+        expect(texts['many'], at).toMatch(en ? / or 4\d\d more$/ : / veya 4\d\d tane daha$/);
+        // the second group and the exception are always there in some form
+        for (const id of ['two', 'paused', 'waits']) {
+          // with text at 200 % in 360 px there is room for the numbers only
+          expect(texts[id], at).toMatch(scale === 2 ? /^2 (groups|grup) · / : en ? /^From: bilgi@.*(or else From|and 1 more group)/ : /^Gönderen: bilgi@.*(ya da Gönderen|ve 1 grup daha)/);
+          expect(texts[id], at).toMatch(en ? / · Except: ("reklam"|1 condition)$/ : / · Hariç: ("reklam"|1 koşul)$/);
+        }
+        expect(texts['most'], at).toMatch(en ? /(and 15 more|^16) groups · Except: 8 conditions$/ : /(ve 15 grup daha|^16 grup) · Hariç: 8 koşul$/);
+        expect(texts['plain'], at).toContain('"<b>x</b> {count}"');
+        // the whole sentence is the tooltip
+        await openFolder(page, 'uf-long');
+        expect((await lineOf(page)).title).toContain(`bilgi@${'uzun-bir-ad.'.repeat(6)}example`);
+        for (const [id, action] of [['paused', 'folder-resume'], ['waits', 'open-filter']] as const) {
+          await openFolder(page, `uf-${id}`);
+          const button = page.locator(`.filter-line [data-action="${action}"]`);
+          await expect(button).toBeInViewport({ ratio: 1 });
+          expect(await button.evaluate((el) => el.scrollWidth <= el.clientWidth + 1), `${width} ${id}`).toBe(true);
+        }
+        expect(errors).toEqual([]);
+      }
+    },
+  })),
+  {
+    name: 'the line of a filter shortens and grows with the window and the text size, and no frame shows a cut one (P26.16, 8)',
+    run: async (page, url) => {
+      await page.setViewportSize({ width: 1440, height: 800 });
+      const errors = await open(page, url('?folders=line'));
+      await openFolder(page, 'uf-many');
+      const wide = (await lineOf(page)).text;
+      // looks after every frame was drawn; a width that changed since the frame began belongs to the next one
+      await page.evaluate(() => {
+        const cut: string[] = [];
+        Object.assign(globalThis, { cutFrames: cut });
+        const line = () => document.querySelector<HTMLElement>('.filter-line-sentence:not(.filter-line-measure)');
+        const after = new MessageChannel();
+        let began: number | undefined;
+        after.port1.onmessage = () => {
+          const el = line();
+          if (el && el.clientWidth > 0 && el.clientWidth === began && el.scrollHeight > el.clientHeight + 1) cut.push(`${innerWidth}, ${began}: ${el.textContent}`);
+          requestAnimationFrame(frame);
+        };
+        const frame = () => {
+          began = line()?.clientWidth;
+          after.port2.postMessage(null);
+        };
+        requestAnimationFrame(frame);
+      });
+      const seen: string[] = [];
+      for (const width of [1024, 390, 1024, 1440]) {
+        await page.setViewportSize({ width, height: 800 });
+        await page.waitForFunction((w) => innerWidth === w, width);
+        await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+        await expect.poll(async () => { const l = await lineOf(page); return [l.lines <= 3, l.whole]; }, { message: `${width}` }).toEqual([true, true]);
+        seen.push((await lineOf(page)).text);
+      }
+      expect(seen[1]?.length).toBeLessThan(wide.length);
+      expect([seen[2], seen[3]]).toEqual([seen[0], wide]);
+      await page.evaluate(() => (globalThis as unknown as { __towhomE2E: { textScale(n: number): void } }).__towhomE2E.textScale(2));
+      await expect.poll(async () => { const l = await lineOf(page); return [l.text.length < wide.length, l.lines <= 3, l.whole]; }).toEqual([true, true, true]);
+      expect(await page.evaluate(() => (globalThis as unknown as { cutFrames: string[] }).cutFrames)).toEqual([]);
+      expect(errors).toEqual([]);
+    },
+  },
+  ...(['en', 'tr'] as const).map((locale): Scenario => ({
+    name: `a row names one other folder and counts the rest; the text of the message has 6rem or is absent, in ${locale} (P26.16, 10 and 11)`,
+    run: async (page, url) => {
+      for (const [width, scale] of [[1440, 1], [1024, 1], [390, 1], [360, 1], [390, 2]] as const) {
+        await page.setViewportSize({ width, height: 800 });
+        const errors = await open(page, url(`?folders=line&locale=${locale}&textScale=${scale}`));
+        await openFolder(page, 'uf-four');
+        await expect(page.locator('.inbox-folders').first()).toBeVisible();
+        const rows = await page.evaluate(() => [...document.querySelectorAll<HTMLElement>('.inbox-third')].map((third) => {
+          const own = third.getBoundingClientRect();
+          const inside = (el: Element | null) => { const r = el?.getBoundingClientRect(); return r !== undefined && r.top < own.bottom - 1 && r.left >= own.left - 1 && r.right <= own.right + 1; };
+          const folders = third.querySelector<HTMLElement>('.inbox-folders');
+          const text = third.querySelector<HTMLElement>('.inbox-snippet');
+          const parts = [...folders?.children ?? []].filter((x) => !x.classList.contains('visually-hidden'));
+          return {
+            says: parts.map((x) => x.textContent).join(''), whole: parts.every(inside),
+            // px of the text of the message in the line; 0: it is not there
+            text: text && inside(text) ? text.getBoundingClientRect().width : 0,
+          };
+        }));
+        const at = `${width} × ${scale}: ${JSON.stringify(rows)}`;
+        const [more, one] = locale === 'en' ? [/^Also in Müşteri sözleşme… and 2 more$/, /^Also in Vergi$/] : [/^Müşteri sözleşme… ve 2 klasörde daha var$/, /^Vergi klasöründe de var$/];
+        expect(rows.some((r) => more.test(r.says)) && rows.some((r) => one.test(r.says)), at).toBe(true);
+        expect(rows.every((r) => r.whole && (r.text === 0 || r.text >= 96)), at).toBe(true);
+        if (width === 1440) expect(rows.some((r) => one.test(r.says) && r.text >= 96), at).toBe(true);
+        expect(await serious(page), at).toEqual([]);
+        expect(errors).toEqual([]);
+      }
+    },
+  })),
   ...([['ltr', 1, 'full'], ['rtl', 2, 'reduced']] as const).map(([dir, scale, motion]): Scenario => ({
     name: `a message is dragged over the frame of the reader onto the strip, ${dir}, text size ${scale}: nothing moves, the card is beside the pointer (P26.08)`,
     run: async (page, url) => {

@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import '../src/i18n/all';
 import { type Locale, type MessageKey, type Params, translate } from '../src/i18n';
 import { changeDraft, definitionOf, draftOf, takeText } from '../src/features/folders/filterDraft';
-import { type SentenceWords, entryParts, partsText, sentenceParts } from '../src/features/folders/FilterSentence';
+import { type SentenceWords, entryParts, lineParts, lineSteps, partsText, sentenceParts } from '../src/features/folders/FilterSentence';
 import { type FolderDefinition, EMPTY_DEFINITION, definitionText, evaluate, mailFacts, parseDefinition } from '../src/store/folderFilter';
 
 const T = '2026-12-29T09:20:00Z';
@@ -82,5 +82,82 @@ describe('the sentence', () => {
     expect(text([])).toBe('removed');
     expect(text([{ sender: address('a@firma.example') }])).toBe('from a@firma.example');
     expect(text([{ except_sender: address('a@firma.example') }])).toBe('except from a@firma.example');
+  });
+});
+
+/** P26.16: the line under a folder's title. Texts: docs/product/folders.md "Folder page, strip and row"; order of the steps: p26-walkthrough-fixes.md. */
+describe('P26.16: the filter line', () => {
+  const line = (d: FolderDefinition, step: number, l: Locale = 'en') => partsText(lineParts(words(l), d, step));
+  const all = (d: FolderDefinition, l: Locale = 'en') => Array.from({ length: lineSteps(d) }, (_, i) => line(d, i, l));
+  const from = (...values: string[]) => ({ field: 'from' as const, any: values.map(address) });
+  const subject = (...any: string[]) => ({ field: 'subject' as const, any });
+  const four = filter({ senders: ['a', 'b', 'c', 'd'].map((x) => address(`${x}@firma.example`)) });
+
+  it('1: begins with the field, leaves out one whole value after the other and counts them', () => {
+    expect(line(four, 2)).toBe('From: a@firma.example, b@firma.example or 2 more');
+    expect(all(four)).toEqual([
+      'From: a@firma.example, b@firma.example, c@firma.example or d@firma.example', 'From: a@firma.example, b@firma.example, c@firma.example or 1 more',
+      'From: a@firma.example, b@firma.example or 2 more', 'From: a@firma.example or 3 more',
+    ]);
+    expect(line(four, 2, 'tr')).toBe('Gönderen: a@firma.example, b@firma.example veya 2 tane daha');
+    expect([line(four, 99), line(four, -1)]).toEqual([line(four, 3), line(four, 0)]); // never beyond the ends
+  });
+  it('2: 500 senders end with 499 more; one stands alone; no filter is said as before', () => {
+    const many = filter({ senders: Array.from({ length: 500 }, (_, i) => address(`k${i}@firma.example`)) });
+    expect([lineSteps(many), line(many, 499), line(many, 498)]).toEqual([500, 'From: k0@firma.example or 499 more', 'From: k0@firma.example, k1@firma.example or 498 more']);
+    expect(all(filter({ senders: [address('a@firma.example')] }))).toEqual(['From: a@firma.example']);
+    expect(all(EMPTY_DEFINITION)).toEqual(['No filter. Only messages you move here stay in this folder.']);
+    expect(all(EMPTY_DEFINITION, 'tr')).toEqual(['Filtre yok. Klasörde yalnız taşıdığınız iletiler durur.']);
+  });
+  it('3: first the condition that names most, then groups from the end, then the exception, then conditions of the first group; numbers only at the very end', () => {
+    const d = filter({
+      cards: [{ id: id(9), rows: [from('a@x.example', 'b@x.example', 'c@x.example'), subject('fatura', 'makbuz')] }], senders: [address('d@x.example'), address('e@x.example')],
+      except: { senders: [], rows: [{ id: id(8), ...subject('reklam') }] },
+    });
+    expect(all(d)).toEqual([
+      'From: a@x.example, b@x.example or c@x.example and Subject: "fatura" or "makbuz"; or else From: d@x.example or e@x.example · Except: "reklam"',
+      'From: a@x.example, b@x.example or 1 more and Subject: "fatura" or "makbuz"; or else From: d@x.example or e@x.example · Except: "reklam"',
+      'From: a@x.example, b@x.example or 1 more and Subject: "fatura" or "makbuz"; or else From: d@x.example or 1 more · Except: "reklam"',
+      'From: a@x.example, b@x.example or 1 more and Subject: "fatura" or 1 more; or else From: d@x.example or 1 more · Except: "reklam"',
+      'From: a@x.example or 2 more and Subject: "fatura" or 1 more; or else From: d@x.example or 1 more · Except: "reklam"',
+      'From: a@x.example or 2 more and Subject: "fatura" or 1 more and 1 more group · Except: "reklam"',
+      'From: a@x.example or 2 more and Subject: "fatura" or 1 more and 1 more group · Except: 1 condition',
+      'From: a@x.example or 2 more and 1 more condition and 1 more group · Except: 1 condition',
+      '2 groups · Except: 1 condition',
+    ]);
+    expect(all(d, 'tr').slice(-2)).toEqual(['Gönderen: a@x.example veya 2 tane daha ve 1 koşul daha ve 1 grup daha · Hariç: 1 koşul', '2 grup · Hariç: 1 koşul']);
+  });
+  it('4: 16 groups with 8 conditions and 8 exceptions end with counts that are right', () => {
+    const cards = Array.from({ length: 16 }, (_, i) => ({ id: id(100 + i), rows: Array.from({ length: 8 }, () => from(`g${i}@x.example`, 'b@x.example')) }));
+    const d = filter({ cards, except: { senders: [], rows: Array.from({ length: 8 }, (_, i) => ({ id: id(200 + i), ...subject(`w${i}`) })) } });
+    expect(line(d, lineSteps(d) - 1)).toBe('16 groups · Except: 8 conditions');
+    expect(line(d, lineSteps(d) - 2)).toBe('From: g0@x.example or 1 more and 7 more conditions and 15 more groups · Except: 8 conditions');
+    // every step says of every group and of the exception that it is there
+    for (const [i, text] of all(d).slice(0, -1).entries()) {
+      const groups = text.split('; or else ').length + Number(/and (\d+) more groups?/.exec(text)?.[1] ?? 0);
+      expect([i, groups, text.includes(' · Except: ')]).toEqual([i, 16, true]);
+    }
+  });
+  it('6: conditions without values, size, account and times', () => {
+    const d = filter({
+      cards: [{ id: id(9), rows: [{ field: 'has_attachment', is: true }, { field: 'size', larger_than: 5_000_000 }, { field: 'account', any: [id(1), id(2)] }], after: '2026-12-01T12:00:00Z' }],
+      senders: [{ ...address('a@x.example'), before: '2026-12-05T12:00:00Z' }, { ...address('b@x.example'), after: '2026-12-01T12:00:00Z', before: '2026-12-05T12:00:00Z' }],
+      except: { senders: [address('c@x.example')], rows: [{ id: id(8), field: 'to_cc', any: [address('d@x.example')] }, { id: id(7), field: 'has_attachment', is: false }] },
+    });
+    expect(line(d, 0)).toBe('Has attachment and Larger than 5 MB and Account: deniz@kuzey.example or an account you no longer have (since Dec 1, 2026); or else From: a@x.example (until Dec 5, 2026); '
+      + 'or else From: b@x.example (from Dec 1, 2026 until Dec 5, 2026) · Except: c@x.example, To or Cc: d@x.example or No attachment');
+    expect(line(d, 0, 'tr')).toBe('Ek var ve 5 MB üstü ve Hesap: deniz@kuzey.example veya artık sizde olmayan bir hesap (1 Ara 2026 tarihinden beri); ya da Gönderen: a@x.example (5 Ara 2026 tarihine kadar); '
+      + 'ya da Gönderen: b@x.example (1 Ara 2026 ile 5 Ara 2026 arasında) · Hariç: c@x.example, Kime ya da Bilgi: d@x.example veya Ek yok');
+  });
+  it('a filter of exceptions only, and one from a newer app', () => {
+    expect(all(filter({ except: { senders: [address('a@x.example'), address('b@x.example')], rows: [] } }))).toEqual(['Except: a@x.example or b@x.example', 'Except: a@x.example or 1 more']);
+    expect(all(filter({ except: { senders: [address('a@x.example')], rows: [{ id: id(8), ...subject('x') }] } })).at(-1)).toBe('Except: 2 conditions');
+    expect(all(filter({ cards: [{ id: id(9), rows: [subject('x'), from('a@x.example')] }] })).at(-1)).toBe('2 conditions');
+    const { definition } = parseDefinition(JSON.stringify({ version: 1, senders: [address('a@x.example')], cards: [{ id: id(9), rows: [{ field: 'newsletter', is: true }] }], except: { senders: [], rows: [] } }));
+    expect(line(definition, 0)).toBe('Something this version doesn\'t know; or else From: a@x.example');
+  });
+  it('9: a value stays one part and plain, whatever it holds', () => {
+    const d = filter({ cards: [{ id: id(9), rows: [subject('<b>{count}</b>', '\u05e9\u05dc\u05d5\u05dd or')] }] });
+    expect(lineParts(words('en'), d, 0).filter((p) => p.value).map((p) => p.text)).toEqual(['"<b>{count}</b>"', '"\u05e9\u05dc\u05d5\u05dd or"']);
   });
 });

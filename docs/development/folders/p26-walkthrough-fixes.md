@@ -1,10 +1,10 @@
 # P26 — Fixes from the first walkthrough: task specifications
 
-> Last updated: 2026-12-31 — P26.15
+> Last updated: 2026-12-31 — P26.16, P26.15
 > Source: walk through the finished P24–P26 on 2026-12-31 (desktop, phone width, second device, offline), code reading at `9a1a4070`; [folders](../../product/folders.md), [ADR-0037](../../adr/0037-user-folders-and-filters.md) · Owner of: the task specifications P26.12–P26.21 and the measures they change
 
 The walk found no blocker, but words that were not true, a typed value that was lost and a letter that archived a message. These ten tasks close that.
-Behaviour and texts are in [folders](../../product/folders.md), which already says what these tasks build; this file does not repeat its text tables. **Built so far: P26.12, P26.13, P26.14, P26.15.**
+Behaviour and texts are in [folders](../../product/folders.md), which already says what these tasks build; this file does not repeat its text tables. **Built so far: P26.12, P26.13, P26.14, P26.15, P26.16.**
 
 ## How to read a task
 
@@ -214,7 +214,7 @@ Primary the first choice says that the next ones keep coming to a folder the mes
 **Expected**
 - The line begins with the field: "From: a@…, b@… or 2 more". Its words are in [folders](../../product/folders.md#folder-page-strip-and-row). The editor keeps the full sentence.
 - It has at most three lines at every width and shortens by **whole** values, in this order, until it fits: (1) the values of the condition that names most, one at a time, down to one, always with "or {n} more"; (2) whole groups from the end, with "and {n} more groups";
-  (3) the exception down to "Except: {n} conditions". A further group and an exception are therefore **always** seen in some form. No ellipsis stands in place of a count.
+  (3) the exception down to "Except: {n} conditions"; (4, added when built) the conditions of the first group from the end, "and {n} more conditions"; (5, added when built) only the numbers, "16 groups · Except: 8 conditions", because 72 letters are all that three lines of 360 px hold at text size 2. A further group and an exception are therefore **always** seen in some form. No ellipsis stands in place of a count.
 - Decided: only a single value that is wider than the whole line is cut, at its end, with an ellipsis.
 - The paused line and the one that waits for an answer shorten the same way, also on a phone. The whole sentence is the tooltip and what a screen reader reads.
 - The line is measured again when width, text size, language or filter changes, before the screen is drawn: it never flickers.

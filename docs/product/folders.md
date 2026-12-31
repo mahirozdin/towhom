@@ -1,9 +1,9 @@
 # Folders, filters and Primary
 
-> Last updated: 2026-12-31 — P26.15, P26.11, P26.10, P25.11, P25.10, P26.12, P26.09, P26.08, P26.07, P26.06, P26.05, P26.04, P26.03, P26.02, P26.01, P25.09, P25.08, P25.07, P25.01, P24.00
+> Last updated: 2026-12-31 — P26.16, P26.15, P26.11, P26.10, P25.11, P25.10, P26.12, P26.09, P26.08, P26.07, P26.06, P26.05, P26.04, P26.03, P26.02, P26.01, P25.09, P25.08, P25.07, P25.01, P24.00
 > Source: owner decisions 2026-12-29 (KR46–KR51), [ADR-0037](../adr/0037-user-folders-and-filters.md), [ADR-0038](../adr/0038-gmail-tabs-as-provider-facts.md) · Owner of: folders of the user, filters, Primary, pins and the question after a move: their meaning, scenarios and texts
 
-**Status: folders and filters are built (P25), and Primary as list, number and start view with the notifications by place (P26.01, P26.02), the strip with its keys (P26.03) and pinning (P26.04). A message is moved by keyboard, button, mouse (P26.08) and finger (P26.09), once (P26.05, P26.06) or for good (P26.07). P26 is built.** Phases P24–P27 build it. The sidebar has folders since P25.07 ([UX](ux.md), UX-02): make, rename, icon and color, order, delete, open. The filter is written in an editor that shows what comes in and goes out before it is saved (P25.08). The folder has its page with the filter, its states and its changes (P25.09). There is no "Why here?" yet (P27). What the [first walkthrough](../development/folders/p26-walkthrough-fixes.md) changed in this file is the goal of P26.12–P26.21; P26.12–P26.15 are built, the others are **not built yet**. Where data lives, where membership is computed,
+**Status: folders and filters are built (P25), and Primary as list, number and start view with the notifications by place (P26.01, P26.02), the strip with its keys (P26.03) and pinning (P26.04). A message is moved by keyboard, button, mouse (P26.08) and finger (P26.09), once (P26.05, P26.06) or for good (P26.07). P26 is built.** Phases P24–P27 build it. The sidebar has folders since P25.07 ([UX](ux.md), UX-02): make, rename, icon and color, order, delete, open. The filter is written in an editor that shows what comes in and goes out before it is saved (P25.08). The folder has its page with the filter, its states and its changes (P25.09). There is no "Why here?" yet (P27). What the [first walkthrough](../development/folders/p26-walkthrough-fixes.md) changed in this file is the goal of P26.12–P26.21; P26.12–P26.16 are built, the others are **not built yet**. Where data lives, where membership is computed,
 how undo works and all limits are in [ADR-0037](../adr/0037-user-folders-and-filters.md). Values marked [PROPOSED] can change without a new decision.
 
 ## The rule in three sentences
@@ -204,8 +204,8 @@ A number has one meaning and says its scope.
 | Filter full | What the limit is, and that a domain needs one entry for all its addresses |
 | A filter saved offline that another device changed at the same entry | The server's filter works; the folder says that the change waits for an answer |
 
-**The folder's page** has the filter as one sentence under its title. Pressing it opens the editor in place. A long one begins with the field and is shortened by whole values, groups and
-conditions, each with their number, so that a further group and an exception are always seen. With no filter "Add filter" stands there, also when the folder is not empty.
+**The folder's page** has the filter as one line under its title. Pressing it opens the editor in place. The line begins with the field, has three lines at most and is shortened by whole values, groups and
+conditions, each with their number, so that a further group and an exception are always seen. Where not even the first condition has room (a phone with text at 200 %), only the numbers stand there. With no filter "Add filter" stands there, also when the folder is not empty.
 Every message in it answers "Why here?": the value that matched, or "Moved by hand", with "Don't put this sender here anymore".
 
 ## Notifications
@@ -307,7 +307,8 @@ Every text in English and Turkish (I-14). The word is **filter / filtre**; the u
 | Menu, delete | Your messages are not deleted | İletileriniz silinmez |
 | Filter line | Edit · Add filter | Düzenle · Filtre ekle |
 | Filter line, conditions | From: {values} · To or Cc: {values} · Subject: {values} · Account: {values} · Has attachment · No attachment · Larger than {size} · ({time}) | Gönderen: {values} · Kime ya da Bilgi: {values} · Konu: {values} · Hesap: {values} · Ek var · Ek yok · {size} üstü · ({time}) |
-| Filter line, joined and shortened | {a} and {b} · {a}; or else {b} · or {count} more · and {count} more groups · Except: {values} · Except: {count} conditions | {a} ve {b} · {a}; ya da {b} · veya {count} tane daha · ve {count} grup daha · Hariç: {values} · Hariç: {count} koşul |
+| Filter line, joined and shortened | {a} and {b} · {a}; or else {b} · or {count} more · and {count} more groups · Except: {values} · Except: {count} conditions · and {count} more conditions · {count} groups · {count} conditions | {a} ve {b} · {a}; ya da {b} · veya {count} tane daha · ve {count} grup daha · Hariç: {values} · Hariç: {count} koşul · ve {count} koşul daha · {count} grup · {count} koşul |
+| Filter line, times; unknown | since {date} · until {date} · from {date} until {end} · Something this version doesn't know | {date} tarihinden beri · {date} tarihine kadar · {date} ile {end} arasında · Bu sürümün bilmediği bir koşul |
 | Frame of the editor | Widen · Shrink | Büyüt · Küçült |
 | Badges in place | Comes in · Goes out | Girecek · Çıkacak |
 | Empty, no filter | {folder} is empty. Move a message here, or add a filter and matching messages come by themselves. | {folder} klasörü boş. Buraya bir ileti taşıyın ya da filtre ekleyin; uyan iletiler kendiliğinden gelir. |
