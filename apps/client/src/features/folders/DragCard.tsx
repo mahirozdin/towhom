@@ -1,30 +1,47 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The card beside the pointer while messages are dragged (P26.08): what is dragged, and under it what a drop here does, or why the target is
-// off. A row of the sidebar says it too, but cuts a longer name.
+// off. It alone says it: a row of the sidebar shows its name, which is all it has room for (P26.14).
 import { useLayoutEffect, useRef } from 'react';
 import { Avatar } from '../../design/controls/Avatar';
 import { type Translate, useT } from '../../i18n/I18nProvider';
+import type { MessageKey } from '../../i18n';
 import { parseMailbox } from '../../reader/sender';
+import { PRIMARY } from '../../store/folderOperations';
 import { type MailDrag, useDrag, followPointer } from './dragStore';
+import { type RealView, kindOf } from './dropTargets';
 
 const GAP_PX = 12;
 const EDGE_PX = 4;
 
-/** "Drop in {target}"; `name` null = Primary. */
-export const dropText = (t: Translate, name: string | null) => (name === null ? t('folders.drag.dropPrimary') : t('folders.drag.drop', { target: name }));
+const TO_VIEW: Record<RealView, MessageKey> = { archive: 'folders.drag.dropArchive', junk: 'folders.drag.dropSpam', trash: 'folders.drag.dropTrash' };
 
-/** `nameOf`: the name of a target; null = Primary. */
-export function DragCard({ nameOf }: { nameOf(target: string): string | null }) {
-  const { drag, over } = useDrag();
-  if (drag?.kind !== 'mail') return null;
-  const note = !over?.verdict ? null : over.verdict.state === 'off' ? over.verdict.reason : { target: over.target };
-  return <Card messages={drag.messages} note={note} nameOf={nameOf} />;
+/** The names of the folders there are now; undefined = there is none like it (any more). */
+export interface TargetNames {
+  own(folderId: string): string | undefined;
+  group(key: string): string | undefined;
 }
 
-function Card({ messages, note, nameOf }: { messages: MailDrag['messages']; note: string | { target: string } | null; nameOf(target: string): string | null }) {
+/** What a drop on the target does; null = nobody can name it, because it just went away. */
+function dropText(t: Translate, target: string, names: TargetNames): string | null {
+  const kind = kindOf(target);
+  if (kind === null) return null;
+  if ('view' in kind) return t(TO_VIEW[kind.view]);
+  if ('own' in kind && kind.own === PRIMARY) return t('folders.drag.dropPrimary');
+  const name = 'own' in kind ? names.own(kind.own) : names.group(kind.group);
+  return name === undefined ? null : t('own' in kind ? 'folders.drag.drop' : 'folders.drag.dropAccount', { target: name });
+}
+
+export function DragCard({ names }: { names: TargetNames }) {
+  const t = useT();
+  const { drag, over } = useDrag();
+  if (drag?.kind !== 'mail') return null;
+  const note = !over?.verdict ? null : over.verdict.state === 'off' ? over.verdict.reason : dropText(t, over.target, names);
+  return <Card messages={drag.messages} note={note} />;
+}
+
+function Card({ messages, note }: { messages: MailDrag['messages']; note: string | null }) {
   const t = useT();
   const card = useRef<HTMLDivElement>(null);
-  const noted = note !== null;
   // beside the pointer, on the side where the line goes on, and always whole on the screen
   useLayoutEffect(() => followPointer((x, y) => {
     const el = card.current;
@@ -34,7 +51,7 @@ function Card({ messages, note, nameOf }: { messages: MailDrag['messages']; note
     const left = Math.max(EDGE_PX, Math.min(rtl ? x - GAP_PX - width : x + GAP_PX, window.innerWidth - width - EDGE_PX));
     const top = Math.max(EDGE_PX, Math.min(y + GAP_PX, window.innerHeight - height - EDGE_PX));
     el.style.translate = `${rtl ? left + width - window.innerWidth : left}px ${top}px`; // from the corner where it stands
-  }), [noted]);
+  }), [note]); // another sentence has another size
   const [first] = messages;
   if (!first) return null;
   const { name, address } = parseMailbox(first.envelope?.sender ?? '');
@@ -46,7 +63,7 @@ function Card({ messages, note, nameOf }: { messages: MailDrag['messages']; note
       {several ? null : <Avatar small name={name || address || '?'} />}
       <span className="drag-card-text">
         <span className="drag-card-name" dir="auto">{text}</span>
-        {note === null ? null : <span className="drag-card-note">{typeof note === 'string' ? note : dropText(t, nameOf(note.target))}</span>}
+        {note === null ? null : <span className="drag-card-note">{note}</span>}
       </span>
     </div>
   );

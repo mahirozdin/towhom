@@ -8,7 +8,7 @@
 // (the Library entry Drafts over two drafts); P21.06 adds `sends=1` (the outgoing bar over a held, a failed and an uncertain send); P22.03 adds `reminders=1` (a snoozed and a
 // followed message, two scheduled sends); P21.08 adds `long=1` (200 more messages in Projeler/2026;
 // `deliver(n)` puts n newer ones on top, as a sync does), and `density(name)` switches the density in place; P24.07 adds `labels=1` (40 folders
-// more, some with awkward names, and the third mailbox) and `textScale(n)`; P25.07 adds `folders=1` (three folders of the user, one of them with a
+// more, some with awkward names, and the third mailbox) and `textScale(n)`; P26.14 adds `labels=n` (n of them) and `foot=1` (the foot of the sidebar); P25.07 adds `folders=1` (three folders of the user, one of them with a
 // filter, and the offline source over them); P25.09 adds `folders=states` (one folder more for each state of its page) and `folders=public` (the
 // same on a public computer); P26.03 adds `folders=pinned` (eight pinned folders for the strip, and one message with a text) and P26.04 `folders=ninth` (one more without a pin); P26.06 adds `folders=long` (names of 80 characters, one sender in seven filters), P26.07 `folders=ask` (47 messages of one sender and two of a public mail service, all mail read) and `actions=1` (mail actions, whose notices stay, and the search); P17.07 adds `commands=1` (the command layer: shortcuts, palette) for the keyboard-only journey of e2e/a11y.spec.ts.
 import { StrictMode, useEffect, useState } from 'react';
@@ -58,7 +58,8 @@ const ENVELOPES: [string, string, string, string][] = [
   ['c1', 'Disabled <x@example.net>', 'From a disabled mailbox', ''],
 ];
 
-const withLabels = new URLSearchParams(globalThis.location.search).get('labels') === '1';
+const labels = Number(new URLSearchParams(globalThis.location.search).get('labels') ?? '0');
+const withLabels = labels > 0;
 async function seed(): Promise<void> {
   await store.open({ instanceId: globalThis.location.origin, organizationId: 'org-e2e-workspace' }, { persistent: false });
   await store.call('upsertAccount', acct('acc-a', 'gmail'));
@@ -67,7 +68,7 @@ async function seed(): Promise<void> {
   await store.call('upsertFolders', 'acc-a', [
     fold('a-in', 'Gelen Kutusu', 'inbox'), fold('a-imp', 'Important', 'important'), fold('a-sent', 'Gönderilmiş', 'sent'),
     fold('a-ar', 'Arşiv', 'archive'), fold('a-junk', 'Spam', 'junk'), fold('a-tr', 'Çöp Kutusu', 'trash'), fold('a-user', 'Projeler/2026'),
-    ...(withLabels ? [...Array.from({ length: 40 }, (_, i) => fold(`a-l${i}`, `Etiket ${i + 1}`)), fold('a-tag', '<b>kalın</b>'), fold('a-rtl', 'مجلد العمل'), fold('a-long', 'Uzun'.repeat(75))] : []),
+    ...(withLabels ? [...Array.from({ length: labels === 1 ? 40 : labels }, (_, i) => fold(`a-l${i}`, `Etiket ${i + 1}`)), fold('a-tag', '<b>kalın</b>'), fold('a-rtl', 'مجلد العمل'), fold('a-long', 'Uzun'.repeat(75))] : []),
   ]);
   await store.call('upsertFolders', 'acc-b', [fold('b-in', 'INBOX', 'inbox')]);
   await store.call('upsertFolders', 'acc-c', [fold('c-in', 'INBOX', 'inbox')]);
@@ -274,6 +275,7 @@ function Harness() {
         } }} store={store} bodySource={unavailableBodySource} refreshKey={refreshKey} {...(commands ? { commands } : {})} {...actions}
           {...(withReminders ? { reminders: REMINDERS } : {})}
           {...(withFolders ? { userFolders: FOLDERS } : {})}
+          {...(params.get('foot') === '1' ? { onSettings: () => undefined } : {})}
           {...(withSenders ? { senders: SENDERS } : {})}
           {...(withDrafts || withSends ? { library: { entries: ['drafts'] as const, open: () => undefined } } : {})} />
           {withSends ? <div className="shell-notices"><OutgoingBar store={store} onOpen={setDraftId} onUnsent={() => setList('unsent')} /></div> : null}</div></div> : null}

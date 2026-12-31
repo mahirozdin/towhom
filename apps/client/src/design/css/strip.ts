@@ -15,12 +15,10 @@ export const stripCss = `
 .strip-item > .icon, .strip-item > .folder-ink > .icon { flex: none; inline-size: 1rem; block-size: 1rem; }
 .strip-item > .icon { color: var(--color-text-muted); }
 .strip-name { min-inline-size: 0; overflow: clip visible; text-overflow: ellipsis; }
-/* the bold name takes its room from the start: opening a folder moves no other item */
-.strip-name::after { content: attr(data-bold); content: attr(data-bold) / ""; display: block; block-size: 0; overflow: hidden; visibility: hidden; font-weight: var(--font-weight-semibold); }
 .strip-count { flex: none; font-size: var(--font-size-xs); font-variant-numeric: tabular-nums; color: var(--color-text-muted); }
-.strip-item[aria-current="page"] { font-weight: var(--font-weight-semibold); }
+/* the open item is told by its line, its icon and aria-current, never by its weight: so it moves no other item, and no gap holds room for a bold name */
 .strip-item[aria-current="page"] > :is(.icon, .folder-ink) { color: var(--color-accent-text); }
-.strip-item[aria-current="page"] > .strip-count { font-weight: var(--font-weight-medium); color: var(--color-text); }
+.strip-item[aria-current="page"] > .strip-count { color: var(--color-text); }
 .strip-items > li:has(> [aria-current="page"])::after { content: ""; position: absolute; inset: auto 0.4375rem 0; block-size: 2px; background: var(--color-accent-text); }
 /* the menu of an item, under its start or its end: outside the row, which clips */
 .strip-menu { position: absolute; inset-block: 0; inline-size: 0; }

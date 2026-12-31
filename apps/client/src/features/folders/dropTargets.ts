@@ -15,11 +15,21 @@ export const ownTarget = (folderId: string) => `own:${folderId}`;
 export const PRIMARY_TARGET = ownTarget(PRIMARY);
 export const groupTarget = (key: string) => `group:${key}`;
 const VIEWS = ['archive', 'junk', 'trash'] as const;
-type RealView = (typeof VIEWS)[number];
+export type RealView = (typeof VIEWS)[number];
 /** The target of a view in the sidebar; null = nothing can be dropped there. */
 export const viewTarget = (view: InboxView): string | null => (view === 'primary' ? PRIMARY_TARGET : (VIEWS as readonly InboxView[]).includes(view) ? `view:${view}` : null);
 /** The folder of the user, or Primary, that a target is; null = a place of the mailbox. */
 export const ownOf = (target: string): string | null => (target.startsWith('own:') ? target.slice('own:'.length) : null);
+
+/** What a target is, for the words about it: a folder of the user or Primary, a view of the mailboxes, or a folder of the accounts. */
+export type TargetKind = { readonly own: string } | { readonly view: RealView } | { readonly group: string };
+export function kindOf(target: string): TargetKind | null {
+  const own = ownOf(target);
+  if (own !== null) return { own };
+  const view = VIEWS.find((v) => target === `view:${v}`);
+  if (view !== undefined) return { view };
+  return target.startsWith('group:') ? { group: target.slice('group:'.length) } : null;
+}
 
 /** Why nothing would happen. `missing`: mailboxes without such a folder. */
 export type DropReason = MoveBar | 'there' | 'notReceived' | { readonly missing: readonly string[] };

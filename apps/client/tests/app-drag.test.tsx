@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // SPDX-License-Identifier: AGPL-3.0-only
 // P26.08 through the real <App/> (docs/development/folders/p26-primary-strip-drag.md, rows 1, 2, 4–6, 9–12, 14, 16–20): rows are dragged onto
-// folders with the mouse, and folders and pins among themselves. jsdom has no layout: what lies under the pointer is said by the test
+// folders with the mouse, and folders and pins among themselves. P26.14 (p26-walkthrough-fixes.md, rows 1–6): the card names the real target. jsdom has no layout: what lies under the pointer is said by the test
 // (`under`); the real mouse is in e2e/folders-support.ts (rows 7, 8, 13, 15), the recogniser in gestures.test.ts.
 import { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -52,7 +52,7 @@ const view = (name: string) => `.tree-item[data-view="${name}"]`;
 const CARD = '.drag-card';
 const F = make('F', 'Faturalar');
 
-interface Options extends SignInOptions { has?: FolderOp[]; mails?: Mail[]; places?: [string, string][]; three?: boolean; projects?: boolean; at?: string }
+interface Options extends SignInOptions { has?: FolderOp[]; mails?: Mail[]; places?: [string, string][]; three?: boolean; projects?: boolean; at?: string; account?: ReturnType<typeof folder>[] }
 async function start(o: Options = {}) {
   vi.stubGlobal('innerWidth', 1440);
   const net: Net = { online: true, accounts: o.three ? [ACC, ACC2, ACC3] : [ACC], features: ['user_folders'] };
@@ -60,7 +60,7 @@ async function start(o: Options = {}) {
   for (const op of o.has ?? []) server.other(op);
   folderRoutes(net, server);
   mailbox(net, ACC, {
-    folders: [folder('in', 'INBOX', 'inbox'), folder('ar', 'Arşiv', 'archive'), folder('ju', 'Spam', 'junk'), folder('tr', 'Çöp', 'trash'), folder('dr', 'Drafts', 'drafts'), { ...folder('pr', 'Projeler'), path: ['Projeler'] }],
+    folders: [folder('in', 'INBOX', 'inbox'), folder('ar', 'Arşiv', 'archive'), folder('ju', 'Spam', 'junk'), folder('tr', 'Çöp', 'trash'), folder('dr', 'Drafts', 'drafts'), { ...folder('pr', 'Projeler'), path: ['Projeler'] }, ...(o.account ?? [])],
     mails: o.mails ?? [mail('m1', 1), mail('m2', 2), mail('m3', 3), mail('m4', 4)],
   });
   if (o.three) for (const [id, n] of [[ACC2, 2], [ACC3, 3]] as const) mailbox(net, id, { folders: [folder(`in${n}`, 'INBOX', 'inbox'), folder(`ar${n}`, 'Archive', 'archive'), folder(`tr${n}`, 'Trash', 'trash'), ...(o.projects && n === 2 ? [{ ...folder('pr2', 'Projeler'), path: ['Projeler'] }] : [])], mails: [mail(`n${n}`, 10 + n, { folders: [`in${n}`] })] });
@@ -167,7 +167,7 @@ describe('dragging messages (P26.08 a)', () => {
     expect(a.q(CARD)?.textContent).toContain('Konu m2');
     await a.over(inTree('F'));
     expect(a.q(inTree('F'))?.dataset['drop']).toBe('over');
-    expect(a.q(`${inTree('F')} .tree-name`)?.textContent).toBe('Drop in Faturalar');
+    expect([a.q(`${inTree('F')} .tree-name`)?.textContent, a.q('.drag-card-note')?.textContent]).toEqual(['Faturalar', 'Drop in Faturalar']); // P26.14: the sentence is on the card only
     expect(a.q(inStrip('F'))?.dataset['drop']).toBe('on'); // the same folder, but not under the pointer
     await a.release();
     await a.lists('m4', 'm3', 'm1');
@@ -320,7 +320,7 @@ describe('dragging messages (P26.08 a)', () => {
     await a.tick('n3', 'n2', 'm4');
     await a.grab(row('n2'));
     await a.over(view('trash'));
-    expect(a.q(`${view('trash')} .tree-name`)?.textContent).toBe('Drop in Trash');
+    expect([a.q(`${view('trash')} .tree-name`)?.textContent, a.q('.drag-card-note')?.textContent]).toEqual(['Trash', 'Drop in Trash']);
     await a.release();
     await a.lists('m3', 'm2', 'm1');
     await a.notice('Moved to Trash: 3 messages');
@@ -373,6 +373,48 @@ describe('dragging messages (P26.08 a)', () => {
     expect(a.ticked().sort()).toEqual(['m4', 'n2']);
   }, TIMEOUT);
 
+  const GROUP = '[data-kind="group"][data-folder-id="fa"]';
+  type Does = { place: string } | { action: string; target_folder_id?: string };
+  const DROPS: [string, string, string, string, Does][] = [
+    ['Archive', view('archive'), 'Drop in Archive', 'Arşive bırak', { action: 'archive' }],
+    ['Spam', view('junk'), 'Drop in Spam', "Spam'e bırak", { action: 'move', target_folder_id: 'ju' }],
+    ['Trash', view('trash'), 'Drop in Trash', "Çöp Kutusu'na bırak", { action: 'trash' }],
+    ['a folder of the account', GROUP, 'Drop in Faturalar in your account', 'Hesabınızdaki Faturalar klasörüne bırak', { action: 'move', target_folder_id: 'fa' }],
+    ['the folder of the user with the same name', inTree('F'), 'Drop in Faturalar', 'Faturalar klasörüne bırak', { place: 'F' }],
+    ['Primary in the sidebar', view('primary'), 'Drop in Primary', "Birincil'e bırak", { place: 'primary' }],
+    ['Primary in the strip', inStrip('primary'), 'Drop in Primary', "Birincil'e bırak", { place: 'primary' }],
+  ];
+  it.each(DROPS.flatMap(([where, target, en, tr, does]) => [['en', where, target, en, does], ['tr', where, target, tr, does]] as const))(
+    'P26.14, 1–3 and 5 (%s): over %s the card says what the drop then does', async (language, _, target, sentence, does) => {
+      // to Primary only what is not there can go
+      const from = 'place' in does && does.place === 'primary' ? { places: [['m2', 'F']] as [string, string][], at: inTree('F') } : {};
+      const a = await start({ language, has: [F], account: [{ ...folder('fa', 'Faturalar'), path: ['Faturalar'] }], ...from });
+      const ops = (await a.call('listFolderOps')).length;
+      const name = () => a.q(`${target} :is(.tree-name, .strip-name)`)?.textContent;
+      const before = name();
+      await a.grab(row('m2'));
+      await a.over(target);
+      expect([a.q('.drag-card-note')?.textContent, name()]).toEqual([sentence, before]);
+      await a.release();
+      if ('place' in does) {
+        expect((await a.call('listFolderOps')).slice(ops)).toMatchObject([{ op: placed(does.place, 'm2') }]);
+        expect(a.real()).toEqual([]);
+      } else {
+        await a.until(() => a.real().length === 1);
+        expect(a.real()).toMatchObject([{ message_ids: ['m2'], ...does }]);
+        expect((await a.call('listFolderOps')).length).toBe(ops);
+      }
+    }, TIMEOUT);
+
+  it('P26.14, 6: the row under the pointer shows its whole name and nothing else', async () => {
+    const a = await start({ language: 'tr', has: [make('O', 'Okunacaklar')] });
+    await a.grab(row('m2'));
+    await a.over(inTree('O'));
+    expect([a.q(inTree('O'))?.dataset['drop'], a.q(`${inTree('O')} .tree-name`)?.textContent, a.q('.drag-card-note')?.textContent]).toEqual(['over', 'Okunacaklar', 'Okunacaklar klasörüne bırak']);
+    await a.drop(null);
+    await a.nothing();
+  }, TIMEOUT);
+
   it('14: subjects are text with their own direction; an empty one says so', async () => {
     const long = 'uzun '.repeat(60).trim();
     const subjects: [string, string, string][] = [['m1', '<img src=x>', '<img src=x>'], ['m2', '', '(no subject)'], ['m3', long, long], ['m4', 'مرحبا بالعالم', 'مرحبا بالعالم']];
@@ -409,8 +451,8 @@ describe('dragging messages (P26.08 a)', () => {
     a.server.other({ kind: 'delete', folder: 'G' });
     await act(async () => a.c.online());
     await a.gone(inTree('G'));
+    expect([a.q(CARD) !== null, a.q('.drag-card-note')]).toEqual([true, null]); // the drag goes on; what nobody can name is not named (P26.14, row 4)
     under = a.q('.tree-heading');
-    expect(a.q(CARD)).not.toBeNull(); // the drag goes on
     await a.release();
     await a.lists('m4', 'm3', 'm2', 'm1');
     await a.nothing();

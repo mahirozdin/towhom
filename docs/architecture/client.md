@@ -1,6 +1,6 @@
 # Client architecture — one codebase, six surfaces
 
-> Last updated: 2026-12-31 — P26.13, P26.12, P26.09, P26.08, P26.07, P26.06, P26.04, P26.03, P26.02, P26.01, P25.09, P25.08, P25.07, P25.06, P25.05, P25.02, P24.07, P24.04, P24.03, P24.01, P23.17, P22.43, P22.41, P22.37, P22.35, P22.32, P22.31, P22.30, P22.29, P22.25, P22.19, P22.17, P22.13, P22.12, P22.08, P22.07, P22.06, P22.04, P22.03, P22.02, P22.01, P21.18, P21.14, P20.18, P21.12, P21.10, P21.09, P21.03, P21.08, P21.05
+> Last updated: 2026-12-31 — P26.14, P26.13, P26.12, P26.09, P26.08, P26.07, P26.06, P26.04, P26.03, P26.02, P26.01, P25.09, P25.08, P25.07, P25.06, P25.05, P25.02, P24.07, P24.04, P24.03, P24.01, P23.17, P22.43, P22.41, P22.37, P22.35, P22.32, P22.31, P22.30, P22.29, P22.25, P22.19, P22.17, P22.13, P22.12, P22.08, P22.07, P22.06, P22.04, P22.03, P22.02, P22.01, P21.18, P21.14, P20.18, P21.12, P21.10, P21.09, P21.03, P21.08, P21.05
 > Source: blueprint §6.1–§6.6 · Owner of: ToWhom's single TypeScript/React client, its shells, surface matrix, client rules, local storage/offline, HTML mail rendering and notifications.
 
 Related: [system overview](overview.md) · [sync](sync.md) · [data model (client SQLite schema)](data-model.md) · [threat model](../security/threat-model.md) · [performance budget](../benchmarks/performance-budget.md)
@@ -437,7 +437,7 @@ ADR: [ADR-0037 A folder is a definition plus a filter that lives in ToWhom](../a
   are opened, unless the target has a row under "Except". Asked one read at a time, after the panel is drawn; the button reads once more for the messages that lie in the source by hand.
   **Dragging (P26.08):** `features/commands/gestures.ts` is the one recogniser (click, swipe, drag), `useGestures.ts` its handlers on a list; the list captures the pointer, so neither the frame of the reader nor a row that leaves the virtual list ends a drag.
   `dragStore.ts` holds what is dragged and what lies under the pointer outside React; targets, dragged rows and the card (`DragCard.tsx`) read it with `useSyncExternalStore`, and one animation frame per move finds the target, scrolls the sidebar and places the card, so the
-  mail screen, the tree and the reader do not render. `dropTargets.ts` is pure: which target takes these messages, why not, and the action it is. The drop calls `moveToFolder` or `act` as the menu does.
+  mail screen, the tree and the reader do not render. `dropTargets.ts` is pure: which target takes these messages, why not, what kind it is (`kindOf`, from which the card has its sentence) and the action it is. The drop calls `moveToFolder` or `act` as the menu does.
   **On a phone (P26.09):** the recogniser also knows a long press; `useGestures.ts` has its clock and stops the click and the context menu after it. `PhoneSelection.tsx` is the head and the bar of ticked rows; both bars take what they offer from `useBulkActions`. `MoveSheet.tsx` is drawn by the workspace, not by
   the button, over the same options (`useMoveOptions`, `SearchList`). `MoveQuestion` gets `sheet`; what was chosen in it is kept by the workspace per move, because the panel changes its pane. Rows get one stable callback that opens or ticks.
   `nav.pinned2` to `nav.pinned9` are commands of the shortcut list only on a server that keeps folders (`absentCommands`).

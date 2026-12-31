@@ -112,7 +112,7 @@ import { isNotSent } from './unsent';
 import { type AttachmentLister, knownOriginal, loadReplyContext } from './replyContext';
 import { counted } from '../folders/counts';
 import { FilterLine } from '../folders/FilterLine';
-import { DragCard } from '../folders/DragCard';
+import { DragCard, type TargetNames } from '../folders/DragCard';
 import { type DragPlan, currentDrag } from '../folders/dragStore';
 import { type DropReason, dropJudge, dropRequest, groupTarget, ownOf, ownTarget, viewTarget } from '../folders/dropTargets';
 import { FolderStrip } from '../folders/FolderStrip';
@@ -1607,8 +1607,8 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     }, () => undefined);
     return { drag: { kind: 'mail', messages, judge: judge() }, onTarget: (target) => dropped.current(target, messages, spots, keepTicks) };
   };
-  /** The name of a target for the card; null = Primary. */
-  const targetName = (target: string) => own.list?.find((f) => ownTarget(f.folderId) === target)?.name ?? null;
+  /** The names of the targets, for the card. */
+  const targetNames: TargetNames = { own: (folderId) => own.list?.find((f) => f.folderId === folderId)?.name, group: (key) => tree.groups.find((g) => g.key === key)?.name };
   /** The panel ends; what had the focus in it gives it to the list. */
   const endMove = (how: () => void) => {
     if (document.activeElement?.closest('.move-question')) rowFocus.current = { messageId: lastRow.current, orList: true };
@@ -2239,7 +2239,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
         <MoveSheet messages={sheetFor} folders={moveTargets(sheetFor, folders, { accounts: named, roles: roleNames(t) })} ownTargets={moves.offer(sheetFor)} onMoveTo={(target) => moveToFolder(target, sheetFor)}
           accounts={named} onMove={(to) => act({ kind: 'move', targets: to.targets }, sheetFor)} notIn={(ids) => whyNot({ missing: ids })} onClose={() => setMoveAt(null)} />
       ) : null}
-      <DragCard nameOf={targetName} />
+      <DragCard names={targetNames} />
       {rem.dialog}
       {own.dialog}
     </div>

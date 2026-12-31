@@ -188,6 +188,102 @@ for (const [query, width] of [['', 1024], ['&theme=dark', 1024], ['&locale=tr', 
   });
 }
 
+// P26.14, 9: a row is held over a target, over one that is off and over nothing: axe, and every text and icon measured, because axe leaves out what
+// has its ground from a pseudo-element, as the targets do.
+const faint = (page: Page) => page.evaluate(() => {
+  const canvas = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+  if (!canvas) throw new Error('no canvas');
+  type Rgba = [number, number, number, number];
+  const read = (color: string): Rgba => {
+    canvas.clearRect(0, 0, 1, 1);
+    canvas.fillStyle = color;
+    canvas.fillRect(0, 0, 1, 1);
+    const [r = 0, g = 0, b = 0, a = 0] = canvas.getImageData(0, 0, 1, 1).data;
+    return [r, g, b, a / 255];
+  };
+  const over = (top: Rgba, under: Rgba): Rgba => [0, 1, 2].map((i) => (top[i] ?? 0) * top[3] + (under[i] ?? 0) * (1 - top[3])).concat(1) as Rgba;
+  const light = (c: Rgba) => [0.2126, 0.7152, 0.0722].reduce((sum, w, i) => {
+    const v = (c[i] ?? 0) / 255;
+    return sum + w * (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+  }, 0);
+  const ratio = (a: Rgba, b: Rgba) => (Math.max(light(a), light(b)) + 0.05) / (Math.min(light(a), light(b)) + 0.05);
+  /** Every ground from the page up to the element, and how much of the element is seen. */
+  const ground = (el: Element) => {
+    const up: Element[] = [];
+    for (let x: Element | null = el; x; x = x.parentElement) up.unshift(x);
+    let under: Rgba = [255, 255, 255, 1];
+    let seen = 1;
+    for (const x of up) {
+      const style = getComputedStyle(x);
+      seen *= Number(style.opacity);
+      under = over(read(style.backgroundColor), under);
+      for (const part of ['::before', '::after']) {
+        const s = getComputedStyle(x, part);
+        if (s.content !== 'none' && s.zIndex === '-1') under = over(read(s.backgroundColor), under);
+      }
+    }
+    return { under, seen };
+  };
+  const out = new Set<string>();
+  const test = (el: Element, color: string, least: number, what: string) => {
+    const box = el.getBoundingClientRect();
+    if (box.width <= 1 || box.height <= 1 || !el.checkVisibility({ opacityProperty: true, visibilityProperty: true }) || el.closest('.visually-hidden, :disabled, [aria-disabled="true"]')) return;
+    const { under, seen } = ground(el);
+    const [r, g, b, a] = read(color);
+    const is = ratio(over([r, g, b, a * seen], under), under);
+    if (is < least) out.add(`${is.toFixed(2)} ${what} in ${el.closest('[class]')?.className.toString() ?? el.tagName}`);
+  };
+  const texts = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  let n = 0;
+  while (texts.nextNode()) {
+    const el = texts.currentNode.parentElement;
+    if (!el || !texts.currentNode.textContent?.trim() || el.closest('script, style, noscript')) continue;
+    n++;
+    test(el, getComputedStyle(el).color, 4.5, `"${texts.currentNode.textContent.trim().slice(0, 30)}"`);
+  }
+  for (const icon of document.querySelectorAll('svg.icon')) test(icon, getComputedStyle(icon).color, 3, 'icon');
+  for (const el of document.querySelectorAll('[data-drop="on"], [data-drop="over"]')) {
+    const inner = ['::before', '::after'].map((part) => getComputedStyle(el, part)).find((s) => s.content !== 'none' && s.boxShadow !== 'none')?.boxShadow ?? getComputedStyle(el).boxShadow;
+    const color = /^(?:rgba?|color)\([^)]*\)/.exec(inner)?.[0];
+    if (el.parentElement && el.getBoundingClientRect().width > 0) test(el, color ?? 'transparent', 3, 'frame');
+  }
+  return { n, faint: [...out] };
+});
+for (const query of ['', '&theme=dark', '&contrast=more', '&theme=dark&contrast=more', '&locale=tr&density=compact'] as const) {
+  test(`contrast: every text while a message is dragged${query} (P26.14)`, async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const errors = await harness(page, 'workspace', `?folders=pinned&labels=1&foot=1&actions=1&commands=1${query}`);
+    const middle = async (selector: string) => {
+      const box = await page.locator(selector).boundingBox();
+      if (!box) throw new Error(`no ${selector}`);
+      return [box.x + box.width / 2, box.y + box.height / 2] as const;
+    };
+    /** Holds the row over each of them. */
+    const hold = async (id: string, ...targets: [string, string | null][]) => {
+      await page.mouse.move(...await middle(`.inbox-row[data-message-id="${id}"]`));
+      await page.mouse.down();
+      for (const [target, drop] of targets) {
+        await page.mouse.move(...await middle(target), { steps: 4 });
+        if (drop !== null) await expect(page.locator(target)).toHaveAttribute('data-drop', drop);
+        const seen = await faint(page);
+        expect(seen.n, target).toBeGreaterThan(60);
+        expect(seen.faint, target).toEqual([]);
+        expect(await serious(page), target).toEqual([]);
+      }
+      await page.keyboard.press('Escape');
+      await page.mouse.up();
+    };
+    await page.locator('.inbox-row[data-message-id="a2"]').click();
+    await page.locator('[data-select="a1"]').check();
+    await page.locator('[data-select="a2"]').check();
+    await hold('a1', ['.folder-row > [data-user-folder="uf-4"]', 'over'], ['[data-strip="uf-2"]', 'over'], ['.reader-message', null]);
+    await hold('b1', ['.tree-item[data-view="junk"]', 'off']); // unticked, and its mailbox has no Spam
+    await page.locator('.tree-item[data-view="junk"]').click();
+    await hold('a6', ['[data-strip="uf-2"]', 'off'], ['.folder-row > [data-user-folder="uf-1"]', 'off']);
+    expect(errors).toEqual([]);
+  });
+}
+
 // P26.09: the selection, the sheet of the folders and the question of a phone, by keyboard: axe in each state, and the focus stays where it belongs.
 for (const query of ['', '&locale=tr&theme=dark', '&dir=rtl', '&locale=tr&textScale=2'] as const) {
   test(`axe and keyboard: moving on a phone${query} (P26.09)`, async ({ page }) => {

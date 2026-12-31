@@ -211,7 +211,7 @@ for (const [what, locale, dir, textScale] of [['EN', 'en-GB', 'ltr', 1], ['TR', 
       expect(await shown(), `${width}`).toEqual(all);
       await expect(page.locator('[data-action="strip-more"]')).toHaveCount(0);
       const within = async (id: string) => {
-        const [box, first] = await Promise.all([page.locator(`[data-strip="${id}"]`).boundingBox(), page.locator('[data-strip="primary"]').boundingBox()]);
+        const [box, first] = await Promise.all([page.locator(`[data-strip="${id}"]`).boundingBox(), page.locator('.strip-items > [data-item="primary"]').boundingBox()]); // with the room and the line around it, which cover the row too
         if (!box || !first) throw new Error('no box');
         expect(box.height).toBeGreaterThanOrEqual(44);
         // of one that is wider than the room beside Primary, the start
@@ -261,6 +261,52 @@ test('the strip: no other item moves when a folder is opened, or when its number
   await page.mouse.move(700, 600);
   await expect.poll(async () => (await places())[2] ?? 0).toBeLessThan(before[2] ?? 0);
 });
+
+for (const n of [4, 8]) {
+  test(`the strip with ${n} folders: equal gaps whatever is open, no item changes its place, and frames of neighbours are 4 px apart during a drag (P26.14, 10)`, async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await openDesign(page, new DesignBackend(BOXES()).withFolders(EIGHT_FOLDERS().slice(0, n)));
+    await expect(page.locator('[data-strip="uf-1"] .strip-count')).toHaveText('3');
+    const shown = page.locator('.strip-items > li:not([hidden]) > .strip-item');
+    /** From the end of what is written in an item to the icon of the next one. */
+    const gaps = () => shown.evaluateAll((all) => all.map((item) => {
+      const texts = document.createRange();
+      texts.selectNodeContents(item.querySelector('.strip-count') ?? item.querySelector('.strip-name') ?? item);
+      return { start: item.querySelector('.icon')?.getBoundingClientRect().left ?? 0, end: Math.max(...[...texts.getClientRects()].map((r) => r.right)) };
+    }).flatMap((x, i, items) => (i === 0 ? [] : [Math.round((x.start - (items[i - 1]?.end ?? 0)) * 2) / 2])));
+    const places = () => shown.evaluateAll((all) => all.map((x) => [x.getBoundingClientRect().left, x.getBoundingClientRect().width].map(Math.round).join(' ')));
+    const before = await places();
+    expect(before.length).toBeGreaterThan(4);
+    for (const id of await shown.evaluateAll((all) => all.map((x) => (x as HTMLElement).dataset['strip'] ?? ''))) {
+      await page.locator(`[data-strip="${id}"]`).evaluate((x) => (x as HTMLElement).click()); // without the mouse, under which every item keeps its width
+      await expect(page.locator(`[data-strip="${id}"]`)).toHaveAttribute('aria-current', 'page');
+      expect(await places(), id).toEqual(before);
+      const all = await gaps();
+      expect(Math.max(...all) - Math.min(...all), `${id}: ${all.join(' ')}`).toBeLessThanOrEqual(1);
+    }
+    await page.locator('[data-strip="primary"]').evaluate((x) => (x as HTMLElement).click());
+    const box = await page.locator('.mail-list .inbox-row').first().boundingBox();
+    if (!box) throw new Error('no row');
+    await page.mouse.move(box.x + 100, box.y + 20);
+    await page.mouse.down();
+    const to = await page.locator('[data-strip="uf-2"]').boundingBox();
+    if (!to) throw new Error('no item');
+    await page.mouse.move(to.x + to.width / 2, to.y + to.height / 2, { steps: 5 });
+    await expect(page.locator('[data-strip="uf-2"]')).toHaveAttribute('data-drop', 'over');
+    expect(await places()).toEqual(before);
+    // a frame is drawn by the item itself or by what lies in it
+    const frames = await page.locator('.strip-item:is([data-drop="on"], [data-drop="over"])').evaluateAll((all) => all.filter((x) => x.getBoundingClientRect().width > 0).map((x) => {
+      const r = x.getBoundingClientRect();
+      const inner = getComputedStyle(x, '::after');
+      const px = (v: string) => (inner.content === 'none' ? 0 : Number.parseFloat(v) || 0);
+      return [r.left + px(inner.left), r.right - px(inner.right)] as const;
+    }));
+    expect(frames.length).toBeGreaterThan(3);
+    for (const [i, f] of frames.entries()) if (i > 0) expect(f[0] - (frames[i - 1]?.[1] ?? 0), `${i}`).toBeGreaterThanOrEqual(3.99);
+    await page.keyboard.press('Escape');
+    await page.mouse.up();
+  });
+}
 
 test('the times of Send later stand on one line beside their dates, English and Turkish', async ({ browser }) => {
   for (const [locale, width] of [['en-GB', 1440], ['tr-TR', 1440], ['tr-TR', 800]] as const) {

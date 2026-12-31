@@ -89,9 +89,11 @@ export function followPointer(f: Follow): () => void {
   };
 }
 
-/** Within so many px of its upper and lower edge the sidebar scrolls [PROPOSED], and at most so many px in a frame. */
+/** Within so many px of its upper and lower edge, and as far beyond it, the sidebar scrolls [PROPOSED], and at most so many px in a frame. */
 const EDGE_PX = 40;
 const STEP_PX = 14;
+/** So near the edge of the window counts as beyond the sidebar, where nothing lies below or above it. */
+const WINDOW_PX = 4;
 const modal = () => document.querySelector('[aria-modal="true"]') !== null;
 
 function overAt(drag: MailDrag, at: Element | null): Over | null {
@@ -113,17 +115,32 @@ function lineAt(drag: SortDrag, at: Element | null, { x, y }: { x: number; y: nu
   return drag.place(beside, after) === null ? null : { beside, after };
 }
 
-/** Scrolls the sidebar when the pointer is near its edge; says whether it moved. */
+/** What a drop would count for now: the row of a target, or the one beside which a folder is put. */
+function targetAt(drag: Drag): Element | null {
+  const at = document.elementFromPoint(point.x, point.y);
+  if (drag.kind === 'mail') return overAt(drag, at) && at ? at.closest('[data-drop-target]') : null;
+  return lineAt(drag, at, point) && at ? at.closest('[data-sort]') : null;
+}
+
+/**
+ * Scrolls the sidebar when the pointer is near its edge or a little beyond it; says whether it moved. A target that is whole in view stands
+ * still under the pointer (P26.14): the list goes on over no target, over one that the edge cuts, and beyond the edge.
+ */
 function scrollNear(drag: Drag): boolean {
   if (drag.kind === 'sort' && drag.list === 'strip') return false;
   const box = document.querySelector<HTMLElement>('.sidebar-scroll');
   const r = box?.getBoundingClientRect();
-  if (!box || !r || point.x < r.left || point.x > r.right || point.y < r.top || point.y > r.bottom) return false;
+  if (!box || !r || point.x < r.left || point.x > r.right || point.y < r.top - EDGE_PX || point.y > r.bottom + EDGE_PX) return false;
   const [up, down] = [r.top + EDGE_PX - point.y, point.y - (r.bottom - EDGE_PX)];
   const by = Math.max(up, down);
   if (by <= 0) return false;
+  if (point.y >= Math.max(r.top, WINDOW_PX) && point.y <= Math.min(r.bottom, window.innerHeight - WINDOW_PX)) {
+    const row = targetAt(drag)?.getBoundingClientRect();
+    // half a pixel is no cut: rows stand between pixels
+    if (row && (up > down ? row.top >= r.top - 0.5 : row.bottom <= r.bottom + 0.5)) return false;
+  }
   const before = box.scrollTop;
-  box.scrollTop += Math.ceil((by / EDGE_PX) * STEP_PX) * (up > down ? -1 : 1);
+  box.scrollTop += Math.ceil(Math.min(1, by / EDGE_PX) * STEP_PX) * (up > down ? -1 : 1);
   return box.scrollTop !== before;
 }
 

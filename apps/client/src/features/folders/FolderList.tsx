@@ -11,7 +11,6 @@ import { useT } from '../../i18n/I18nProvider';
 import type { UserFolderView } from '../../store/userFolders';
 import { useGestures } from '../commands/useGestures';
 import { TreeCount } from '../mail/TreeCount';
-import { dropText } from './DragCard';
 import { dropProps, useDrop, useSorted } from './dragStore';
 import { ownTarget, sortedPlace } from './dropTargets';
 import { folderShape } from './folderLook';
@@ -45,7 +44,7 @@ function FolderRow({ item: { folder, unread, partial }, last, current, commands,
       <button type="button" className="tree-item" data-kind="user-folder" data-user-folder={folder.folderId} {...(drop === null ? {} : { 'data-drop': drop })} {...(current ? { 'aria-current': 'page' as const } : {})}
         title={partial && unread > 0 ? `${folder.name}\n${t('folders.unreadPartial', { count: unread })}` : folder.name} onClick={() => onOpen(folder.folderId)}>
         <span className="folder-ink" data-ink={folder.color}><Icon of={folderShape(folder.icon)} /></span>
-        <span className="tree-name" dir="auto">{drop === 'over' ? dropText(t, folder.name) : folder.name}</span>
+        <span className="tree-name" dir="auto">{folder.name}</span>
         <span className="tree-badge visually-hidden" data-badge="user-folder">{t('folders.badge')}</span>
         <TreeCount n={unread} kind="user-folder" text={partial ? 'folders.unreadPartial' : undefined} />
       </button>

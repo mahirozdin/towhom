@@ -6,7 +6,7 @@
 //     drawn, and the order never changes.
 //   - The menu of a pinned folder (P26.04) has its place in the strip: the right button, the menu key or Shift+F10, or a finger that rests.
 //   - P26.08: messages are dropped on an item, or on a folder behind "{n} more" after the pointer rested there; an item is dragged among the others.
-//   - Nothing moves under the pointer: an item has the width of its bold name from the start (css), and while the mouse is over the strip
+//   - Nothing moves under the pointer: the open item has the weight of the others (P26.14), and while the mouse is over the strip
 //     no item becomes narrower because its number went.
 import { type FocusEvent, type KeyboardEvent, type PointerEvent, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Menu } from '../../design/controls/Menu';
@@ -210,7 +210,7 @@ export function FolderStrip({ folders, primaryUnread, current, phone, behind, on
             onOpen(to);
           }}>
           {icon}
-          <span className="strip-name" dir="auto" data-bold={short} aria-hidden={short !== name}>{short}</span>
+          <span className="strip-name" dir="auto" aria-hidden={short !== name}>{short}</span>
           {short === name ? null : <span className="visually-hidden">{name}</span>}
           {unread > 0 ? <span className="strip-count" aria-hidden="true">{written(unread, partial)}</span> : null}
           {unread > 0 ? <>{' '}<span className="visually-hidden">{spoken(unread, partial)}</span></> : null}

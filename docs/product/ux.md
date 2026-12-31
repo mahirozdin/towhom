@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-31 — P26.13, P26.12, P24.09, P26.09, P26.08, P26.07, P26.06, P26.04, P26.03, P26.02, P25.09, P25.08, P25.07, P24.08, P24.07, P24.06, P24.05, P24.04, P24.02, P24.00, P22.47, P22.46, P22.44, P22.43, P22.41, P22.40, P22.38, P23.06, P22.37, P22.36, P22.35, P22.34, P22.33, P22.32, P22.31, P22.30, P22.22, P20.26, P22.21, P22.20, P22.19, P22.18, P22.17, P22.16, P22.15, P22.13, P22.12, P22.10, P20.25, P22.08, P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
+> Last updated: 2026-12-31 — P26.14, P26.13, P26.12, P24.09, P26.09, P26.08, P26.07, P26.06, P26.04, P26.03, P26.02, P25.09, P25.08, P25.07, P24.08, P24.07, P24.06, P24.05, P24.04, P24.02, P24.00, P22.47, P22.46, P22.44, P22.43, P22.41, P22.40, P22.38, P23.06, P22.37, P22.36, P22.35, P22.34, P22.33, P22.32, P22.31, P22.30, P22.22, P20.26, P22.21, P22.20, P22.19, P22.18, P22.17, P22.16, P22.15, P22.13, P22.12, P22.10, P20.25, P22.08, P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -554,7 +554,7 @@ Firefox, WebKit and the Electron shell (`playwright.surfaces.config.ts`, `verify
 Pane resizing by drag is not built yet.
 
 **The strip (P26.03,** `features/folders/FolderStrip.tsx`**):** once a folder is pinned, Primary and the pinned folders stand in one row over list and reader, over every list and the search, in the user's order, with the
-number of unread messages ([counts](folders.md#counts)). It is a navigation with buttons, no tab list; the open one has `aria-current`, bold text and a line. From 640 px what does not fit goes behind "{n} more" at the end,
+number of unread messages ([counts](folders.md#counts)). It is a navigation with buttons, no tab list; the open one has `aria-current`, a line and a green icon, and the weight of the others, so the gaps are equal (P26.14). From 640 px what does not fit goes behind "{n} more" at the end,
 with a dot, and words for a screen reader, when one of those has unread mail; the open folder is always in view. A name is cut after 16 characters; the tooltip and a screen reader have all of it. Opening a
 folder moves no other item, and nothing moves under the mouse when a number goes. On a phone the strip stands with the list only, not in the search, and scrolls sideways while Primary stands still. The drawer covers it (`inert`).
 Locked by `apps/client/tests/app-strip.test.tsx`, `apps/client/e2e/{overflow,a11y}.spec.ts` and the pictures `strip-*` of `design-visual.spec.ts`.
@@ -577,10 +577,10 @@ move together, and leaves after 10 s. By keyboard: "Make this move permanent" in
 Locked by `apps/client/tests/{move-choices.test.ts,sender-mail.test.ts,app-move-question.test.tsx}`, `apps/client/e2e/{folders,overflow}.spec.ts` and the pictures `move-{once,permanent,several,public,result}`.
 
 **Dragging with the mouse (P26.08):** a row that is pulled 6 px with the main button is dragged: with all ticked ones when it is ticked, else alone, and then the ticks stay. Targets are the folders of the user in the sidebar and the strip, Primary for a message that is not only
-there, and in the sidebar Archive, Spam, Trash and the folders of the accounts, which are real moves with their usual notice and no question. They get an edge without changing their place; the one under the pointer and the card beside it say "Drop in {target}" (in the strip only the card). A target where
-nothing would change or that is not allowed is dim, and the card says why; the open list is none. "{n} more" opens after half a second of rest, and the sidebar scrolls within 40 px of its edges. Escape, another button, a window without focus and a dialog end the drag; no other key works
+there, and in the sidebar Archive, Spam, Trash and the folders of the accounts, which are real moves with their usual notice and no question. They get a frame without changing their place, in the strip 4 px from the next one; the one under the pointer shows its name in bold, in the strip as it is, and the card beside the pointer says what the drop does: "Drop in Archive", "Drop in {target}", for a folder of the accounts "Drop in {target} in your account" (P26.14).
+A target where nothing would change or that is not allowed has no frame, and the card says why; the open list is none. "{n} more" opens after half a second of rest, and the sidebar scrolls within 40 px of its edges and up to 40 px beyond them, but not while the pointer is over a target that is whole in view. No text fades meanwhile: what is no target is in the muted colour, at 4.5:1 or more. Escape, another button, a window without focus and a dialog end the drag; no other key works
 meanwhile. A drop elsewhere does nothing and says nothing. The focus stays in the list. Touch and pen do not drag: every drop is also in the Move menu (`V`). In the sidebar a folder, and in the strip a pin, is dragged to another place in its own list, shown by a line; that is
-"Move earlier" and "Move later". Locked by `apps/client/tests/{gestures.test.ts,app-drag.test.tsx}`, `apps/client/e2e/{folders,actions}.spec.ts` and the pictures `dragging-*`.
+"Move earlier" and "Move later". Locked by `apps/client/tests/{gestures.test.ts,app-drag.test.tsx}`, `apps/client/e2e/{folders,actions,a11y,overflow}.spec.ts` and the pictures `dragging-*`.
 
 **Names of mailboxes and folders (P21.12):** a mailbox is named by its own address in the tree, the filter, the rows, the
 search, Settings and the agent consent page. The address is read once per mailbox and kept on the device, so it is there

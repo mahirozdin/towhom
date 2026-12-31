@@ -13,7 +13,7 @@
 //   * the question after the move (P26.07, rows 1, 20 and 24) by keyboard alone: palette, arrows, Enter; the parts have their measures, axe is clean
 //     with the question, the longer panel and the result, a line of an example is only text, and the row of a sender is a control;
 //   * dragging with the real mouse (P26.08, rows 7, 8, 13, 15, 18): over the frame of the reader and on to the strip, out of a list that grows and
-//     scrolls, onto a folder far below in the sidebar, which scrolls near its edge only; no target changes its place while messages are dragged, the
+//     scrolls, onto a folder far below in the sidebar, which scrolls near its edge and beyond it, but never under a pointer that is over a whole target (P26.14, rows 7 and 8); no target changes its place while messages are dragged, the
 //     card stands beside the pointer on the right side and whole on the screen, also from right to left and with text at 200 %; a folder and a pin
 //     get another place in their own list;
 //   * "Don't let in" is reached by keyboard and seen when its row has the focus.
@@ -118,8 +118,16 @@ export const SCENARIOS: Scenario[] = [
       await expect(page.locator('.drag-card-note')).toHaveText('Drop in Projeler/2026');
       expect(await placesOf(page)).toEqual(before);
       await over(page, '.folder-row > [data-user-folder="uf-3"]');
-      await expect(page.locator('.folder-row > [data-user-folder="uf-3"] .tree-name')).toHaveText('Drop in Uzun adlı bir müşteri klasörü');
+      await expect(page.locator('.folder-row > [data-user-folder="uf-3"] .tree-name')).toHaveText('Uzun adlı bir müşteri klasörü');
+      await expect(page.locator('.drag-card-note')).toHaveText('Drop in Uzun adlı bir müşteri klasörü');
       expect(await placesOf(page)).toEqual(before);
+      // P26.14, row 11: also with the longest sentence the card is whole, and nothing in it is cut
+      const mine = '[data-kind="group"][data-folder-id="a-user"]';
+      await page.locator(mine).evaluate((el) => el.scrollIntoView({ block: 'center' }));
+      await over(page, mine);
+      await expect(page.locator('.drag-card-note')).toHaveText('Drop in Projeler/2026 in your account');
+      await expect.poll(async () => (await cardOf(page)).whole).toBe(true);
+      expect(await page.locator('.drag-card-note').evaluate((el) => [el.scrollWidth <= el.clientWidth, el.scrollHeight <= el.clientHeight])).toEqual([true, true]);
       await over(page, '[data-strip="uf-2"]');
       await page.mouse.up();
       await expect(page.locator('.move-question-title')).toHaveText('Moved to Projeler/2026');
@@ -162,15 +170,15 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
-    name: 'a target far below: the sidebar scrolls near its edge and stops when the pointer leaves it (P26.08)',
+    name: 'a target far below: the sidebar scrolls while the pointer is under its edge and stops when it leaves (P26.08)',
     run: async (page, url) => {
       await page.setViewportSize({ width: 1440, height: 600 });
-      const errors = await open(page, url('?folders=pinned&labels=1&actions=1&commands=1'));
+      const errors = await open(page, url('?folders=pinned&labels=1&foot=1&actions=1&commands=1'));
       const top = () => page.locator('.sidebar-scroll').evaluate((el) => Math.round(el.scrollTop));
       await pull(page, '.inbox-row[data-message-id="a1"]');
       const box = await page.locator('.sidebar-scroll').boundingBox();
       if (!box) throw new Error('no sidebar');
-      const [x, middle, low] = [box.x + 80, box.y + box.height / 2, box.y + box.height - 8];
+      const [x, middle, low] = [box.x + 80, box.y + box.height / 2, box.y + box.height + 12]; // over the foot: within the edge a whole row stops it (P26.14)
       await page.mouse.move(x, middle, { steps: 4 });
       await page.waitForTimeout(200);
       expect(await top()).toBe(0);
@@ -195,6 +203,63 @@ export const SCENARIOS: Scenario[] = [
       await expect(page.locator('.mail-notice [role="status"]')).toHaveText('Moved: 1 message');
       await expect(page.locator('.move-question')).toHaveCount(0);
       expect(errors).toEqual([]);
+    },
+  },
+  {
+    name: 'the sidebar stands still under a pointer that is over a whole row, and 200 folders scroll by from a cut row, the foot and the head (P26.14, 7 and 8)',
+    run: async (page, url) => {
+      await page.setViewportSize({ width: 1440, height: 600 });
+      const top = () => page.locator('.sidebar-scroll').evaluate((el) => Math.round(el.scrollTop));
+      const most = () => page.locator('.sidebar-scroll').evaluate((el) => Math.round(el.scrollHeight - el.clientHeight));
+      const rowOf = (n: number) => `[data-folder-id="a-l${n}"]`;
+      /** Scrolls so that the middle of the row is so many px over the lower edge; with the pointer beside the sidebar. */
+      const put = async (n: number, px: number) => {
+        await page.mouse.move(900, 300);
+        await page.locator(rowOf(n)).evaluate((el, over) => {
+          const scroll = el.closest('.sidebar-scroll') as HTMLElement;
+          const [r, box] = [el.getBoundingClientRect(), scroll.getBoundingClientRect()];
+          scroll.scrollTop += Math.round(r.top + r.height / 2 - (box.bottom - over));
+        }, px);
+        const box = await page.locator('.sidebar-scroll').boundingBox();
+        if (!box) throw new Error('no sidebar');
+        return { x: box.x + 80, first: box.y, edge: box.y + box.height };
+      };
+      for (const foot of [true, false]) {
+        const errors = await open(page, url(`?folders=pinned&labels=200${foot ? '&foot=1' : ''}&actions=1&commands=1`));
+        await expect(page.locator(rowOf(199))).toBeAttached();
+        // without a foot the list goes down to the edge of the window here
+        if (!foot) await page.locator('.signed-in-mail').evaluate((el) => (el as HTMLElement).style.setProperty('padding-block-end', '0', 'important'));
+        await pull(page, '.inbox-row[data-message-id="a1"]');
+        // 7: whole, 20 px over the edge
+        const { x, first, edge } = await put(20, 20);
+        await page.mouse.move(x, edge - 20);
+        await expect(page.locator(rowOf(20))).toHaveAttribute('data-drop', 'over');
+        const still = await top();
+        await page.waitForTimeout(2000);
+        expect(await top()).toBe(still);
+        await expect(page.locator(rowOf(20))).toHaveAttribute('data-drop', 'over');
+        // 8: the last row is cut: it comes whole into view, or the next one does, and then it rests
+        await put(20, 6);
+        const cut = await top();
+        await page.mouse.move(x, edge - 8);
+        await expect.poll(top).toBeGreaterThan(cut);
+        // over the foot, or in the last 4 px of the window when there is none: on to the end, and every folder is there
+        if (!foot) expect(edge).toBe(600);
+        await page.mouse.move(x, foot ? edge + 15 : 598);
+        await expect.poll(top, { timeout: 30_000 }).toBe(await most());
+        await page.mouse.move(x, first + 100);
+        await over(page, rowOf(199));
+        await expect(page.locator(rowOf(199))).toHaveAttribute('data-drop', 'over');
+        // over what stands above the list: back to its start
+        await page.mouse.move(x, first - 15);
+        await expect.poll(top, { timeout: 30_000 }).toBe(0);
+        const { edge: low } = await put(20, 20);
+        await page.mouse.move(x, low - 20);
+        await expect(page.locator(rowOf(20))).toHaveAttribute('data-drop', 'over');
+        await page.mouse.up();
+        await expect(page.locator('.mail-notice [role="status"]')).toHaveText('Moved: 1 message');
+        expect(errors).toEqual([]);
+      }
     },
   },
   {

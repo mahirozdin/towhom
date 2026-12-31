@@ -34,7 +34,6 @@ import {
 import type { MailboxFolder } from '../../store/mailboxes';
 import { FolderList, type TreeFolder } from '../folders/FolderList';
 import type { FolderCommands } from '../folders/folderMenu';
-import { dropText } from '../folders/DragCard';
 import { dropProps, useDrop } from '../folders/dragStore';
 import { groupTarget, viewTarget } from '../folders/dropTargets';
 import { folderIcon } from './MoveMenu';
@@ -212,7 +211,7 @@ function GroupRow({ group, scope, current, onOpen }: { group: FolderGroup; scope
           onOpen();
         }}>
         <Icon of={folderIcon(group.role)} />
-        <span className="tree-name" dir="auto">{drop === 'over' ? dropText(t, group.name) : group.name}</span>
+        <span className="tree-name" dir="auto">{group.name}</span>
         <span className="tree-badge visually-hidden" data-badge="folder">{t('mail.tree.folderBadge')}</span>
         <TreeCount n={group.unread} kind="folder" />
       </button>
@@ -233,7 +232,7 @@ function ViewRow({ v, hint, smart, current, onOpen }: { v: TreeView; hint: strin
       <button type="button" className="tree-item" data-kind="view" data-view={v.view} {...(smart ? { 'data-group': 'smart' } : {})} {...dropProps(target, 'tree', drop)}
         {...(current ? { 'aria-current': 'page' as const } : {})} aria-describedby={hint} onClick={onOpen}>
         <Icon of={VIEW_ICON[v.view] ?? inbox} />
-        <span className="tree-name" title={name}>{drop === 'over' ? dropText(t, v.view === 'primary' ? null : name) : name}</span>
+        <span className="tree-name" title={name}>{name}</span>
         <span className="tree-badge visually-hidden" data-badge="view">{t('mail.tree.viewBadge')}</span>
         <TreeCount n={v.count} kind={kind} text={kind === 'review' ? 'mail.unified.reviewCount' : kind === 'screener' ? 'mail.screener.waitingCount' : undefined} />
       </button>
