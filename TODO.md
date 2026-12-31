@@ -37,7 +37,7 @@
 | P21 | DONE | Live MVP: wiring | — |
 | P22 | IN_PROGRESS | Live MVP: design, direction B | P22.27 |
 | P23 | IN_PROGRESS | Live MVP: live acceptance | P23.08 |
-| P24 | IN_PROGRESS | Folders: shared boxes, sidebar | P24.10 |
+| P24 | IN_PROGRESS | Folders: shared boxes, sidebar | P24.11 |
 | P25 | IN_PROGRESS | Folders: folders and filters | P25.10 |
 | P26 | IN_PROGRESS | Folders: Primary, strip, moving | P26.10, P26.11, P26.12 |
 | P27 | NOT_STARTED | Folders: extras, Gmail tabs | P27.01 (⏸M25) |
@@ -691,7 +691,7 @@ The owner tries it on a private address; a permanent installation is a later rou
 Full specification per task: [p24-shared-boxes.md](docs/development/folders/p24-shared-boxes.md).
 - Closed (8): P24.01–.08 — [archive](docs/todo/archive.md#closed-titles-moved-from-todomd-size-budget-2026-12-31).
 - [x] **P24.09 — Gmail-only move keeps the Archive target.** With only Gmail accounts selected in All Mail, "Move to" still offers Archive. Kaynak: P24 faz review.
-- [ ] **P24.10 — A second JMAP listing never mixes a new name with an old path.** A folder renamed between the two listings keeps name and path from one answer. Kaynak: P24 faz review.
+- [x] **P24.10 — A second JMAP listing never mixes a new name with an old path.** A folder renamed between the two listings keeps name and path from one answer. Kaynak: P24 faz review.
 - [ ] **P24.11 — A browser test sees the errors of an automatically reloaded page.** After a network-change reload, the error check waits until the reload has ended. Kaynak: P24 faz review.
 
 ### Kabul kriterleri

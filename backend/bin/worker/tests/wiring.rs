@@ -5963,6 +5963,62 @@ async fn a_parent_missing_from_one_of_two_lists_leaves_the_path_of_its_child() {
     assert_eq!(events(&db, "folder.updated").await, updated);
 }
 
+/// P24.10: the child is renamed between the two lists of one run and the second list lacks its parent. The new name is
+/// stored without a path, never with the old one; the next list fills the path.
+#[tokio::test]
+async fn a_folder_renamed_between_two_lists_does_not_keep_its_old_path() {
+    let server = TestServer::shared().await.expect("test database");
+    let db = server.migrated_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let mut env = Env::new();
+    env.extra = vec![user_folder("projects", "Fatura")];
+    let mut w = with_projects(&db, &pool, &env).await;
+    let list = |missing: &[&str], name: &str, path: Option<[&str; 2]>| {
+        let mut l = list_without(missing);
+        for f in l
+            .iter_mut()
+            .filter(|f| f.provider_id.as_str() == "projects")
+        {
+            f.name = name.to_owned();
+            f.path = path.map(|p| p.map(str::to_owned).to_vec());
+        }
+        l
+    };
+    let stored = async || -> (String, Option<Vec<String>>) {
+        sqlx::query_as("SELECT name, path FROM folders WHERE provider_id = 'projects'")
+            .fetch_one(&db)
+            .await
+            .expect("folder")
+    };
+    let both =
+        |name: &str, path: [&str; 2]| (name.to_owned(), Some(path.map(str::to_owned).to_vec()));
+    let old = ["\u{130}\u{15f}", "Fatura"];
+    let new = ["\u{130}\u{15f}", "Vergi"];
+    env.lists
+        .lock()
+        .unwrap()
+        .push_back(list(&[], "Fatura", Some(old)));
+    w.hint();
+    w.cycle().await.unwrap();
+    assert_eq!(stored().await, both("Fatura", old));
+    env.lists.lock().unwrap().extend([
+        list(&["drafts"], "Fatura", Some(old)),
+        list(&["trash"], "Vergi", None),
+    ]);
+    w.hint();
+    w.cycle().await.unwrap();
+    assert!(env.lists.lock().unwrap().is_empty());
+    assert_eq!(stored().await, ("Vergi".to_owned(), None));
+    env.lists
+        .lock()
+        .unwrap()
+        .push_back(list(&[], "Vergi", Some(new)));
+    w.hint();
+    w.cycle().await.unwrap();
+    assert_eq!(stored().await, both("Vergi", new));
+}
+
 #[tokio::test]
 async fn a_renamed_folder_is_replaced_within_one_run() {
     let server = TestServer::shared().await.expect("test database");
