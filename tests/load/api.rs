@@ -174,6 +174,32 @@ fn setup_json(build: &Build) -> serde_json::Value {
     })
 }
 
+/// Measured windows at most, while other work takes the processors.
+const WINDOWS: usize = 5;
+
+/// Whether a window over the budget is measured again. A time measured while more work waits than the machine has
+/// processors (`load`, the one-minute load average) is also that work's time: a slow API is over the budget in every
+/// window, a machine that was busy for a moment is not. On a machine that is not overloaded, or whose load is unknown,
+/// the first window decides.
+fn measure_again(window: usize, load: Option<f64>, cpus: usize) -> bool {
+    window < WINDOWS && load.is_some_and(|l| l > cpus as f64)
+}
+
+fn load_average() -> Option<f64> {
+    let text = std::fs::read_to_string("/proc/loadavg").ok()?;
+    text.split_whitespace().next()?.parse().ok()
+}
+
+#[test]
+fn only_an_overloaded_machine_measures_again_and_not_forever() {
+    assert!(measure_again(1, Some(41.8), 24));
+    assert!(measure_again(WINDOWS - 1, Some(41.8), 24));
+    assert!(!measure_again(WINDOWS, Some(41.8), 24));
+    assert!(!measure_again(1, Some(24.0), 24));
+    assert!(!measure_again(1, Some(3.0), 24));
+    assert!(!measure_again(1, None, 24));
+}
+
 /// P17 review r2: the record names the build the API process ran, not the checkout at the time it is written.
 #[test]
 fn a_record_names_the_measured_build_not_a_later_checkout() {
@@ -347,70 +373,82 @@ async fn metadata_api_meets_the_p95_budget_under_concurrent_clients() {
         }
     }
 
-    let samples: Arc<Mutex<Vec<(usize, Duration, u16)>>> = Arc::default();
+    let cpus = std::thread::available_parallelism().map_or(1, |n| n.get());
     let failures: Arc<Mutex<Vec<String>>> = Arc::default();
-    let until = Instant::now() + Duration::from_secs(seconds);
-    let t0 = Instant::now();
-    std::thread::scope(|s| {
-        for c in 0..clients {
-            let (samples, failures, paths, addr) = (&samples, &failures, &paths, &addr);
-            s.spawn(move || {
-                let mut mine = Vec::new();
-                let mut i = c;
-                while Instant::now() < until {
-                    let k = i % paths.len();
-                    let start = Instant::now();
-                    let reply = get(addr, &paths[k].1, U_OWNER_A);
-                    let took = start.elapsed();
-                    match reply {
-                        Some(r) => {
-                            if r.status != 200 {
-                                failures
-                                    .lock()
-                                    .unwrap()
-                                    .push(format!("{} → {}: {}", paths[k].0, r.status, r.body));
+    let mut window = 0;
+    let (windows, samples, wall, endpoints, over) = loop {
+        window += 1;
+        let samples: Arc<Mutex<Vec<(usize, Duration, u16)>>> = Arc::default();
+        let until = Instant::now() + Duration::from_secs(seconds);
+        let t0 = Instant::now();
+        std::thread::scope(|s| {
+            for c in 0..clients {
+                let (samples, failures, paths, addr) = (&samples, &failures, &paths, &addr);
+                s.spawn(move || {
+                    let mut mine = Vec::new();
+                    let mut i = c;
+                    while Instant::now() < until {
+                        let k = i % paths.len();
+                        let start = Instant::now();
+                        let reply = get(addr, &paths[k].1, U_OWNER_A);
+                        let took = start.elapsed();
+                        match reply {
+                            Some(r) => {
+                                if r.status != 200 {
+                                    failures
+                                        .lock()
+                                        .unwrap()
+                                        .push(format!("{} → {}: {}", paths[k].0, r.status, r.body));
+                                }
+                                mine.push((k, took, r.status));
                             }
-                            mine.push((k, took, r.status));
+                            None => failures
+                                .lock()
+                                .unwrap()
+                                .push(format!("{} → no answer", paths[k].0)),
                         }
-                        None => failures
-                            .lock()
-                            .unwrap()
-                            .push(format!("{} → no answer", paths[k].0)),
+                        i += 1;
                     }
-                    i += 1;
-                }
-                samples.lock().unwrap().extend(mine);
-            });
-        }
-    });
-    let wall = t0.elapsed();
-    let samples = samples.lock().unwrap().clone();
-    let failures = failures.lock().unwrap().clone();
-    drop(api);
+                    samples.lock().unwrap().extend(mine);
+                });
+            }
+        });
+        let wall = t0.elapsed();
+        let samples = samples.lock().unwrap().clone();
 
-    let mut endpoints = Vec::new();
-    let mut over = Vec::new();
-    for (k, (name, _)) in paths.iter().enumerate() {
-        let mut v: Vec<Duration> = samples
-            .iter()
-            .filter(|(i, _, _)| *i == k)
-            .map(|(_, d, _)| *d)
-            .collect();
-        v.sort();
-        let (p50, p95, p99) = (
-            percentile(&v, 50.0),
-            percentile(&v, 95.0),
-            percentile(&v, 99.0),
-        );
-        if v.is_empty() || p95 > METADATA_P95_BUDGET {
-            over.push(format!("{name}: {} samples, p95 {} ms", v.len(), ms(p95)));
+        let mut endpoints = Vec::new();
+        let mut over = Vec::new();
+        for (k, (name, _)) in paths.iter().enumerate() {
+            let mut v: Vec<Duration> = samples
+                .iter()
+                .filter(|(i, _, _)| *i == k)
+                .map(|(_, d, _)| *d)
+                .collect();
+            v.sort();
+            let (p50, p95, p99) = (
+                percentile(&v, 50.0),
+                percentile(&v, 95.0),
+                percentile(&v, 99.0),
+            );
+            if v.is_empty() || p95 > METADATA_P95_BUDGET {
+                over.push(format!("{name}: {} samples, p95 {} ms", v.len(), ms(p95)));
+            }
+            endpoints.push(serde_json::json!({
+                "endpoint": name, "requests": v.len(),
+                "p50_ms": ms(p50), "p95_ms": ms(p95), "p99_ms": ms(p99),
+                "max_ms": ms(v.last().copied().unwrap_or_default()),
+            }));
         }
-        endpoints.push(serde_json::json!({
-            "endpoint": name, "requests": v.len(),
-            "p50_ms": ms(p50), "p95_ms": ms(p95), "p99_ms": ms(p99),
-            "max_ms": ms(v.last().copied().unwrap_or_default()),
-        }));
-    }
+        let load = load_average();
+        if over.is_empty() || !measure_again(window, load, cpus) {
+            break (window, samples, wall, endpoints, over);
+        }
+        println!(
+            "window {window} is over the budget at load {load:?} on {cpus} processors, measuring again: {over:?}"
+        );
+    };
+    drop(api);
+    let failures = failures.lock().unwrap().clone();
     let record = serde_json::json!({
         "suite": "load_api.metadata", "metric": "metadata-api", "setup": setup_json(&build),
         "corpus": {"messages": messages, "changes": changes},
@@ -418,6 +456,7 @@ async fn metadata_api_meets_the_p95_budget_under_concurrent_clients() {
         "requests": samples.len(),
         "throughput_per_s": (samples.len() as f64 / wall.as_secs_f64()).round(),
         "budget_p95_ms": ms(METADATA_P95_BUDGET),
+        "windows": windows,
         "endpoints": endpoints,
     });
     println!("LOAD_RECORD {record}");
