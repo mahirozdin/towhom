@@ -1,6 +1,6 @@
 # P25 — Folders and filters: task specifications
 
-> Last updated: 2026-12-31 — P25.12, P25.09, P25.08, P25.07, P25.06, P25.05, P25.04, P25.03, P25.02, P25.01, P24.00
+> Last updated: 2026-12-31 — P25.13, P25.12, P25.09, P25.08, P25.07, P25.06, P25.05, P25.04, P25.03, P25.02, P25.01, P24.00
 > Source: owner-approved plan of 2026-12-29 (stage 2); [ADR-0037](../../adr/0037-user-folders-and-filters.md); [folders](../../product/folders.md); code reading at `5ab2953c` · Owner of: the task specifications P25.01–P25.09, the order and shape of their code, and the measures of the folder list, the filter editor and the folder page
 
 P25 lets a user create a folder, write its filter and open it. The meaning, the [scenarios](../../product/folders.md#scenarios) and the [texts](../../product/folders.md#texts)
@@ -703,7 +703,7 @@ mailbox of 20,000 messages. **They can be run when this task is done, and the ow
   asked, nothing is lost.
 - **States** of [the table](../../product/folders.md#states): empty without a filter, empty and scanned, still scanning (never "empty"), partly scanned ("at least", with the scanned part), paused, public computer, newer app, offline.
 - **Changes:** a dialog (sheet on a phone) from the folder's menu, 50 per page, newest first: what, when, how many messages, Undo. An undone one stays in the list, marked. After an undo the notice of case 9 counts what stayed. Offline it says that
-  the list needs a connection.
+  the list needs a connection. When the folder changes while the list is open, the newest pages are read until they meet a change that was already shown (P25.13): nothing is skipped, and what was loaded stays.
 - **Pause / Resume** from the menu, the editor's foot and the line.
 - Row text "Also in {folder}" for a message in more than one folder (at most two names, then "+{n}"), and "Moved by hand". `StoredMessage` gets the folder IDs from the walk's own query, no second read per row.
 

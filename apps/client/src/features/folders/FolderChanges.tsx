@@ -32,6 +32,8 @@ interface Pages {
   readonly read: boolean;
 }
 
+const troubleOf = (e: unknown) => (e instanceof UnansweredError ? 'offline' as const : 'failed' as const);
+
 export function FolderChanges({ folder, history, days, said, onUndo, onClose }: FolderChangesProps) {
   const t = useT();
   const locale = useLocale();
@@ -40,22 +42,40 @@ export function FolderChanges({ folder, history, days, said, onUndo, onClose }: 
   const [busy, setBusy] = useState<string | null>(null);
   const turns = useRef(0);
   const list = useRef<HTMLUListElement>(null);
-  const load = useCallback(async (cursor?: string) => {
+  const met = useRef(new Set<string>()); // every operation a page brought
+  const load = useCallback(async () => {
     const turn = ++turns.current;
+    const found: FolderHistoryItem[] = [];
+    let after: string | undefined;
+    try {
+      // more can be new than a page holds: on to the first one known, so that the list has no gap (P25.13)
+      do {
+        const page = await history(folderId, after);
+        if (turn !== turns.current) return;
+        found.push(...page.operations);
+        after = page.next_cursor;
+      } while (after !== undefined && met.current.size > 0 && !found.some((o) => met.current.has(o.operation_id)));
+    } catch (e) {
+      if (turn === turns.current) setPages((p) => ({ ...p, problem: troubleOf(e) }));
+      return;
+    }
+    const known = new Set(found.map((o) => o.operation_id));
+    for (const id of known) met.current.add(id);
+    setPages((p) => {
+      const others = after === undefined ? [] : p.items.filter((o) => !known.has(o.operation_id));
+      return { items: [...found, ...others], next: others.length > 0 ? p.next : after, problem: null, read: true };
+    });
+  }, [history, folderId]);
+  /** The page after the last row. It does not end a reading of the newest ones; an answer whose place has gone does not count. */
+  const older = async (cursor: string) => {
     try {
       const page = await history(folderId, cursor);
-      if (turn !== turns.current) return;
-      setPages((p) => {
-        const known = new Set(page.operations.map((o) => o.operation_id));
-        const others = p.items.filter((o) => !known.has(o.operation_id));
-        return cursor === undefined
-          ? { items: [...page.operations, ...(page.next_cursor === undefined ? [] : others)], next: page.next_cursor !== undefined && others.length > 0 ? p.next : page.next_cursor, problem: null, read: true }
-          : { items: [...others, ...page.operations], next: page.next_cursor, problem: null, read: true };
-      });
+      for (const o of page.operations) met.current.add(o.operation_id);
+      setPages((p) => (p.next === cursor ? { ...p, items: [...p.items, ...page.operations], next: page.next_cursor } : p));
     } catch (e) {
-      if (turn === turns.current) setPages((p) => ({ ...p, problem: e instanceof UnansweredError ? 'offline' : 'failed' }));
+      setPages((p) => (p.next === cursor ? { ...p, problem: troubleOf(e) } : p));
     }
-  }, [history, folderId]);
+  };
   // another device changed the folder, or this one did: the first page is read again
   useEffect(() => {
     if (revision > 0) void load();
@@ -102,7 +122,7 @@ export function FolderChanges({ folder, history, days, said, onUndo, onClose }: 
           })}
         </ul>
       ) : null}
-      {!trouble && next !== undefined ? <button type="button" className="btn btn-secondary" data-action="changes-older" onClick={() => void load(next)}>{t('folders.changes.older')}</button>
+      {!trouble && next !== undefined ? <button type="button" className="btn btn-secondary" data-action="changes-older" onClick={() => void older(next)}>{t('folders.changes.older')}</button>
         : !trouble && read && items.length > 0 ? <p className="muted change-end">{t('folders.changes.old')}</p> : null}
     </Dialog>
   );
