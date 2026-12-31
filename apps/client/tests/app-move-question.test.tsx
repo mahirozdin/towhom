@@ -122,9 +122,10 @@ async function start(o: SignInOptions & { has?: FolderOp[]; mails?: Mail[]; plac
       expect(await a.call('listActions')).toEqual([]);
     },
   };
-  for (const [id, to] of o.places ?? []) await a.call('enqueueFolderOp', operation(place(to, id)));
+  if ((o.has ?? []).length > 0) await a.shown('[data-section="folders"] [data-user-folder]');
+  // only once this device knows the folder: before, the move is refused
+  for (const [id, to] of o.places ?? []) expect(await a.call('enqueueFolderOp', operation(place(to, id)))).toMatchObject({ notPinned: [] });
   if ((o.places ?? []).length > 0) await act(async () => b.c.online());
-  if ((o.has ?? []).length > 0) await a.shown('[data-section="folders"]');
   await a.shown('[data-action="compose"]');
   if (!o.at) await a.shown('.mail-list .inbox-row');
   if (o.at) await a.list(o.at);
@@ -231,11 +232,12 @@ describe('a move to a folder, once (P26.06)', () => {
   it.each([['a draft', 'dr', '[data-folder]'], ['mail only in Sent', 'se', '[data-view="sent"]']])('8: %s: no folder of the user is offered', async (_, at) => {
     const a = await start({ has: [F], mails: [mail('d1', 1, CAN, { folders: [at], draft: at === 'dr' }), mail('m2', 2)] });
     if (at === 'se') await a.list('[data-view="sent"]');
-    else await a.sees('no Drafts folder', () => {
-      const x = [...a.el.querySelectorAll<HTMLElement>('[data-section="provider-folders"] .tree-item')].find((y) => y.textContent?.includes('Drafts'));
-      if (x && a.rows()[0] !== 'd1') x.click();
-      return a.rows()[0] === 'd1';
-    });
+    else {
+      const drafts = () => [...a.el.querySelectorAll<HTMLElement>('[data-section="provider-folders"] .tree-item')].find((x) => x.textContent?.includes('Drafts'));
+      await a.sees('no Drafts folder', () => drafts() !== undefined);
+      await act(async () => drafts()?.click()); // once: each press reads the list anew
+      await a.lists('d1');
+    }
     await a.open('d1');
     await a.key('v');
     expect(a.q('[data-folder-move]')).toBeNull();

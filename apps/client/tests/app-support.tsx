@@ -6,7 +6,7 @@
 // The test file sets `// @vitest-environment jsdom` and calls `cleanUpApps()` once.
 import { StrictMode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, beforeEach, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, vi } from 'vitest';
 import { App } from '../src/app/App';
 import type { MailRuntimeStore } from '../src/app/mailRuntimes';
 import { API_VERSION, ApiError, type AccountSummary, type AttachmentPart, type FolderMeta, type MailActionRequest, type MessageEnvelope, type MessageMeta } from '../src/generated/api';
@@ -330,6 +330,9 @@ export function notifications(permission: string, answer = 'granted') {
 
 export const settle = () => idleTurns(50);
 
+/** The longest wait for something that comes in the end: several times what a machine that shares its processors took. */
+const WAIT_MS = 15_000;
+
 let host: HTMLDivElement | undefined;
 let root: Root | undefined;
 
@@ -353,6 +356,8 @@ export function cleanUpApps() {
     await endSteps();
     await unmount(cleanUpStep);
   });
+  // what the last app still reads answers before the page of the file is gone: React then asks for `window`
+  afterAll(settle);
 }
 
 /** How the user gets from one screen to another (P22.02). */
@@ -362,7 +367,7 @@ export function ways(el: HTMLElement) {
     if (!x) throw new Error(`no ${selector} in ${el.innerHTML.slice(0, 600)}`);
     x.click();
   });
-  const appears = async (selector: string, ms = 3000) => {
+  const appears = async (selector: string, ms = WAIT_MS) => {
     for (const end = Date.now() + ms; Date.now() < end && !el.querySelector(selector);) await step(() => new Promise((res) => setTimeout(res, 50)));
   };
   /** Settings, at its first page or at the one asked for (P22.07). */
@@ -427,9 +432,9 @@ export async function mount(app: React.ReactElement) {
     if (!b) throw new Error(`no button "${text}" in ${el.innerHTML}`);
     b.click();
   });
-  /** Lets the app run until `done` holds (at most 3 s): the lazily loaded mail chunk takes real time. */
+  /** Lets the app run until `done` holds (at most WAIT_MS): the lazily loaded mail chunk takes real time. */
   const until = async (done: () => boolean) => {
-    for (let i = 0; i < 60 && !done(); i++) await step(() => new Promise((res) => setTimeout(res, 50)));
+    for (const end = performance.now() + WAIT_MS; performance.now() < end && !done();) await step(() => new Promise((res) => setTimeout(res, 50)));
   };
   const type = (selector: string, value: string) => step(async () => {
     const input = el.querySelector(selector) as HTMLInputElement | HTMLTextAreaElement;

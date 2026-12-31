@@ -6,6 +6,7 @@ import { FolderPreview, PREVIEW_AGAIN_MS, PREVIEW_CHUNK, PREVIEW_WAIT_MS, type P
 import { PREVIEW_ROWS, type PreviewChunk } from '../src/store/folderMembers';
 import type { MailStoreCaller } from '../src/store/mailbox';
 import type { LocalStore } from '../src/store/localStore';
+import { busyElsewhere } from './act-support';
 import { EMPTY, FakeFolderServer, callerOf, device, operation, place } from './folder-support';
 import { account, folder, message } from './store-support';
 
@@ -135,7 +136,13 @@ describe('12, 13: the run on the page', () => {
     } } as MailStoreCaller;
     return { caller, calls, hold: (on: boolean) => { hold = on; }, next: () => waiting.shift()?.() };
   }
-  const settle = async () => { for (let i = 0; i < 200; i++) await new Promise((res) => { setImmediate(res); }); };
+  /** Turns in which nothing runs on another thread: the crypto of the store takes as long as the machine is busy. */
+  const settle = async () => {
+    for (let i = 0; i < 200;) {
+      await new Promise((res) => { setImmediate(res); });
+      if (!busyElsewhere()) i++;
+    }
+  };
   const seen = (p: FolderPreview) => { const all: Preview[] = []; p.subscribe(() => all.push(p.snapshot())); return all; };
 
   it('13: six changes in one second are one finished run of the last one; no number of an older filter shows', async () => {

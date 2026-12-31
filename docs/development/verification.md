@@ -37,11 +37,14 @@ or a missing step script is a `FAIL`, never a skip.
   time. "Does not happen yet" gets a limit far longer than the test, "happens in the end" a short one, as two tests.
   A client test over the whole app waits with [`act-support.ts`](../../apps/client/tests/act-support.ts): crypto and
   WebAssembly are counted, a finished test's `step` fails, and chunks load in `beforeAll`.
+  Its waits (`until`, 15 s; 15 s for an `expect` of Playwright) are for a test that hangs. A fixture first waits until the
+  device knows what it changes, and presses once: a press in a waiting loop starts the work anew each time.
 - A Playwright file under `apps/client/e2e/` has no vitest test of its own: the task runs that spec with Playwright.
 - **Rust tests** (P17.26): [`rust_tests.py`](../../infra/scripts/rust_tests.py) builds with `cargo test --no-run`, then
   runs every test binary and the doctests, 8 at a time (`TOWHOM_TEST_JOBS`). Suites that assert tight times
   (`EXCLUSIVE`: `load_api`, `load_inference`, `preprocess`, `fuzz_smoke`, `serving`) run alone after the pool;
-  `load_classified`, which mostly waits, runs beside everything. With `TOWHOM_TEST_DATABASE_URL` (one shared server,
+  `load_classified`, which mostly waits, runs beside everything. `load_api` measures a window over its budget again, five at
+  most, while the load average is above the number of processors; the budget stays, and the record names its `windows`. With `TOWHOM_TEST_DATABASE_URL` (one shared server,
   whose roles are server-wide) every suite runs one at a time. A binary that fails, dies or prints no test summary
   fails the step. Same 1147 tests, 2026-12-22: `cargo test` 941 s, this 246 s. Proof: `test_rust_tests.py`.
   K1 uses it too (`--each`): every named crate once, however many of its files are named, each built by itself.

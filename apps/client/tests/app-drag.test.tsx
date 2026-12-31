@@ -140,9 +140,10 @@ async function start(o: Options = {}) {
     strip: () => [...b.el.querySelectorAll<HTMLElement>('.folder-strip [data-strip]')].map((x) => x.dataset['strip']),
     lines: () => [...b.el.querySelectorAll<HTMLElement>('[data-line]')].map((x) => [x.dataset['sortId'], x.dataset['line']]),
   };
-  for (const [id, to] of o.places ?? []) await a.call('enqueueFolderOp', operation(place(to, id)));
-  if ((o.places ?? []).length > 0) await act(async () => b.c.online());
   if ((o.has ?? []).length > 0) await a.shown('[data-section="folders"] .folder-row');
+  // only once this device knows the folder: before, the move is refused
+  for (const [id, to] of o.places ?? []) expect(await a.call('enqueueFolderOp', operation(place(to, id)))).toMatchObject({ notPinned: [] });
+  if ((o.places ?? []).length > 0) await act(async () => b.c.online());
   await a.shown('[data-action="compose"]');
   if (o.at) {
     await a.shown(o.at);

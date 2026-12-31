@@ -120,6 +120,7 @@ describe('the sidebar', () => {
     await a.settle();
     expect(a.seen.filter((s) => s.method === 'POST' && s.path === '/v1/user-folders').map((s) => s.body))
       .toEqual([{ folder_id: expect.stringMatching(/^[0-9a-f-]{14}7/) as string, name: 'Faturalar', icon: 'calendar', color: 4 }]);
+    await a.until(() => a.q('.inbox-empty h2') !== null); // the list was read
     expect(a.q('.inbox-empty h2')?.textContent).toBe('Faturalar is empty.');
   }, TIMEOUT);
 
