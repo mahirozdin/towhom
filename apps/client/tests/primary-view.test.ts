@@ -126,6 +126,27 @@ describe('what Primary holds', () => {
     expect([await inFolder(d, 'A'), await inFolder(d, 'B')]).toEqual([['f1'], ['hand']]);
   });
 
+  it('the server keeps no folders any more, before this device had a list: one that comes late takes nothing out of Primary', async () => {
+    const d = await mailboxes();
+    await mail(d, { f1: {}, other: { from: M } });
+    expect(await d.store.setFoldersKept(false)).toBe(false); // nothing on the screen changes yet
+    await d.store.applyUserFolders([own('A', filterOf(S), 1, 1)]);
+    await scanAll(d);
+    await same(d, ['other', 'f1']);
+    expect(await d.store.mailSpots(['f1'])).toEqual({ f1: { primary: true, folders: [] } });
+    expect(await d.store.setFoldersKept(true)).toBe(true);
+    await same(d, ['other']);
+  });
+
+  it('a server without folders and a device without folders: neither answer changes what the user sees', async () => {
+    const d = await mailboxes();
+    expect([await d.store.setFoldersKept(false), await d.store.setFoldersKept(true)]).toEqual([false, false]);
+    await d.store.applyUserFolders([own('A', filterOf(S), 1, 1)]);
+    await mail(d, { f1: {}, other: { from: M } });
+    await scanAll(d);
+    await same(d, ['other']);
+  });
+
   it('6: archived, only sent, Spam and Trash are not in it; what was sent to oneself is', async () => {
     const d = await mailboxes();
     await mail(d, { archived: { at: ['a-ar'] }, sent: { at: ['a-se'] }, spam: { at: ['a-ju'] }, trash: { at: ['a-tr'] }, self: { at: ['a-in', 'a-se'] } });

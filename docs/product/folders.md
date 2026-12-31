@@ -1,6 +1,6 @@
 # Folders, filters and Primary
 
-> Last updated: 2026-12-31 — P26.10, P25.11, P25.10, P26.12, P26.09, P26.08, P26.07, P26.06, P26.05, P26.04, P26.03, P26.02, P26.01, P25.09, P25.08, P25.07, P25.01, P24.00
+> Last updated: 2026-12-31 — P26.11, P26.10, P25.11, P25.10, P26.12, P26.09, P26.08, P26.07, P26.06, P26.05, P26.04, P26.03, P26.02, P26.01, P25.09, P25.08, P25.07, P25.01, P24.00
 > Source: owner decisions 2026-12-29 (KR46–KR51), [ADR-0037](../adr/0037-user-folders-and-filters.md), [ADR-0038](../adr/0038-gmail-tabs-as-provider-facts.md) · Owner of: folders of the user, filters, Primary, pins and the question after a move: their meaning, scenarios and texts
 
 **Status: folders and filters are built (P25), and Primary as list, number and start view with the notifications by place (P26.01, P26.02), the strip with its keys (P26.03) and pinning (P26.04). A message is moved by keyboard, button, mouse (P26.08) and finger (P26.09), once (P26.05, P26.06) or for good (P26.07). P26 is built.** Phases P24–P27 build it. The sidebar has folders since P25.07 ([UX](ux.md), UX-02): make, rename, icon and color, order, delete, open. The filter is written in an editor that shows what comes in and goes out before it is saved (P25.08). The folder has its page with the filter, its states and its changes (P25.09). There is no "Why here?" yet (P27). What the [first walkthrough](../development/folders/p26-walkthrough-fixes.md) changed in this file is the goal of P26.12–P26.21 and **not built yet**. Where data lives, where membership is computed,
@@ -165,6 +165,7 @@ Rules around the table:
 ## Primary and the strip
 
 - The app opens in Primary on every server. All Inbox stays in the sidebar. What takes a list away leads to Primary: Back, a deleted folder, a view the server no longer fills.
+- While the server keeps no folders, Primary is the whole inbox: what this device knows of folders takes nothing out of it, a list that arrives late neither. They count again when the server keeps folders again.
 - While a filter has not seen all mail, Primary says under its title how far the slowest one is, once that has lasted for 1.5 s [PROPOSED]: the headers of new mail take a moment, and the list would jump each time.
 - While Primary is open, a new message whose sender is not known yet waits up to 1 s [PROPOSED] before its row and its number show, if a pinned folder could still take it; then it shows in any case. All Inbox shows it at once.
 - Above the list stands one strip: Primary first, then the pinned folders in the user's order, which never changes by itself. Without a pinned folder there is no strip.

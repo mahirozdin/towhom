@@ -1258,15 +1258,15 @@ export class LocalStore {
 
   /**
    * Whether the server keeps folders, by its latest handshake. While it does not, the folders of this device stay stored, with what waits,
-   * but take no mail out of Primary: nothing on the screen would lead to it. Whether that changed what the user sees.
+   * but take no mail out of Primary: nothing on the screen would lead to it. Kept without any folder here too: a list that was asked
+   * for before can come after it. Whether that changed what the user sees.
    */
   setFoldersKept(kept: boolean): Promise<boolean> {
     return this.serial(async () => {
       if (kept !== this.foldersOff()) return false;
-      if (!kept && this.db.selectValue('SELECT 1 FROM user_folders LIMIT 1') === undefined) return false;
       if (kept) run(this.db, 'DELETE FROM settings WHERE k = ?', [FOLDERS_OFF_SETTING]);
       else writeSetting(this.db, FOLDERS_OFF_SETTING, new Uint8Array([1])); // only its presence says something
-      return true;
+      return this.db.selectValue('SELECT 1 FROM user_folders LIMIT 1') !== undefined;
     });
   }
 

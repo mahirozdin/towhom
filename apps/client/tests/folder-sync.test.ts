@@ -2,7 +2,7 @@
 // P25.05 acceptance, the queue (docs/development/folders/p25-folders-and-filters.md, rows 2–5, 11–15; cases 10a, 10b, 10d of
 // docs/product/folders.md): what the user did offline is sent once and in order, a refusal takes back only what it must, and a
 // saved filter is merged with what other devices wrote.
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { startMailRuntimes, onlyInThisPage, unsentWork, type MailRuntimeApi, type MailRuntimeStore } from '../src/app/mailRuntimes';
 import { API_VERSION } from '../src/generated/api';
 import { type ServerIdentity } from '../src/session/handshake';
@@ -300,9 +300,10 @@ describe('the queue of the user\'s folders', () => {
 // ── In the session ─────────────────────────────────────────────────────────────────────────────────────────────────
 
 describe('the runtimes of the session', () => {
-  async function session(features: readonly string[]) {
+  /** `list`: the server's list of folders does not arrive before it. */
+  async function session(features: readonly string[], first: FolderOp = create('A'), list: Promise<void> = Promise.resolve()) {
     const server = new FakeFolderServer();
-    server.other(create('A'));
+    server.other(first);
     const mail = new FakeBackend(ACC);
     const inbox = mail.addFolder('INBOX', 'inbox');
     const m = mail.createMessage(Date.UTC(2026, 11, 1), [inbox.folder_id]);
@@ -310,6 +311,7 @@ describe('the runtimes of the session', () => {
     const store = await storeDevice();
     const api = {
       ...server,
+      listUserFolders: async (r: Parameters<typeof server.listUserFolders>[0]) => { await list; return server.listUserFolders(r); },
       getMe: async () => ({ organization_id: ORG }), listAccounts: async () => ({ accounts: [mail.account] }),
       getAccountSnapshot: mail.getAccountSnapshot.bind(mail), getAccountChanges: mail.getAccountChanges.bind(mail),
       createAction: mail.createAction.bind(mail), getOperation: mail.getOperation.bind(mail),
@@ -354,6 +356,30 @@ describe('the runtimes of the session', () => {
     await s.runtimes.kick();
     await idleTurns(40);
     expect([s.server.lists, s.server.requests.length]).toEqual([0, 0]);
+    s.runtimes.stop();
+    await s.runtimes.closed;
+  });
+
+  it('P26.11: the first list comes after the server said that it keeps no folders any more: Primary keeps its mail', async () => {
+    const features = ['user_folders'];
+    let arrive = (): void => undefined;
+    const list = new Promise<void>((res) => { arrive = res; });
+    const from = 'a@a.example';
+    const s = await session(features, { kind: 'create', folder: 'A', name: 'A', definition: filterOf(from), pinned: true }, list);
+    await s.store.call('putEnvelopes', [{ messageId: s.m.message_id, envelope: { sender: from, subject: 'Konu', snippet: '' }, participants: [{ role: 'from', address: from }] }]);
+    const primary = async () => (await s.store.call('listInbox', { view: 'primary' })).map((m) => m.messageId);
+    expect([await s.names(), await primary()]).toEqual([[], [s.m.message_id]]);
+    features.length = 0; // a new handshake, as App tells it
+    s.runtimes.kickFolders();
+    await idleTurns(40);
+    arrive();
+    // the folder is stored and its filter has taken the mail
+    await vi.waitFor(async () => expect((await s.store.call('listUserFolder', { folderId: 'A', limit: 9 })).map((m) => m.messageId)).toEqual([s.m.message_id]), 5000);
+    expect([await s.names(), await primary()]).toEqual([['A'], [s.m.message_id]]);
+    features.push('user_folders');
+    s.runtimes.kickFolders();
+    await idleTurns(40);
+    expect(await primary()).toEqual([]);
     s.runtimes.stop();
     await s.runtimes.closed;
   });
