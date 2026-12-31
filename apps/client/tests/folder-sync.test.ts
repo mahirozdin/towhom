@@ -199,6 +199,21 @@ describe('the queue of the user\'s folders', () => {
       expect(await d.store.listFolderOps()).toEqual([]);
     });
 
+    it('the same entry: that the edit waits is a change of its own, for a screen that read the server\'s filter before', async () => {
+      const { server, d } = await world();
+      const theirs = filterOf('a@a.example').replace('"a@a.example"', '"a@a.example","after":"2026-11-01T00:00:00Z"');
+      server.other(operation(add('A', 'a@a.example')));
+      await d.dispatcher.refresh();
+      const { id } = await d.does(save('A', EMPTY, filterOf('a@a.example')));
+      server.other(save('A', theirs, filterOf('a@a.example')));
+      const { folders } = await server.listUserFolders({});
+      expect(await d.store.applyUserFolders(folders)).toBe(true);
+      expect(await d.folder('A')).toMatchObject({ conflicts: [] }); // what the screen reads now
+      expect(await d.store.claimFolderOp(new Date().toISOString(), true)).toEqual({ op: null, changed: true });
+      expect(await d.folder('A')).toMatchObject({ conflicts: [id] });
+      expect(await d.store.claimFolderOp(new Date().toISOString(), true)).toEqual({ op: null, changed: false });
+    });
+
     it('again and again: at most three tries in one run, then later', async () => {
       const { server, d } = await world();
       await d.does(save('A', filterOf('a@a.example')));

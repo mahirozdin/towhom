@@ -1388,11 +1388,14 @@ export class LocalStore {
       const was = await this.readFolders();
       let { queue } = was;
       const changed = (log = was.log) => (queue !== was.queue || log !== was.log) && this.writeFolders(was, was.server, queue, undefined, log);
+      /** An edit was set aside: no folder looks different, but its line says that a change waits. */
+      let asks = false;
       const take = async (q: QueuedFolderOp) => {
         // written before the request leaves: from now on the server may know it
         queue = queue.map((o) => (o.seq === q.seq && o.state !== 'sending' ? { ...q, state: 'sending' } : o));
         const log = q.state === 'sending' ? was.log : leaving(was.log, q, { ...was.server, placements: serverPlacesOf(this.db, q.op) });
-        return { op: q, changed: await changed(log) };
+        const other = await changed(log);
+        return { op: q, changed: other || asks };
       };
       for (const q of was.queue) {
         if (q.conflict || q.state === 'held') continue;
@@ -1408,8 +1411,10 @@ export class LocalStore {
         const next: QueuedFolderOp = definition === null ? { ...q, conflict: true } : { ...q, sent: { definition, revision: folder?.revision ?? 1 } };
         queue = queue.map((o) => (o === q ? next : o));
         if (!next.conflict) return take(next);
+        asks = true;
       }
-      return { op: null, changed: await changed() };
+      const other = await changed();
+      return { op: null, changed: other || asks };
     });
   }
 
