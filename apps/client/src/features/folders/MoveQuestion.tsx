@@ -17,7 +17,7 @@ import type { MailStoreCaller } from '../../store/mailbox';
 import { useLeaveAfter } from '../shell/useLeaveAfter';
 import { type Chosen, MoveAnswers } from './MoveAnswers';
 import { MovedCard } from './MovedCard';
-import { type Answer, resultText, staysUnpinned } from './moveChoices';
+import { type Answer, chosenOf, resultText, showsInPrimary, staysUnpinned } from './moveChoices';
 import type { MoveAsk, MoveDone } from './useFolderMoves';
 
 /** Between the panel and the edge of the pane, and above it. */
@@ -112,7 +112,7 @@ export function MoveQuestion({ done, ask, store, version, closeAfterMs = 10_000,
         {result !== null ? null : <MovedCard messages={done.messages}>{undo}</MovedCard>}
         <div role="status" className="move-question-result">
           {result === null ? null : <p>{resultText(t, result.scene, result.choices, result.answer, result)}</p>}
-          {result?.pinLate ? <p>{t('folders.move.pinLate', { folder: done.name ?? '', limit: FOLDER_LIMITS.max_pinned })}</p> : null}
+          {result?.pinLate ? <p>{t(showsInPrimary(result.scene, chosenOf(result.choices, result.answer), result.answer) ? 'folders.move.pinLate' : 'folders.move.pinLateOnly', { folder: done.name ?? '', limit: FOLDER_LIMITS.max_pinned })}</p> : null}
         </div>
         {result === null ? null : (
           <>

@@ -647,6 +647,23 @@ describe('make it lasting (P26.07)', () => {
     expect(a.q('[data-action="move-pin"]')).toBeNull();
   }, TIMEOUT);
 
+  it.each([['en', `Mail from ${S} now goes to Faturalar.Faturalar wasn't pinned: 8 folders are pinned already.`],
+    ['tr', `${S} adresinden gelenler artık Faturalar klasörüne düşer.Faturalar sabitlenemedi: 8 yerin hepsi dolu.`]] as const)('P26.15, 7 and 13: the pin came too late and a pinned C keeps the sender: nothing about Primary (%s)', async (language, said) => {
+    const six = Array.from({ length: 6 }, (_, i) => make(`P${i}`));
+    const a = await start({ language, has: [...six, make('C', 'Ceviz', true, filterOf(S)), make('F', 'Faturalar', false), make('Q', 'Son', false)], mails: five(), at: '[data-view="all"]' });
+    a.server.before = (r) => {
+      if (r.what === 'operation' && a.server.folder('Q')?.pin_position === undefined) a.server.other({ kind: 'setting', folder: 'Q', set: { pinned: true } });
+    };
+    await a.scanned();
+    await a.open('m4');
+    await a.move('fat');
+    await choose(a, 'senders');
+    await a.press('[data-action="move-pin"]');
+    await a.press('[data-action="move-apply"]');
+    await a.until(() => /pinned:|sabitlenemedi/.test(result(a) ?? '')); // both sentences are there
+    expect(result(a)).toBe(said);
+  }, TIMEOUT);
+
   it('4b, 4d: from A, which lists the domain and holds one by hand: A gets the exception and lets that one go', async () => {
     const a = await start({ has: [make('A', 'Aile', true, JSON.stringify({ version: 1, senders: [{ kind: 'domain', value: 'firma.example' }], cards: [], except: { senders: [], rows: [] } })), F], mails: [...five(), mail('k', 6, 'mehmet@firma.example')], places: [['m1', 'A']] });
     await a.scanned();

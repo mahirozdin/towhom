@@ -380,6 +380,7 @@ Every text in English and Turkish (I-14). The word is **filter / filtre**; the u
 | Not pinned, earlier mail off | {target} isn't pinned: new mail also shows in Primary. | {target} sabit değil: yeni gelenler Birincil'de de görünür. |
 | Not pinned, the pin ticked | Once {target} is pinned, this mail leaves Primary. | {target} sabitlenince bu iletiler Birincil'den çıkar. |
 | Pin came too late | {target} wasn't pinned: {limit} folders are pinned already. Its mail also shows in Primary. | {target} sabitlenemedi: {limit} yerin hepsi dolu. İletileri Birincil'de de görünür. |
+| Pin came too late, but another pinned folder keeps all mail of the sender | {target} wasn't pinned: {limit} folders are pinned already. | {target} sabitlenemedi: {limit} yerin hepsi dolu. |
 | Also elsewhere, 7 | {sender} also goes to {folder} and will show in both. · Keep it only in {folder} | {sender} {folder} klasörüne de geliyor, iki yerde görünecek. · Yalnız {folder} klasöründe kalsın |
 | Also elsewhere, no source | This sender also goes to {folder}. · Take it out of there | Bu gönderici {folder} klasörüne de geliyor. · Oradan çıkar |
 | Button | Add to filter and move {count} messages · Add to filter · Done | Filtreye ekle ve {count} iletiyi taşı · Filtreye ekle · Tamam |

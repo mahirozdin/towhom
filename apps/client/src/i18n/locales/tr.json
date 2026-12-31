@@ -711,6 +711,7 @@
   "folders.move.backOne": "İleti yerine döndü.",
   "folders.move.back": "{count} ileti yerine döndü.",
   "folders.move.pinLate": "{folder} sabitlenemedi: {limit} yerin hepsi dolu. İletileri Birincil'de de görünür.",
+  "folders.move.pinLateOnly": "{folder} sabitlenemedi: {limit} yerin hepsi dolu.",
   "folders.move.question": "Bundan sonra gelenler ne olsun?",
   "folders.move.once": "Yalnız bu ileti",
   "folders.move.onceMany": "Yalnız bu {count} ileti",

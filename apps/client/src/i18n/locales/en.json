@@ -711,6 +711,7 @@
   "folders.move.backOne": "The message is back where it was.",
   "folders.move.back": "{count} messages are back where they were.",
   "folders.move.pinLate": "{folder} wasn't pinned: {limit} folders are pinned already. Its mail also shows in Primary.",
+  "folders.move.pinLateOnly": "{folder} wasn't pinned: {limit} folders are pinned already.",
   "folders.move.question": "What about the next ones?",
   "folders.move.once": "Only this message",
   "folders.move.onceMany": "Only these {count} messages",

@@ -172,6 +172,7 @@ Primary the first choice says that the next ones keep coming to a folder the mes
   It reads "at least" while headers arrive. Zero has the short sentence.
 - Decided: when another **pinned** folder names the sender and keeps it, new mail goes there and not to Primary; then neither the note nor the sentence about Primary stands.
 - Decided: when the pin came too late, "… wasn't pinned" already says that the mail also shows in Primary; it stands alone, without the number.
+  When another pinned folder keeps the sender too, the decision before this one counts: only "… wasn't pinned: 8 folders are pinned already." stands.
 - **"The next ones keep coming to …"** names another folder only when the message came from it, or when that folder is pinned and its **sender list** takes all mail of the sender. A folder that takes only some of it, by a card with more conditions, is not named: the text says Primary.
 - **Put into Primary by hand:** such messages of the sender stay there, and the panel says how many, beside the line for other folders.
 - **The main button** is whole and in view at every size, also at 1024 × 768 with two folders under "also goes to": it stays at the lower edge while the middle scrolls, as in the phone's sheet.
@@ -194,7 +195,7 @@ Primary the first choice says that the next ones keep coming to a folder the mes
 | 10 | From Primary; pinned C takes S only with "fatura" in the subject | "The next ones keep coming to Primary" |
 | 11 | From Primary; the sender list of pinned C takes S; from A | C is named; A is named (guard) |
 | 12 | One message of S was put into Primary by hand, one into D | "1 message was put in Primary by hand and stays there." and the line of today for D |
-| 13 | The eighth place was taken meanwhile | "B wasn't pinned: 8 folders are pinned already. Its mail also shows in Primary." |
+| 13 | The eighth place was taken meanwhile | "B wasn't pinned: 8 folders are pinned already. Its mail also shows in Primary."; with row 7 as well: only "B wasn't pinned: 8 folders are pinned already." |
 | 14 | 1024 × 768, two folders under "also goes to"; 1440 × 600; text size 2; both languages | The button whole and in view; the middle scrolls to its end by keyboard |
 | 15 | Undo after rows 2, 4 and 6 | Everything as before (guard) |
 
