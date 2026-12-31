@@ -6,8 +6,10 @@
 // `goto` and `reload` load the page again, and the page is loaded again when it loses a part of itself in a load no test
 // asked for, such as the way back from the sign-in; every other failure stays one. What the lost page threw goes with it
 // (without /@react-refresh: "$RefreshSig$ is not defined"): a `pageerror` listener added to such a page with `on` hears of
-// errors when the load is whole, and never of those of a page that was replaced. `test` is Playwright's with such a
-// `page`; a spec that opens its own page wraps it with ridesOutNetworkChange. (Electron serves app:// without the network.)
+// errors when the load is whole, and never of those of a page that was replaced. A test does not know of a load it did not
+// ask for and may read its errors before that load is over: `test`, Playwright's with such a `page`, waits for the load at
+// the end and fails with the errors that came with it. A spec that opens its own page wraps it with ridesOutNetworkChange
+// and awaits ownReloadsEnded before it checks the errors. (Electron serves app:// without the network.)
 import { test as base, type Frame, type Page, type Request } from '@playwright/test';
 
 const CHANGED = 'ERR_NETWORK_CHANGED';
@@ -49,6 +51,12 @@ async function loadOnce<T>(page: Page, load: () => Promise<T>): Promise<{ respon
   }
 }
 
+const ownReloads = new WeakMap<Page, () => Promise<string[]>>();
+
+/** Waits until no load runs that the page needed after a network change and the test did not ask for. The listeners of the
+ * test have the errors of such loads by then; the answer is all of them since the page was wrapped. */
+export const ownReloadsEnded = (page: Page): Promise<string[]> => ownReloads.get(page)?.() ?? Promise.resolve([]);
+
 export function ridesOutNetworkChange(page: Page): Page {
   /** What the page threw during a load, for the listeners of the test; null while no load is watched. */
   let held: (() => void)[] | null = null;
@@ -81,9 +89,17 @@ export function ridesOutNetworkChange(page: Page): Page {
   const goto = page.goto.bind(page);
   const reload = page.reload.bind(page);
   const on = page.on.bind(page) as (event: string, listener: (...args: never[]) => void) => Page;
+  /** Errors of whole pages that a load the test did not ask for brought, as its listeners were told. */
+  const unasked: string[] = [];
   page.on = ((event: string, listener: (e: Error) => void) => on(event, event !== 'pageerror' ? listener : (e: Error) => {
     if (held === null) listener(e);
-    else held.push(() => { listener(e); });
+    else {
+      const own = repair !== null;
+      held.push(() => {
+        if (own && !page.isClosed()) unasked.push(e.message);
+        listener(e);
+      });
+    }
   })) as Page['on'];
   /** Loads the test asked for and that still run: they look after themselves. */
   let asked = 0;
@@ -112,9 +128,21 @@ export function ridesOutNetworkChange(page: Page): Page {
       release();
     });
   });
+  ownReloads.set(page, async () => {
+    while (repair !== null) await repair;
+    return unasked;
+  });
   return page;
 }
 
+/** Gives a test its wrapped page. The test fails when a load it did not ask for brought errors, also when it looked at its
+ * errors before they were there. */
+export async function providePage(page: Page, provide: (page: Page) => Promise<void>): Promise<void> {
+  await provide(page);
+  const errors = await ownReloadsEnded(page);
+  if (errors.length > 0) throw new Error(`the page, loaded again after a network change, threw: ${errors.join('; ')}`);
+}
+
 export const test = base.extend({
-  page: async ({ page }, provide) => provide(ridesOutNetworkChange(page)),
+  page: async ({ page }, provide) => providePage(ridesOutNetworkChange(page), provide),
 });

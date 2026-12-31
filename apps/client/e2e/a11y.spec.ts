@@ -24,7 +24,7 @@ import { palettes } from '../src/design/tokens';
 import en from '../src/i18n/locales/en.json' with { type: 'json' };
 import tr from '../src/i18n/locales/tr.json' with { type: 'json' };
 import { ProductBackend } from './journeys-support';
-import { ridesOutNetworkChange, test } from './network-change';
+import { ownReloadsEnded, ridesOutNetworkChange, test } from './network-change';
 import { SessionBackend } from './session-support';
 
 /** English and Turkish, each light and dark (P22.03: every list in all four). */
@@ -730,6 +730,7 @@ for (const [locale, theme] of [['en-GB', 'light'], ['tr-TR', 'dark']] as const) 
     await other.goto('/');
     await expect(other.locator('[data-start="elsewhere"]')).toBeVisible();
     expect(await serious(other)).toEqual([]);
+    await ownReloadsEnded(page);
     expect(errors).toEqual([]);
     await context.close();
   });
@@ -796,6 +797,7 @@ for (const locale of ['en-GB', 'tr-TR'] as const) {
     await page.keyboard.press('Enter');
     await expect(page.locator('[data-ai="unavailable"]')).toBeVisible();
     expect(await serious(page)).toEqual([]);
+    await ownReloadsEnded(page);
     expect(errors).toEqual([]);
     await context.close();
   });
@@ -861,6 +863,7 @@ for (const locale of ['en-GB', 'tr-TR'] as const) {
     await page.keyboard.type('e?#');
     await expect(page.locator('#mail-search-text')).toHaveValue('e?#');
     await expect(list).toHaveCount(0);
+    await ownReloadsEnded(page);
     expect(errors).toEqual([]);
     await context.close();
   });

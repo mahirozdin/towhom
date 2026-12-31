@@ -8,7 +8,7 @@
 import { EventEmitter } from 'node:events';
 import type { Page } from '@playwright/test';
 import { describe, expect, it } from 'vitest';
-import { ridesOutNetworkChange } from '../e2e/network-change';
+import { ownReloadsEnded, providePage, ridesOutNetworkChange } from '../e2e/network-change';
 
 /** One page load: the error texts of its failed requests, what goto itself throws, and the error of a module that was
  * still in flight at the load event; what the old page still throws before this one is there, and what this one throws. */
@@ -159,5 +159,51 @@ describe('ridesOutNetworkChange', () => {
     throws('$RefreshSig$ is not defined');
     await settle();
     expect(errors).toEqual(['before the change', 'of the whole page']);
+  });
+
+  // Review of P24: the error list was read while the page was being loaded again, so it was empty whatever that page threw
+  it('lets an error check wait for a reload of its own that still runs', async () => {
+    const { page, errors, loses } = fakePage([{}, { failed: [CHANGED], error: 'of a lost page' }, { error: 'of the whole page' }]);
+    await page.goto('/a');
+    loses(CHANGED);
+    expect(errors).toEqual([]);
+    await ownReloadsEnded(page);
+    expect(errors).toEqual(['of the whole page']);
+  });
+
+  it('has nothing to wait for when no reload runs, and does not hang when none succeeds', async () => {
+    const quiet = fakePage([{}]);
+    await quiet.page.goto('/a');
+    expect(await ownReloadsEnded(quiet.page)).toEqual([]);
+    const never = fakePage([{}, ...Array.from({ length: 50 }, () => ({ failed: [CHANGED] }))]);
+    await never.page.goto('/a');
+    never.loses(CHANGED);
+    await ownReloadsEnded(never.page);
+    expect(never.urls).toHaveLength(6);
+  });
+
+  it('fails a test that ended before the errors of such a reload were there', async () => {
+    const run = (loads: Load[], body: (f: ReturnType<typeof fakePage>) => Promise<void> | void) => {
+      const f = fakePage(loads);
+      return providePage(f.page, async (page) => {
+        await page.goto('/a');
+        await body(f);
+      });
+    };
+    const missed = run([{}, { error: 'of the whole page' }], ({ loses, errors }) => {
+      loses(CHANGED);
+      expect(errors).toEqual([]);
+    });
+    await expect(missed).rejects.toThrow('of the whole page');
+    // the check came first, the reload ended before the test did
+    const between = run([{}, { error: 'after the check' }], async ({ loses, errors }) => {
+      loses(CHANGED);
+      expect(errors).toEqual([]);
+      await settle();
+    });
+    await expect(between).rejects.toThrow('after the check');
+    await run([{}, { failed: [CHANGED], error: 'of a lost page' }, {}], ({ loses }) => { loses(CHANGED); });
+    // errors outside such a reload are for the checks of the test alone
+    await run([{ error: 'of the load asked for' }], ({ throws }) => { throws('later'); });
   });
 });
