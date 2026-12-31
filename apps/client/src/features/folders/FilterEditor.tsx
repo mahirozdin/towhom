@@ -5,8 +5,8 @@
 // one saved filter with what the user started from; where another device changed the same condition, both stand here until the user
 // chooses. Its own chunk of the mail area.
 // P25.09: on the folder's page it stands in the place of the filter line and the list (`frame` 'place'), without the name. "Widen" takes
-// the same unsaved state into the dialog, "Shrink" brings it back. When the user goes to another list, unsaved changes ask first.
-import { type FocusEvent, type FormEvent, type KeyboardEvent, type MouseEvent, type RefObject, useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react';
+// the same unsaved state into the dialog, "Shrink" brings it back. There the conditions scroll by themselves over the foot and the matches (P26.17). When the user goes to another list, unsaved changes ask first.
+import { type CSSProperties, type FocusEvent, type FormEvent, type KeyboardEvent, type MouseEvent, type RefObject, useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal, flushSync } from 'react-dom';
 import { newDraftId } from '../../composer/draftId';
 import { currentAppearance, rowHeight, subscribeAppearance } from '../../design/appearance';
@@ -439,7 +439,7 @@ export function FilterEditor({ store, source, folder, opened, typed: early, kept
           <button type="button" className="btn btn-quiet" data-action="filter-frame" onClick={() => onFrame(at === 'place')}><Icon of={at === 'place' ? maximize2 : minimize2} small />{t(at === 'place' ? 'folders.frame.widen' : 'folders.frame.shrink')}</button>
         ) : null}
       </div>
-      <FilterSentence definition={definition} accountName={words} />
+      <FilterSentence definition={definition} accountName={words} unseen={at === 'place' && editable && offered.length > 0} />
       {!editable ? <Notice>{t('folders.newer')}</Notice> : offered.length === 0 ? null : (
         <FilterCards draft={draft} change={change1} fields={offered} accounts={accounts} problem={problem} conflicts={conflicts} onAnswer={answer} />
       )}
@@ -475,17 +475,15 @@ export function FilterEditor({ store, source, folder, opened, typed: early, kept
     lastField.current = e.target.dataset['valueInput'] ?? lastField.current;
   };
   const place = (
-    <section className="filter-place" aria-label={t('folders.filter.title')} onKeyDown={(e: KeyboardEvent<HTMLElement>) => {
+    <section className="filter-place" data-menu-room="" style={{ '--row': `${row}px` } as CSSProperties} aria-label={t('folders.filter.title')} onKeyDown={(e: KeyboardEvent<HTMLElement>) => {
       if (e.key !== 'Escape' || e.defaultPrevented) return;
       e.preventDefault();
       leave();
     }}>
       <form ref={panel} id={`${id}-form`} className="filter-place-form" onSubmit={submit} onMouseDown={holdFocus} onFocus={noteField} noValidate>
-        {conditions}
+        <div className="filter-place-conditions">{conditions}</div>
         {trouble}
         <div className="filter-place-foot">
-          {canPause && folder?.filtered ? <button type="button" className="btn btn-quiet" data-action="folder-pause" onClick={pause}><Icon of={circlePause} small />{t(folder.pausedAt === null ? 'folders.filter.pause' : 'folders.filter.resume')}</button> : null}
-          <span className="spacer" />
           <button type="button" className="btn btn-secondary" data-action="folder-cancel" disabled={saving} onClick={leave}>{t('folders.form.cancel')}</button>
           <button type="submit" className="btn btn-primary" data-action="folder-save" aria-busy={saving}>{button}</button>
         </div>

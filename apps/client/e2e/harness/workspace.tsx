@@ -10,7 +10,7 @@
 // `deliver(n)` puts n newer ones on top, as a sync does), and `density(name)` switches the density in place; P24.07 adds `labels=1` (40 folders
 // more, some with awkward names, and the third mailbox) and `textScale(n)`; P26.14 adds `labels=n` (n of them) and `foot=1` (the foot of the sidebar); P25.07 adds `folders=1` (three folders of the user, one of them with a
 // filter, and the offline source over them); P25.09 adds `folders=states` (one folder more for each state of its page) and `folders=public` (the
-// same on a public computer); P26.03 adds `folders=pinned` (eight pinned folders for the strip, and one message with a text) and P26.04 `folders=ninth` (one more without a pin); P26.06 adds `folders=long` (names of 80 characters, one sender in seven filters), P26.16 `folders=line` (long filters, and rows in several folders), P26.07 `folders=ask` (47 messages of one sender and two of a public mail service, all mail read) and `actions=1` (mail actions, whose notices stay, and the search); P17.07 adds `commands=1` (the command layer: shortcuts, palette) for the keyboard-only journey of e2e/a11y.spec.ts.
+// same on a public computer); P26.03 adds `folders=pinned` (eight pinned folders for the strip, and one message with a text) and P26.04 `folders=ninth` (one more without a pin); P26.06 adds `folders=long` (names of 80 characters, one sender in seven filters), P26.16 `folders=line` (long filters, and rows in several folders), P26.17 `folders=room` (filters that need room in the editor, and mail that matches them), P26.07 `folders=ask` (47 messages of one sender and two of a public mail service, all mail read) and `actions=1` (mail actions, whose notices stay, and the search); P17.07 adds `commands=1` (the command layer: shortcuts, palette) for the keyboard-only journey of e2e/a11y.spec.ts.
 import { StrictMode, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { MailWorkspace } from '../../src/features/mail/MailWorkspace';
@@ -173,6 +173,7 @@ async function seedFolders(): Promise<void> {
   }
   if (folderMode === 'ask') await seedAsk();
   if (folderMode === 'line') await seedLines();
+  if (folderMode === 'room') await seedRoom();
   if (withStates) await seedStates();
   while ((await store.call('scanFolderChunk', 500)).more);
 }
@@ -204,6 +205,24 @@ async function seedLines(): Promise<void> {
   await store.call('enqueueFolderOp', { kind: 'filter', folder: 'uf-waits', base: JSON.stringify(two()), definition: JSON.stringify(two(['dekont'])) });
   await store.call('applyUserFolders', folders(two(['ödeme'])));
   await store.call('claimFolderOp', new Date().toISOString());
+}
+/** P26.17: four senders, a label of 63 letters, three groups of three conditions, one group of two; six messages of the first sender. */
+async function seedRoom(): Promise<void> {
+  const senders = (...values: string[]) => values.map((value) => ({ kind: 'address', value }));
+  const subject = (...any: string[]) => ({ field: 'subject', any });
+  const from = (...values: string[]) => ({ field: 'from', any: senders(...values) });
+  const filter = (list: string[], cards: object[][] = []) => JSON.stringify({
+    version: 1, senders: senders(...list), cards: cards.map((rows, i) => ({ id: `0193d3c2-7a10-7000-8000-${String(i + 1).padStart(12, '0')}`, rows })), except: { senders: [], rows: [] },
+  });
+  await store.call('applyUserFolders', ([
+    ['four', 'Dört gönderici', filter(['priya@nairlighting.example', 'can@example.org', 'mehmet@example.com.tr', 'ayse.demirtas@uzun-posta.example'])],
+    ['label', 'Uzun', filter([`bilgi@${'a'.repeat(63)}.example`, 'priya@nairlighting.example'])],
+    ['groups', 'Üç grup', filter([], ['aydınlatma', 'fatura', 'teklif'].map((word) => [from('priya@nairlighting.example'), subject(word, 'sipariş'), { field: 'size', larger_than: 1000 }]))],
+    ['pair', 'İki koşul', filter([], [[from('priya@nairlighting.example'), subject('sipariş')]])],
+  ] as const).map(([key, name, definition], i) => ({ folder_id: `uf-${key}`, name, icon: 'folder', color: i, position: 1 + i, notify: false, revision: 1, definition })));
+  const ids = Array.from({ length: 6 }, (_, i) => `p${i + 1}`);
+  await store.call('upsertMessages', 'acc-a', ids.map((id, i) => msg(id, 100 + i, ['a-in'], true)));
+  for (const id of ids) await store.call('putEnvelope', id, { sender: 'Priya Nair <priya@nairlighting.example>', subject: `Sipariş ${id}: aydınlatma`, snippet: '' });
 }
 /** The newest message is one of 47 of its sender; every mailbox has read all of its mail, so that no number is "at least". */
 async function seedAsk(): Promise<void> {

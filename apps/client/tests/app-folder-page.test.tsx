@@ -151,6 +151,18 @@ describe('the filter on the page', () => {
     expect(a.q('[data-action="filter-frame"]')?.textContent).toBe('Widen');
   }, TIMEOUT);
 
+  it('P26.17: in place the foot has Cancel and Save, and the sentence is there for screen readers only; the large form has both, and "Pause filter"', async () => {
+    const a = await start({ has: [create('F', 'Firma', filterOf(S))] });
+    await a.open('F');
+    await a.edit();
+    expect([a.q('.filter-sentence')?.textContent, a.q('.filter-sentence')?.classList.contains('visually-hidden')]).toEqual([`From ${S}.`, true]);
+    await a.press('[data-action="filter-frame"]');
+    await a.shown('.dialog-actions [data-action="folder-pause"]');
+    expect(a.q('.filter-sentence')?.classList.contains('visually-hidden')).toBe(false);
+    await a.press('[data-action="filter-frame"]');
+    expect(a.all('.filter-place-foot button').map((x) => x.dataset['action'])).toEqual(['folder-cancel', 'folder-save']);
+  }, TIMEOUT);
+
   it('Escape closes it, asks about unsaved changes, and the focus goes back to the line; the menu of the sidebar takes it into the dialog', async () => {
     const a = await start({ has: [create('F', 'Firma', filterOf(S))] });
     await a.open('F');

@@ -2,7 +2,7 @@
 // A filter as one sentence (P25.08; docs/product/folders.md "The filter"). It is built from parts, words and values, and never read
 // back from a joined text: a value is always drawn as plain text, whatever it holds. The words come from the locale, where each
 // template says where its values stand; in Turkish the case endings stay on "adresi" and "hesabı".
-import type { ReactNode } from 'react';
+import { Fragment, type ReactNode } from 'react';
 import type { Locale, MessageKey } from '../../i18n';
 import { type Translate, useLocale, useT } from '../../i18n/I18nProvider';
 import { FILTER_FIELDS, type FolderDefinition, type Row, type Sender, type SenderEntry, type Window, isEmpty } from '../../store/folderFilter';
@@ -207,12 +207,19 @@ export function lineParts(w: SentenceWords, d: FolderDefinition, step: number): 
 
 export const partsText = (parts: readonly SentencePart[]) => parts.map((p) => p.text).join('');
 
-export function Parts({ of }: { of: readonly SentencePart[] }): ReactNode {
-  return of.map((p, i) => (p.value ? <b key={i} dir="auto">{p.text}</b> : <span key={i}>{p.text}</span>));
+/** A value that may go on in the next line after "@", "." and "-"; inside a label only when that label alone is wider than the line (P26.17). */
+export function Breakable({ text }: { text: string }): ReactNode {
+  return (text.match(/[^@.-]*[@.-]+|[^@.-]+/g) ?? []).map((piece, i) => <Fragment key={i}>{i > 0 ? <wbr /> : null}{piece}</Fragment>);
 }
 
-export function FilterSentence({ definition, accountName }: { definition: FolderDefinition; accountName(id: string): string | undefined }) {
+/** `whole`: its values have no places to break, because they are numbers or stand on one line that is cut. */
+export function Parts({ of, whole = false }: { of: readonly SentencePart[]; whole?: boolean }): ReactNode {
+  return of.map((p, i) => (p.value ? <b key={i} dir="auto">{whole ? p.text : <Breakable text={p.text} />}</b> : <span key={i}>{p.text}</span>));
+}
+
+/** `unseen`: only screen readers have it, because the rows under it say the same (P26.17). */
+export function FilterSentence({ definition, accountName, unseen = false }: { definition: FolderDefinition; accountName(id: string): string | undefined; unseen?: boolean }) {
   const t = useT();
   const locale = useLocale();
-  return <p className="filter-sentence" aria-live="polite"><Parts of={sentenceParts({ t, locale, accountName }, definition)} /></p>;
+  return <p className={`filter-sentence${unseen ? ' visually-hidden' : ''}`} aria-live="polite"><Parts of={sentenceParts({ t, locale, accountName }, definition)} /></p>;
 }

@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// A menu under (or over) its button. The caller holds `open` and puts button and menu into one `.menu-layer`.
-import { type KeyboardEvent, type RefObject, useLayoutEffect, useRef } from 'react';
+// A menu under (or over) its button, on the other side when it fits only there, and never higher than its room (`room.ts`). The caller
+// holds `open` and puts button and menu into one `.menu-layer`.
+import { type KeyboardEvent, type RefObject, useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 import { foldText } from '../../i18n/match';
 import { useBack } from '../back';
 import { Icon, type IconShape } from '../Icon';
 import { check } from '../icons/entry';
 import { useFocusReturn, usePressOutside } from './layer';
+import { placePanel } from './room';
 
 export interface MenuItem {
   key: string;
@@ -34,7 +36,7 @@ export interface MenuItem {
 }
 export type MenuEntry = MenuItem | 'separator';
 
-/** Where the menu stands: from the start or the end of its button, below or above it. */
+/** Where the menu stands while there is room: from the start or the end of its button, below or above it. */
 export type MenuPlacement = 'start' | 'end' | 'up' | 'up-end';
 export const placementClass = (p: MenuPlacement): string => ({ start: '', end: ' menu-end', up: ' menu-up', 'up-end': ' menu-up menu-end' })[p];
 
@@ -59,12 +61,35 @@ export function Menu({ open, ...panel }: MenuProps) {
   return open ? <MenuPanel {...panel} /> : null;
 }
 
+/** Firefox does not scroll to a part that is in view already but cut. */
+function focusWhole(item: HTMLElement | undefined): void {
+  item?.focus();
+  item?.scrollIntoView?.({ block: 'nearest' });
+}
+
 function MenuPanel({ onClose, opener, label, entries, placement = 'start', caption, note, data }: Omit<MenuProps, 'open'>) {
   const panel = useRef<HTMLDivElement>(null);
   const items = () => [...(panel.current?.querySelectorAll<HTMLElement>('[role^="menuitem"]:not(:disabled)') ?? [])];
   useFocusReturn(panel, opener);
   usePressOutside(panel, opener, onClose);
   useBack(true, onClose);
+  const up = placement === 'up' || placement === 'up-end';
+  const place = useCallback(() => {
+    if (panel.current && opener.current) placePanel(panel.current, opener.current, up);
+  }, [opener, up]);
+  // before the focus goes in, and again whenever the button or the entries may have changed
+  useLayoutEffect(place);
+  useEffect(() => {
+    const again = (e: Event) => {
+      if (!(e.target instanceof Node) || !panel.current?.contains(e.target)) place();
+    };
+    addEventListener('resize', again);
+    document.addEventListener('scroll', again, true);
+    return () => {
+      removeEventListener('resize', again);
+      document.removeEventListener('scroll', again, true);
+    };
+  }, [place]);
   useLayoutEffect(() => {
     const first = panel.current?.querySelector<HTMLElement>('[role^="menuitem"]:not(:disabled)');
     (first ?? panel.current)?.focus();
@@ -75,7 +100,7 @@ function MenuPanel({ onClose, opener, label, entries, placement = 'start', capti
     const at = all.indexOf(document.activeElement as HTMLElement);
     const go = (to: number) => {
       e.preventDefault();
-      all[(to + all.length) % all.length]?.focus();
+      focusWhole(all[(to + all.length) % all.length]);
     };
     if (e.key === 'Escape') {
       e.preventDefault();
@@ -92,7 +117,7 @@ function MenuPanel({ onClose, opener, label, entries, placement = 'start', capti
     else if ([...e.key].length === 1 && e.key !== ' ' && !e.ctrlKey && !e.metaKey && !e.altKey) {
       const letter = foldText(e.key);
       const next = [...all.slice(at + 1), ...all.slice(0, at + 1)].find((x) => foldText(x.dataset['label'] ?? '').startsWith(letter));
-      if (letter !== '') next?.focus();
+      if (letter !== '') focusWhole(next);
     }
   };
 

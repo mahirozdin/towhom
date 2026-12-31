@@ -2,7 +2,7 @@
 // The editor of a folder's filter (P25.08; measures in docs/development/folders/p25-folders-and-filters.md). Three layouts of one
 // tree: two columns over a foot; one column under 960 px; the whole screen on a phone. The foot is always in view.
 export const foldersCss = `
-.dialog.folder-editor { position: relative; grid-template: auto minmax(0, 1fr) auto / minmax(0, 1fr); gap: 0; inline-size: min(67rem, 100%); block-size: min(46.5rem, 100%); overflow: hidden; padding: 0; }
+.dialog.folder-editor { position: relative; grid-template: auto minmax(0, 1fr) auto / minmax(0, 1fr); gap: 0; inline-size: min(67rem, 100%); block-size: min(46.5rem, 100%); min-inline-size: 0; min-block-size: 0; overflow: clip; padding: 0; }
 .folder-editor > h2 { padding: 1.125rem 4rem 0.625rem 1.5rem; font-size: 1.0625rem; }
 .folder-editor > .dialog-body { display: contents; }
 .folder-editor-close { inline-size: 2.5rem; block-size: 2.5rem; }
@@ -62,7 +62,10 @@ export const foldersCss = `
 .filter-hint { flex: 1 1 100%; font-size: var(--font-size-xs); color: var(--color-text-muted); overflow-wrap: anywhere; }
 .filter-hint[data-hint="public"] { color: var(--color-warning); }
 .filter-wrong { flex: 1 1 100%; }
-.value-chip { display: inline-flex; align-items: center; max-inline-size: 100%; min-block-size: 2rem; border-radius: 0.5rem; background: var(--color-selected); }
+/* "or" and the value after it; a value goes on in the next line at its own places, inside a word only when that word has no line */
+.value-group { display: inline-flex; align-items: center; gap: 0.5rem; min-inline-size: 0; max-inline-size: 100%; }
+.value-group > .filter-word { flex: none; }
+.value-chip { display: inline-flex; align-items: center; max-inline-size: 100%; min-block-size: 2rem; min-inline-size: 0; border-radius: 0.5rem; background: var(--color-selected); }
 .value-chip[data-except] { background: var(--color-current); }
 .value-text { display: grid; min-inline-size: 0; padding: 0.125rem 0 0.125rem 0.625rem; overflow-wrap: anywhere; }
 [dir="rtl"] .value-text { padding: 0.125rem 0.625rem 0.125rem 0; }
@@ -76,7 +79,8 @@ export const foldersCss = `
 .filter-add { display: inline-flex; align-items: center; gap: 0.25rem; min-block-size: 2rem; padding: 0 0.5rem; border-radius: 0.5rem; font-weight: var(--font-weight-medium); color: var(--color-accent-text); }
 .filter-add:disabled { color: var(--color-text-muted); cursor: default; }
 .filter-adds { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem; }
-.filter-adds > .tooltip-anchor { margin-inline-start: auto; }
+.filter-remove-card { margin-inline-start: auto; color: var(--color-text-muted); }
+.filter-remove-card:hover { color: var(--color-danger); }
 .btn-icon.filter-remove { inline-size: 2rem; block-size: 2.5rem; }
 .filter-cards .menu { inline-size: 25.75rem; }
 .menu > .menu-note { max-inline-size: none; margin-block-start: 0.375rem; padding-block: 0.5rem 0.25rem; border-block-start: 1px solid var(--color-border); }
@@ -108,18 +112,31 @@ export const foldersCss = `
 [data-change="out"] > :is(.preview-from, .preview-subject) { color: var(--color-text-muted); }
 .btn.preview-refuse { position: absolute; inset-block-start: 0.5rem; inset-inline-end: 0.5rem; min-block-size: 2rem; padding: 0 0.5rem; font-size: var(--font-size-sm); opacity: 0; }
 .preview-row:is(:hover, :focus-within) > .preview-refuse { opacity: 1; }
-.filter-place { display: grid; flex: 1; grid-template: auto minmax(20rem, 1fr) / minmax(0, 1fr); min-inline-size: 0; overflow: auto; overscroll-behavior: contain; scroll-padding-block: 0.5rem 4.75rem; }
-.filter-place-form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.75rem; margin: 0 0.75rem 0.5rem; padding: 0.875rem 0.875rem 0; border-radius: 0.75rem; background: var(--color-surface); }
-.filter-place .filter-row { grid-template-columns: 5.75rem minmax(0, 1fr) auto; }
-.filter-place .filter-field { inline-size: 5.75rem; font-size: var(--font-size-sm); }
+/* conditions, foot and matches under each other. The conditions take at most 55 % of the pane, leave room for three rows (--row) under the numbers, and scroll by themselves;
+   in a low window all of it scrolls together */
+.filter-place { display: flex; flex: 1; flex-direction: column; min-inline-size: 0; overflow: auto; overscroll-behavior: contain; }
+.filter-place-form { display: contents; }
+.filter-place-form > * { flex: none; margin-inline: 0.75rem; }
+.filter-place-form > .filter-place-conditions { position: relative; flex: 0 1 auto; min-block-size: 8rem; max-block-size: 55%; overflow: auto; overscroll-behavior: contain; padding: 0.875rem; border-start-start-radius: 0.75rem; border-start-end-radius: 0.75rem; background: var(--color-surface); scroll-padding-block: 0.5rem; }
+.filter-place .filter-row { grid-template-columns: minmax(0, 1fr) auto; }
+.filter-place .filter-row > .menu-layer { grid-area: 1 / 1; }
+.filter-place .filter-row > .tooltip-anchor { grid-area: 1 / 2; }
+.filter-place .filter-values { grid-column: 1 / -1; }
+.filter-place .filter-field { inline-size: auto; font-size: var(--font-size-sm); }
 .filter-place .value-chip { background: var(--color-bg); box-shadow: inset 0 0 0 1px var(--color-border-strong); font-size: var(--font-size-sm); }
 .filter-place .value-chip[data-new] { background: var(--color-selected); box-shadow: inset 0 0 0 1px var(--color-accent-text); }
 .filter-place .filter-cards .menu { inline-size: 18rem; }
-.filter-place .filter-failure { position: static; margin-inline: -0.875rem; padding-inline: 0.875rem; }
-/* in view while the conditions scroll under it */
-.filter-place-foot { position: sticky; z-index: 2; inset-block-end: 0; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 0.5rem; margin-inline: -0.875rem; padding: 0.75rem 0.875rem 0.875rem; border-block-start: 1px solid var(--color-border); border-end-start-radius: 0.75rem; border-end-end-radius: 0.75rem; background: var(--color-surface); }
-.filter-place-foot > .btn { min-block-size: 2.25rem; padding-inline: 0.75rem; white-space: normal; }
-.filter-place-list { min-block-size: 0; padding: 0 0.5rem 0.5rem; overflow: auto; }
+.filter-place .filter-failure { position: static; padding-inline: 0.875rem; }
+.filter-place-foot { display: flex; align-items: center; justify-content: flex-end; gap: 0.5rem; margin-block-end: 0.5rem; padding: 0.75rem 0.875rem 0.875rem; border-block-start: 1px solid var(--color-border); border-end-start-radius: 0.75rem; border-end-end-radius: 0.75rem; background: var(--color-surface); }
+.filter-place-foot > .btn { min-inline-size: 0; min-block-size: 2.25rem; padding-inline: 0.75rem; white-space: normal; }
+.filter-place-foot > .btn-secondary { flex: none; }
+.filter-place-list { flex: 1 0 0; min-block-size: max(9rem, min(3 * var(--row, 0px) + 7.5rem * var(--text-scale), 48%)); padding: 0 0.5rem 0.5rem; overflow: auto; }
+@media (max-height: 43.7475rem) {
+  .filter-place { display: block; scroll-padding-block: 0.5rem 4.75rem; }
+  .filter-place-form > .filter-place-conditions { max-block-size: none; overflow: visible; }
+  .filter-place-foot { position: sticky; z-index: 2; inset-block-end: 0; }
+  .filter-place-list { min-block-size: 20rem; overflow: visible; }
+}
 .filter-place-list > :is(.preview-count, .preview-kinds, .filter-hint) { padding-inline: 0.75rem; }
 .filter-place-list > .preview-list { margin-inline: 0; }
 .filter-place .preview-row { grid-template-rows: auto auto auto; align-content: center; padding-block: 0; }

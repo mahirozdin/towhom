@@ -53,7 +53,7 @@ export function PreviewCount({ preview, isNew, className }: { preview: Preview; 
   const [number, now] = [amount(t, after, partial), amount(t, numbers.now, partial)];
   return (
     <div className={className} data-preview={partial ? 'partial' : 'complete'}>
-      <p className="preview-number"><Parts of={fillParts(t(key), { count: [{ value: true, text: number }], now: [{ value: false, text: now }] })} /></p>
+      <p className="preview-number"><Parts whole of={fillParts(t(key), { count: [{ value: true, text: number }], now: [{ value: false, text: now }] })} /></p>
       <p>{t('folders.preview.scope')}</p>
     </div>
   );
@@ -133,7 +133,7 @@ export function PreviewPane({ preview, definition, isNew, accounts, onRefuse, in
               <span className="preview-subject" dir="auto" title={r.subject}>{r.change === 'out' ? <s>{r.subject || t('mail.message.noSubject')}</s> : r.subject || t('mail.message.noSubject')}</span>
               {mailbox ? <RowAccountName account={mailbox} /> : null}
               {changes && inPlace ? <span className="preview-badge">{t(r.change === 'in' ? 'folders.preview.badgeIn' : 'folders.preview.badgeOut')}</span> : null}
-              {changes ? <span className="preview-why"><Parts of={inPlace ? whyParts(words, definition, r) : fillParts(t(r.change === 'in' ? 'folders.preview.comesIn' : 'folders.preview.goesOut'), { why: whyParts(words, definition, r) })} /></span> : null}
+              {changes ? <span className="preview-why"><Parts whole={inPlace !== undefined} of={inPlace ? whyParts(words, definition, r) : fillParts(t(r.change === 'in' ? 'folders.preview.comesIn' : 'folders.preview.goesOut'), { why: whyParts(words, definition, r) })} /></span> : null}
               {inPlace ? <button type="button" className="preview-open" data-action="preview-open" aria-label={[name || address || t('mail.message.noSender'), r.subject || t('mail.message.noSubject')].join(', ')} onClick={() => inPlace.open(r.messageId)} /> : null}
               {onRefuse && from !== null && r.change !== 'out' && r.by !== null ? (
                 <button type="button" className="btn btn-secondary preview-refuse" data-action="refuse-sender" aria-label={t('folders.preview.refuseName', { sender: from })} onClick={(e) => {

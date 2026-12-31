@@ -20,6 +20,9 @@
 //   * the line of a filter (P26.16, rows 1 to 9) has at most three lines at 1440, 1024 and 390 px and at 360 px with text at 200 %, whole values, and a further group
 //     and an exception always in some form, also paused or waiting; it is measured again before a frame is drawn. A row (rows 10 and 11) names one other folder, and the
 //     text of the message stands beside it with at least 6rem or not at all;
+//   * the editor in place has room (P26.17): a value stands on one line or is broken after "@", "." or "-", and "or" is on the line of the value after it; the foot has one row
+//     and three matches are whole at 900 px; many conditions scroll by themselves, and in a low window all of it together. A menu opens where there is room, whole or scrolling in
+//     itself, and the dialog itself never scrolls;
 //   * "Don't let in" is reached by keyboard and seen when its row has the focus.
 import AxeBuilder from '@axe-core/playwright';
 import { expect, type Page } from '@playwright/test';
@@ -58,7 +61,7 @@ const faults = (page: Page) => page.evaluate(() => {
 const pageFaults = (page: Page) => page.evaluate(() => {
   const out: string[] = [];
   if (document.documentElement.scrollWidth > innerWidth) out.push(`the page is ${document.documentElement.scrollWidth} px wide`);
-  for (const s of ['.mail-list', '.folder-filter', '.filter-line', '.filter-place', '.filter-place-form', '.filter-card', '.filter-place-list', '.inbox', '.change-list', '.dialog']) {
+  for (const s of ['.mail-list', '.folder-filter', '.filter-line', '.filter-place', '.filter-place-conditions', '.filter-place-foot', '.filter-card', '.filter-place-list', '.inbox', '.change-list', '.dialog']) {
     for (const el of document.querySelectorAll<HTMLElement>(s)) if (el.scrollWidth > el.clientWidth + 1) out.push(`${s} holds ${el.scrollWidth} px in ${el.clientWidth}`);
   }
   return out;
@@ -114,7 +117,206 @@ const lineOf = (page: Page) => page.evaluate(() => {
   };
 });
 
+/** Values that are broken inside a word although the word fits on a line, and an "or" that is not beside its value. */
+const breaksOf = (page: Page) => page.evaluate(() => {
+  const out: string[] = [];
+  const top = (node: Node, i: number) => {
+    const r = document.createRange();
+    r.setStart(node, i);
+    r.setEnd(node, i + 1);
+    return r.getBoundingClientRect();
+  };
+  for (const el of document.querySelectorAll<HTMLElement>('.value-text > span, .filter-sentence:not(.visually-hidden) b')) {
+    const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    const letters: { c: string; r: DOMRect }[] = [];
+    for (let n = walk.nextNode(); n; n = walk.nextNode()) for (let i = 0; i < (n.nodeValue?.length ?? 0); i++) letters.push({ c: n.nodeValue?.[i] ?? '', r: top(n, i) });
+    const text = letters.map((x) => x.c).join('');
+    const room = el.closest('.value-text, .filter-sentence')?.getBoundingClientRect() ?? new DOMRect();
+    letters.forEach(({ r }, i) => {
+      const before = letters[i - 1];
+      if (r.right > room.right + 1 || r.left < room.left - 1) out.push(`${text} sticks out at ${i}`);
+      if (!before || Math.abs(before.r.top - r.top) < 4 || /[@.\s-]/.test(before.c)) return;
+      const label = [...(/[^@.\s-]*$/.exec(text.slice(0, i))?.[0] ?? ''), ...(/^[^@.\s-]*/.exec(text.slice(i))?.[0] ?? '')].length;
+      if (label < 40) out.push(`${text} is broken before letter ${i}`);
+    });
+  }
+  for (const or of document.querySelectorAll<HTMLElement>('.filter-values .filter-word')) {
+    const chip = or.nextElementSibling?.matches('.value-chip') ? or.nextElementSibling.getBoundingClientRect() : null;
+    const r = or.getBoundingClientRect();
+    if (/^(or|ya da|veya)$/.test(or.textContent) && !(chip && r.top >= chip.top - 1 && r.bottom <= chip.bottom + 1)) out.push(`"${or.textContent}" stands alone`);
+  }
+  return [...new Set(out)];
+});
+/** The editor in place: the foot, the matches that are whole in view, and what scrolls. */
+const placeOf = (page: Page) => page.evaluate(() => {
+  const of = (s: string) => document.querySelector<HTMLElement>(s);
+  const pane = of('.filter-place')?.getBoundingClientRect() ?? new DOMRect();
+  const list = of('.filter-place-list')?.getBoundingClientRect() ?? new DOMRect();
+  const scrolls = (s: string) => { const el = of(s); return el !== null && /auto|scroll/.test(getComputedStyle(el).overflowY) && el.scrollHeight > el.clientHeight + 1; };
+  const buttons = [...document.querySelectorAll('.filter-place-foot button')].map((x) => x.getBoundingClientRect());
+  const foot = of('.filter-place-foot')?.getBoundingClientRect() ?? new DOMRect();
+  const bottom = Math.min(pane.bottom, list.bottom, innerHeight);
+  return {
+    buttons: buttons.length, oneRow: buttons.every((b) => b.top < (buttons[0]?.bottom ?? 0) && b.bottom > (buttons[0]?.top ?? 0)), foot: foot.height > 0 && foot.top >= pane.top - 1 && foot.bottom <= Math.min(pane.bottom, innerHeight) + 1,
+    matches: [...document.querySelectorAll('.filter-place .preview-row')].filter((x) => { const r = x.getBoundingClientRect(); return r.top >= Math.max(list.top, foot.bottom) - 1 && r.bottom <= bottom + 1; }).length,
+    inner: scrolls('.filter-place-conditions'), pane: scrolls('.filter-place'), share: (of('.filter-place-conditions')?.getBoundingClientRect().height ?? 0) / pane.height,
+  };
+});
+/** The open menu: on which side of its button, whether it is whole inside its bounds, and whether it scrolls in itself. */
+const menuOf = (page: Page, bounds: string) => page.evaluate((s) => {
+  const [menu, box] = [document.querySelector<HTMLElement>('.menu'), document.querySelector(s)?.getBoundingClientRect() ?? new DOMRect()];
+  const button = document.querySelector('[aria-haspopup="menu"][aria-expanded="true"]')?.getBoundingClientRect() ?? new DOMRect();
+  if (!menu) throw new Error('no menu');
+  const r = menu.getBoundingClientRect();
+  const hit = document.elementFromPoint(r.left + r.width / 2, r.bottom - 12);
+  return {
+    side: r.bottom <= button.top ? 'above' : r.top >= button.bottom ? 'below' : 'over', scrolls: menu.scrollHeight > menu.clientHeight + 1, height: r.height, above: button.top - Math.max(0, box.top), below: Math.min(innerHeight, box.bottom) - button.bottom,
+    whole: r.top >= Math.max(0, box.top) - 1 && r.bottom <= Math.min(innerHeight, box.bottom) + 1 && r.left >= -1 && r.right <= innerWidth + 1 && menu.contains(hit),
+  };
+}, bounds);
+/** Every entry of the open menu by the arrow key: those that are not whole in view while they have the focus. */
+async function unseenEntries(page: Page): Promise<string[]> {
+  const out: string[] = [];
+  const n = await page.locator('.menu [role^="menuitem"]:not(:disabled)').count();
+  for (let i = 0; i < n; i++) {
+    const bad = await page.evaluate(() => {
+      const [at, menu] = [document.activeElement as HTMLElement, document.querySelector('.menu')?.getBoundingClientRect() ?? new DOMRect()];
+      const r = at.getBoundingClientRect();
+      return at.closest('.menu') && r.top >= menu.top - 1 && r.bottom <= menu.bottom + 1 && at.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)) ? null : at.dataset['menuItem'] ?? at.tagName;
+    });
+    if (bad !== null) out.push(bad);
+    await page.keyboard.press('ArrowDown');
+  }
+  return out;
+}
+
 export const SCENARIOS: Scenario[] = [
+  ...(['en', 'tr'] as const).map((locale): Scenario => ({
+    name: `the editor in place has room, in ${locale}: values whole, the foot in one row, three matches at 900 px, a low window scrolls as one (P26.17, 1 to 6)`,
+    run: async (page, url) => {
+      for (const [width, height, scale] of [[1440, 900, 1], [1024, 900, 1], [1440, 900, 1.5], [1024, 768, 1], [1024, 768, 1.5], [1440, 600, 1]] as const) {
+        await page.setViewportSize({ width, height });
+        const errors = await open(page, url(`?folders=room&locale=${locale}&textScale=${scale}`));
+        for (const id of ['four', 'label', 'groups']) {
+          await openFolder(page, `uf-${id}`);
+          await page.locator('.filter-line').click();
+          await expect(page.locator('.filter-place .preview-row').nth(2)).toBeAttached();
+          const at = `${width} × ${height} × ${scale} ${id}`;
+          expect(await breaksOf(page), at).toEqual([]);
+          expect(await pageFaults(page), at).toEqual([]);
+          const has = await placeOf(page);
+          expect(has, at).toMatchObject({ buttons: 2, oneRow: true, foot: true });
+          if (height >= 700) {
+            expect(has.share, at).toBeLessThanOrEqual(0.551);
+            expect(has.pane, at).toBe(false);
+            if (id === 'groups') expect(has.inner, at).toBe(true);
+          } else if (id === 'groups') expect([has.inner, has.pane], at).toEqual([false, true]);
+          if (height === 900 && scale === 1) expect(has.matches, at).toBeGreaterThanOrEqual(3);
+          // values stand under their field, over the whole width of the card
+          const under = await page.locator('.filter-place .filter-row').first().evaluate((el) => {
+            const [field, values] = [el.querySelector('.filter-field')?.getBoundingClientRect() ?? new DOMRect(), el.querySelector('.filter-values')?.getBoundingClientRect() ?? new DOMRect()];
+            return [values.top >= field.bottom - 1, Math.round(el.getBoundingClientRect().width - values.width)];
+          });
+          expect(under, at).toEqual([true, 0]);
+          const bins = await page.locator('.filter-place .filter-remove').evaluateAll((all) => [...new Set(all.map((x) => Math.round(x.getBoundingClientRect().left)))]);
+          expect(bins, at).toHaveLength(1);
+          if (id === 'four') { // a change with numbers in the button: the text wraps, not the row
+            await page.locator('.filter-place [data-action="remove-value"]').first().click();
+            await expect(page.locator('.filter-place [data-action="folder-save"]')).toHaveText(/6/);
+            expect(await placeOf(page), at).toMatchObject({ oneRow: true, foot: true });
+            expect(await pageFaults(page), at).toEqual([]);
+          }
+          if (scale === 1) expect(await serious(page), at).toEqual([]);
+          await page.locator('.filter-place [data-action="folder-cancel"]').click();
+          if (id === 'four') await page.locator('[data-action="folder-discard"]').click();
+          await expect(page.locator('.filter-place')).toHaveCount(0);
+        }
+        // the large form keeps words whole too
+        await openFolder(page, 'uf-four');
+        await page.locator('.filter-line').click();
+        await page.locator('[data-action="filter-frame"]').click();
+        await expect(page.locator('.folder-editor .value-text')).toHaveCount(4);
+        expect(await breaksOf(page), `${width} × ${scale}, large`).toEqual([]);
+        expect(errors).toEqual([]);
+      }
+    },
+  })),
+  ...(['ltr', 'rtl'] as const).map((dir): Scenario => ({
+    name: `menus open where there is room, ${dir}: above at the lower end of the editor, scrolling in itself in a low window, whole in place and in the sidebar; the dialog stands still (P26.17, 8 to 11)`,
+    run: async (page, url) => {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      const errors = await open(page, url(`?folders=room&dir=${dir}`));
+      const large = async (id: string) => {
+        await openFolder(page, `uf-${id}`);
+        await page.locator('.filter-line').click();
+        await page.locator('[data-action="filter-frame"]').click();
+        await expect(page.locator('.folder-editor')).toBeVisible();
+      };
+      await large('groups');
+      const except = page.locator('.folder-editor [data-action="add-except"]');
+      await page.locator('.folder-editor-filter').evaluate((el) => { el.scrollTop = el.scrollHeight; });
+      await except.click();
+      const low = await menuOf(page, '.folder-editor-filter');
+      expect(low, JSON.stringify(low)).toMatchObject({ side: 'above', whole: true, scrolls: false });
+      expect(await unseenEntries(page)).toEqual([]);
+      await page.keyboard.press('Escape');
+      await expect(except).toBeFocused();
+      // with room below it opens below
+      await page.locator('.folder-editor-filter').evaluate((el) => { el.scrollTop = 0; });
+      await page.locator('.folder-editor .filter-field').first().click();
+      expect(await menuOf(page, '.folder-editor-filter')).toMatchObject({ side: 'below', whole: true, scrolls: false });
+      await page.keyboard.press('Escape');
+      // nothing moves the dialog itself
+      expect(await page.locator('.folder-editor').evaluate((el) => { el.scrollTo(0, 500); return el.scrollTop; })).toBe(0);
+      await page.locator('.folder-editor-filter').evaluate((el) => { el.scrollTop = 0; });
+      await page.locator('.folder-editor [data-action="pin-box"]').focus();
+      expect(await page.evaluate(() => [document.querySelector('.folder-editor')?.scrollTop, (document.querySelector('.folder-editor-filter')?.scrollTop ?? 0) > 0])).toEqual([0, true]);
+      // neither side fits
+      await page.setViewportSize({ width: 1440, height: 500 });
+      await except.evaluate((el) => el.scrollIntoView({ block: 'center' }));
+      await except.click();
+      const tight = await menuOf(page, '.folder-editor-filter');
+      expect(tight, JSON.stringify(tight)).toMatchObject({ side: tight.above > tight.below ? 'above' : 'below', whole: true, scrolls: true });
+      expect(await unseenEntries(page)).toEqual([]);
+      await page.keyboard.press('Escape');
+      await page.keyboard.press('Escape');
+      await expect(page.locator('.folder-editor')).toHaveCount(0);
+      // in place the conditions scroll in themselves, but a menu has the whole pane
+      for (const [width, height] of [[1440, 900], [1024, 768]] as const) {
+        await page.setViewportSize({ width, height });
+        for (const id of ['pair', 'groups']) {
+          await openFolder(page, `uf-${id}`);
+          await page.locator('.filter-line').click();
+          for (const action of ['filter-field', 'add-except']) {
+            await page.locator(`.filter-place [data-action="${action}"]`).last().click();
+            const menu = await menuOf(page, '.filter-place');
+            expect(menu, `${width} ${id} ${action} ${JSON.stringify(menu)}`).toMatchObject({ whole: true, scrolls: false });
+            expect(await unseenEntries(page), `${width} ${id} ${action}`).toEqual([]);
+            await page.keyboard.press('Escape');
+          }
+          await page.locator('.filter-place [data-action="folder-cancel"]').click();
+          await expect(page.locator('.filter-place')).toHaveCount(0);
+        }
+      }
+      // the last folder of the sidebar
+      for (const [width, height] of [[1440, 600], [1440, 900], [390, 700]] as const) {
+        await page.setViewportSize({ width, height });
+        if (width < 640) await page.locator('[data-action="back"], [data-action="boxes"]').filter({ visible: true }).first().click();
+        const more = page.locator('.folder-row').last().locator('[data-action="folder-more"]');
+        await more.focus();
+        await page.keyboard.press('Enter');
+        const menu = await page.locator('.folder-row .menu').evaluate((el) => {
+          const r = el.getBoundingClientRect();
+          return { inWindow: r.top >= -1 && r.bottom <= innerHeight + 1, foot: Math.round(innerHeight - r.bottom), scrolls: el.scrollHeight > el.clientHeight + 1 };
+        });
+        expect([width, menu.inWindow, menu.scrolls && height > 600], JSON.stringify(menu)).toEqual([width, true, false]); // at 600 px neither side holds it whole
+        if (width < 640) expect(menu.foot).toBe(0); // a sheet
+        expect(await unseenEntries(page)).toEqual([]);
+        await page.keyboard.press('Escape');
+      }
+      expect(errors).toEqual([]);
+    },
+  })),
   ...(['en', 'tr'] as const).map((locale): Scenario => ({
     name: `the line of a filter has three lines at most and says what is left out, in ${locale} (P26.16)`,
     run: async (page, url) => {

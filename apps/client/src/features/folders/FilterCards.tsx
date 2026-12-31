@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The conditions of a filter (P25.08; docs/product/folders.md "The filter"): values beside each other are "or", rows under each other
 // "and", cards under each other "or else", and "Except" stands at the end. No sign, no bracket and no order. Every row and every
-// card has a button that removes it, on a phone too. Where both devices changed one condition the question stands in its place.
+// card has a button that removes it, on a phone too: a bin for one condition, a text for the whole group (P26.17). Where both devices changed one condition the question stands in its place.
 import { type ReactNode, use, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { newDraftId } from '../../composer/draftId';
 import { IconButton } from '../../design/controls/IconButton';
@@ -200,7 +200,7 @@ function CardOf({ card: c, first, blank, props, onAnswer }: { card: DraftCard; f
         ))}
         <div className="filter-adds">
           {c.rows.length < FOLDER_LIMITS.max_rows ? <AddField action="add-condition" text={t('folders.add.and')} fields={fieldsFor(c.rows, fields, false)} onChoose={(field) => change({ type: 'row', card: c.key, field, id: newDraftId() })} /> : null}
-          {c.rows.length > 1 ? <IconButton icon={trash2} className="filter-remove" data-action="remove-card" label={t('folders.remove.card')} tooltip="up-end" onClick={() => change({ type: 'dropCard', card: c.key })} /> : null}
+          {c.rows.length > 1 ? <button type="button" className="filter-add filter-remove-card" data-action="remove-card" onClick={() => change({ type: 'dropCard', card: c.key })}>{t('folders.remove.card')}</button> : null}
         </div>
         <Questions conflicts={conflicts.filter((x) => x.key === `card:${c.key}`)} accounts={accounts} onAnswer={onAnswer} />
       </div>

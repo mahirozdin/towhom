@@ -2,7 +2,6 @@
 // "Folders" in the sidebar (P25.07, docs/development/folders/p25-folders-and-filters.md): the user's own folders in their order, "+"
 // for a new one, and on every row a menu and, always in view, its pin (P26.04). Messages are dropped on a row, and a row is dragged among the others (P26.08). They are no provider folders and no views: the hidden badge tells them apart.
 import { type FocusEvent, useEffect, useId, useRef, useState } from 'react';
-import { currentAppearance } from '../../design/appearance';
 import { IconButton } from '../../design/controls/IconButton';
 import { Menu } from '../../design/controls/Menu';
 import { Icon } from '../../design/Icon';
@@ -24,15 +23,12 @@ export interface TreeFolder {
   partial: boolean;
 }
 
-/** Room a menu needs under its row, in px at text size 1; with less it opens above, if it fits there: only below can it be scrolled to. */
-const MENU_ROOM = 374;
-
 function FolderRow({ item: { folder, unread, partial }, last, current, commands, onOpen }: {
   item: TreeFolder; last: number; current: boolean; commands: FolderCommands; onOpen(folderId: string): void;
 }) {
   const t = useT();
   const more = useRef<HTMLButtonElement>(null);
-  const [menu, setMenu] = useState<'end' | 'up-end' | null>(null);
+  const [menu, setMenu] = useState(false);
   const pinned = folder.pinPosition !== null;
   const target = ownTarget(folder.folderId);
   const drop = useDrop(target, 'tree');
@@ -49,14 +45,8 @@ function FolderRow({ item: { folder, unread, partial }, last, current, commands,
         <TreeCount n={unread} kind="user-folder" text={partial ? 'folders.unreadPartial' : undefined} />
       </button>
       <span className="menu-layer">
-        <IconButton ref={more} icon={ellipsis} className="folder-more" data-action="folder-more" label={label} tooltip="end" aria-haspopup="menu" aria-expanded={menu !== null}
-          onClick={(e) => {
-            const row = e.currentTarget.getBoundingClientRect();
-            const box = e.currentTarget.closest('.sidebar-scroll')?.getBoundingClientRect();
-            const room = MENU_ROOM * Math.max(1, currentAppearance().textScale);
-            setMenu((open) => (open !== null ? null : box && box.bottom - row.bottom < room && row.top - box.top > room ? 'up-end' : 'end'));
-          }} />
-        <Menu open={menu !== null} onClose={() => setMenu(null)} opener={more} label={label} placement={menu ?? 'end'} entries={folderMenu(t, folder, last, commands)} />
+        <IconButton ref={more} icon={ellipsis} className="folder-more" data-action="folder-more" label={label} tooltip="end" aria-haspopup="menu" aria-expanded={menu} onClick={() => setMenu((open) => !open)} />
+        <Menu open={menu} onClose={() => setMenu(false)} opener={more} label={label} placement="end" entries={folderMenu(t, folder, last, commands)} />
       </span>
       <IconButton icon={pin} className="folder-pin" data-action="pin" data-pin={folder.folderId} pressed={pinned} label={t(pinned ? 'folders.unpin' : 'folders.pin', { folder: folder.name })}
         tooltip="end" onClick={() => commands.pin(folder)} />

@@ -2,7 +2,7 @@
 // The values of one condition (P25.08): each stands with its own remove button, and a field takes more of them. Enter, a comma, a
 // paste or leaving the field turns text into values; Backspace in the empty field takes the last one away. What cannot be a value
 // stays in the field with the reason. The recipients of a message work the same way (composer/RecipientField.tsx).
-import { Fragment, createContext, use, useLayoutEffect, useRef, useState } from 'react';
+import { createContext, use, useLayoutEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { sanitizePlainPaste } from '../../composer/paste';
 import { Icon } from '../../design/Icon';
@@ -11,7 +11,7 @@ import { plus } from '../../design/icons/mail';
 import { useLocale, useT } from '../../i18n/I18nProvider';
 import { FOLDER_LIMITS, type Window } from '../../store/folderFilter';
 import type { DraftRow, Taken } from './filterDraft';
-import { dateOf } from './FilterSentence';
+import { Breakable, dateOf } from './FilterSentence';
 
 const EXAMPLE = 'firma.example';
 
@@ -50,7 +50,7 @@ export function ValueChip({ text, time = null, except, added = false, onRemove }
   const t = useT();
   return (
     <span className="value-chip" {...(except ? { 'data-except': '' } : {})} {...(added ? { 'data-new': '' } : {})}>
-      <span className="value-text"><span dir="auto">{text}</span>{time ? <small>{time}</small> : null}</span>
+      <span className="value-text"><span dir="auto"><Breakable text={text} /></span>{time ? <small>{time}</small> : null}</span>
       <button type="button" className="value-remove" data-action="remove-value" aria-label={t('folders.remove.value', { value: text })} onClick={onRemove}><Icon of={cross} small /></button>
     </span>
   );
@@ -111,10 +111,10 @@ export function ValueInput({ row, except, added, after, error, errorId, onText, 
   return (
     <>
       {values.map((v, i) => (
-        <Fragment key={v.key}>
+        <span key={v.key} className="value-group">
           {i > 0 ? <span className="filter-word">{t('folders.join.or')}</span> : null}
           <ValueChip text={v.text} time={v.time} except={except} added={added(v.text)} onRemove={() => remove(i)} />
-        </Fragment>
+        </span>
       ))}
       {after && values.length > 0 ? <span className="filter-word">{after}</span> : null}
       {open ? (

@@ -342,6 +342,19 @@ describe('a folder that is there', () => {
     }
   }, TIMEOUT);
 
+  it('P26.17, 7: "Remove this group" is a text; its press takes the group, and the focus goes on', async () => {
+    const card = (n: number, ...rows: object[]) => ({ id: `0193d3c2-7a10-7000-8000-00000000c00${n}`, rows });
+    const subject = (word: string) => ({ field: 'subject', any: [word] });
+    const definition = JSON.stringify({ version: 1, senders: [], cards: [card(1, subject('bir'), { field: 'has_attachment', is: true }), card(2, subject('iki'))], except: { senders: [], rows: [] } });
+    const a = await start({ has: [create('F', 'Firma', definition)] });
+    await a.edit('F');
+    expect([...a.el.querySelectorAll('[data-action="remove-card"]')].map((x) => [x.textContent, x.querySelector('.icon')])).toEqual([['Remove this group', null]]);
+    expect(a.el.querySelectorAll('[data-action="remove-row"]')).toHaveLength(3);
+    await a.press('[data-action="remove-card"]');
+    expect([a.el.querySelectorAll('.filter-card').length, a.values()]).toEqual([1, ['iki']]);
+    expect((document.activeElement as HTMLElement | null)?.dataset['action']).toBe('add-card');
+  }, TIMEOUT);
+
   it('pause and delete stand in the foot; Delete asks over the editor', async () => {
     const a = await start({ has: [create('F', 'Firma', filterOf(S))] });
     await a.edit('F');

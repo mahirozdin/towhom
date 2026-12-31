@@ -1,10 +1,10 @@
 # P26 — Fixes from the first walkthrough: task specifications
 
-> Last updated: 2026-12-31 — P26.16, P26.15
+> Last updated: 2026-12-31 — P26.17, P26.16, P26.15
 > Source: walk through the finished P24–P26 on 2026-12-31 (desktop, phone width, second device, offline), code reading at `9a1a4070`; [folders](../../product/folders.md), [ADR-0037](../../adr/0037-user-folders-and-filters.md) · Owner of: the task specifications P26.12–P26.21 and the measures they change
 
 The walk found no blocker, but words that were not true, a typed value that was lost and a letter that archived a message. These ten tasks close that.
-Behaviour and texts are in [folders](../../product/folders.md), which already says what these tasks build; this file does not repeat its text tables. **Built so far: P26.12, P26.13, P26.14, P26.15, P26.16.**
+Behaviour and texts are in [folders](../../product/folders.md), which already says what these tasks build; this file does not repeat its text tables. **Built so far: P26.12, P26.13, P26.14, P26.15, P26.16, P26.17.**
 
 ## How to read a task
 
@@ -254,9 +254,10 @@ In the large form a menu near the lower edge opens behind the foot.
 - **No break inside a word:** a value breaks only after `@`, `.` or `-`, and inside a label only when that label alone is wider than the line. This holds for the values, the sentence and the large form. "or" stays on the line of the value that follows it.
 - **Foot in one row:** Cancel and Save. "Pause filter" leaves the foot in place; it stays in the folder's menu and in the large form. Decided: when text size or language leaves no room, the text of the button wraps, not the row.
 - **Matches in view.** The conditions take at most 55 % of the pane [PROPOSED] and scroll in themselves; the foot stands under them; the rest shows the number and the matches. At 900 px window height at least three matches are whole in view. Decided: under 700 px everything
-  scrolls together, as today. Decided: in place the readable sentence is not drawn, because the rows under it say the same; it stays for screen readers and in the large form.
+  scrolls together, as today. Settled when built: the three matches count more than the 55 %, so the conditions have about 45 % at 900 px. Decided: in place the readable sentence is not drawn, because the rows under it say the same; it stays for screen readers and in the large form.
 - **Deleting a group** is a button with a text, "Remove this group", at the lower end of the card. The bin stays for one condition. All bins of the editor stand in one column.
 - **Menus open where there is room:** below; above when it does not fit below and there is more room above; never higher than that room, then it scrolls in itself. "Room" ends at the head and foot of the editor and at the window. On a phone menus stay sheets.
+  Settled when built: in place, where the conditions scroll in a part of the pane, room is the whole pane, and the menu stands over the foot and the matches; a short filter would else have no room for a menu.
 - The dialog itself scrolls neither by hand nor by a script (`overflow: clip`).
 
 **Files.** `CSS/folders.ts` (`.filter-place*`, `.filter-row`, `.value-text`, `.dialog.folder-editor`) · `F/FilterCards.tsx` (`CardOf`, `FieldMenu`, `AccountValues`) · `F/ValueInput.tsx` (`ValueChip`, the word with its value) · `F/FilterSentence.tsx` (break points in `Parts`) · `F/FilterEditor.tsx` (`place`, foot) ·
