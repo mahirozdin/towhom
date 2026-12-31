@@ -111,7 +111,7 @@ import { UnsentList } from './UnsentList';
 import { isNotSent } from './unsent';
 import { type AttachmentLister, knownOriginal, loadReplyContext } from './replyContext';
 import { counted } from '../folders/counts';
-import { heldUnread, useHeldRows } from '../folders/heldRows';
+import { useHeldRows } from '../folders/heldRows';
 import { FilterLine } from '../folders/FilterLine';
 import { DragCard, type TargetNames } from '../folders/DragCard';
 import { type DragPlan, currentDrag } from '../folders/dragStore';
@@ -635,10 +635,9 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
   [store, current, active, since, foldersKey]);
   const inPrimary = current.kind === 'view' && current.view === 'primary';
   // P26.21: new mail that a pinned folder can still take waits for its headers, in the list and in the number
-  const { state: pagerState, held: heldMail, counted: countedHeld, waits: rowsWait } = useHeldRows(pager, inPrimary, own.list);
-  const outOfNumber = heldUnread(counts, heldMail);
-  const tree = useMemo(() => (outOfNumber === 0 ? wholeTree
-    : { ...wholeTree, views: wholeTree.views.map((v) => (v.view === 'primary' ? { ...v, count: Math.max(0, v.count - outOfNumber) } : v)) }), [wholeTree, outOfNumber]);
+  const { state: pagerState, held: heldMail, unread: heldNumber, counted: countedHeld, waits: rowsWait } = useHeldRows(pager, inPrimary, own.list);
+  const tree = useMemo(() => (heldNumber === null || !wholeTree.views.some((v) => v.view === 'primary' && v.count !== heldNumber) ? wholeTree
+    : { ...wholeTree, views: wholeTree.views.map((v) => (v.view === 'primary' ? { ...v, count: heldNumber } : v)) }), [wholeTree, heldNumber]);
   /** The list in the list pane that is not made of received mail; null = the selected view or folder (P22.03). */
   const [chosenEntry, setEntry] = useState<ListEntry | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);

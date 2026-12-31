@@ -3,7 +3,7 @@
 // rule; the second part plays the reads of a list and of the numbers in both orders, on a clock of its own. The same through the
 // real app: app-primary.test.tsx.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { HOLD_MS, type HoldFilter, type HoldRow, type HoldState, PrimaryHold, heldRows, heldUnread } from '../src/features/folders/heldRows';
+import { HOLD_MS, type HoldFilter, type HoldRow, type HoldState, PrimaryHold, heldRows } from '../src/features/folders/heldRows';
 import { couldTake, parseDefinition } from '../src/store/folderFilter';
 import type { Arrivals, BoxCounts } from '../src/store/importance';
 import type { StoredMessage } from '../src/store/localStore';
@@ -81,11 +81,10 @@ describe('the list and the number of Primary together', () => {
     const pager = new MessagePager(store, { inbox: { view: 'primary' } });
     const hold = new PrimaryHold(pager);
     hold.pins([A]);
-    let count = counts(first.length, ...first.filter((m) => m.envelope === null));
     const frames: string[] = [];
     const draw = () => {
-      const { state, held } = hold.snapshot();
-      const now = `${state.items.map((m) => m.messageId).join()} ${count.primaryUnread - heldUnread(count, held)}`;
+      const { state, unread } = hold.snapshot();
+      const now = `${state.items.map((m) => m.messageId).join()} ${unread}`;
       if (frames.at(-1) !== now) frames.push(now);
     };
     const end = hold.subscribe(draw);
@@ -96,9 +95,7 @@ describe('the list and the number of Primary together', () => {
         await pager.refresh();
       },
       count(n: number, ...waiting: StoredMessage[]) {
-        const next = counts(n, ...waiting);
-        hold.counted(next.arrivals);
-        count = next;
+        hold.counted(counts(n, ...waiting));
         draw();
       },
       wait: (ms: number) => vi.advanceTimersByTimeAsync(ms),
@@ -132,6 +129,40 @@ describe('the list and the number of Primary together', () => {
     await p.list(M);
     await p.wait(500);
     p.count(1);
+    await p.wait(5000);
+    expect(p.frames).toEqual(['m1 1']);
+  });
+
+  it.each([['the last count had it', true], ['no count had it', false]])('2: its headers came and no filter takes it, the number is read before the list (%s): row and number come together', async (_, counted) => {
+    const p = await primary([M]);
+    const n = stored('n', 20);
+    await p.list(n, M);
+    if (counted) p.count(2, n);
+    await p.wait(300);
+    p.count(2);
+    await p.wait(100);
+    expect(p.frames).toEqual(['m1 1']);
+    await p.list(stored('n', 20, true), M);
+    expect(p.frames).toEqual(['m1 1', 'n,m1 2']);
+  });
+
+  it('2: the same, and the list is not read again: after 1 s both are there', async () => {
+    const p = await primary([M]);
+    await p.list(stored('n', 20), M);
+    p.count(2);
+    await p.wait(999);
+    expect(p.frames).toEqual(['m1 1']);
+    await p.wait(1);
+    expect(p.frames).toEqual(['m1 1', 'n,m1 2']);
+  });
+
+  it('1: the number is read before the list, and a folder took it: the number stays', async () => {
+    const p = await primary([M]);
+    const n = stored('n', 20);
+    await p.list(n, M);
+    p.count(2, n);
+    p.count(1);
+    await p.list(M);
     await p.wait(5000);
     expect(p.frames).toEqual(['m1 1']);
   });
