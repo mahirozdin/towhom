@@ -10,7 +10,7 @@ import AxeBuilder from '@axe-core/playwright';
 import { expect, type Page } from '@playwright/test';
 import { BOXES, DesignBackend, LONG_BOXES, LONG_FOLDERS, TIME_ZONE, openDesign, row } from './design-support';
 import { walk } from './design-walk';
-import { test } from './network-change';
+import { ownReloadsEnded, ridesOutNetworkChange, test } from './network-change';
 
 async function serious(page: Page): Promise<string[]> {
   const r = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa']).analyze();
@@ -82,7 +82,7 @@ for (const [locale, colorScheme] of [['en-GB', 'dark'], ['tr-TR', 'light']] as c
 for (const colorScheme of ['light', 'dark'] as const) {
   test(`a phone says over the list which mailbox needs a sign-in, and in the boxes too, ${colorScheme}`, async ({ browser }) => {
     const context = await browser.newContext({ locale: 'tr-TR', colorScheme, timezoneId: TIME_ZONE, reducedMotion: 'reduce', viewport: { width: 390, height: 844 } });
-    const page = await context.newPage();
+    const page = ridesOutNetworkChange(await context.newPage());
     const boxes = BOXES();
     boxes[1] = { ...boxes[1] as (typeof boxes)[number], state: 'auth_required', mails: [] };
     await openDesign(page, new DesignBackend(boxes));
@@ -96,6 +96,7 @@ for (const colorScheme of ['light', 'dark'] as const) {
     await expect(account).toContainText('deniz.aksoy@posta.example');
     await expect(account.locator('.tree-state')).toHaveText('Oturum açılması gerekiyor');
     expect(await serious(page)).toEqual([]);
+    expect(await ownReloadsEnded(page)).toEqual([]);
     await context.close();
   });
 }

@@ -8,7 +8,7 @@
 import { EventEmitter } from 'node:events';
 import type { Page } from '@playwright/test';
 import { describe, expect, it } from 'vitest';
-import { ownReloadsEnded, providePage, ridesOutNetworkChange } from '../e2e/network-change';
+import { WORKER_LOST, ownReloadsEnded, providePage, ridesOutNetworkChange } from '../e2e/network-change';
 
 /** One page load: the error texts of its failed requests, what goto itself throws, and the error of a module that was
  * still in flight at the load event; what the old page still throws before this one is there, and what this one throws. */
@@ -41,15 +41,17 @@ function fakePage(loads: Load[], listens = true) {
     afterLoad?.();
     afterLoad = null;
     return Promise.resolve();
-  }, isClosed: () => false });
+  }, isClosed: () => false, addInitScript: () => Promise.resolve() });
   const wrapped = ridesOutNetworkChange(page as unknown as Page);
   const idle = page.listenerCount('requestfailed');
   /** The page loads by itself and loses a file. */
   const loses = (errorText: string, resourceType = 'script', url = '/m.js') =>
     page.emit('requestfailed', { resourceType: () => resourceType, url: () => url, failure: () => ({ errorText }) });
+  /** The page says that a Worker did not start, as the script of network-change.ts makes it. */
+  const complains = (url: string) => page.emit('console', { text: () => `${WORKER_LOST}${url}` });
   const errors: string[] = [];
   if (listens) wrapped.on('pageerror', (e) => errors.push(e.message));
-  return { page: wrapped, urls, emitter: page, idle, loses, throws, errors };
+  return { page: wrapped, urls, emitter: page, idle, loses, complains, throws, errors };
 }
 const CHANGED = 'net::ERR_NETWORK_CHANGED';
 const settle = () => new Promise((resolve) => { setTimeout(resolve, 20); });
@@ -111,6 +113,37 @@ describe('ridesOutNetworkChange', () => {
     loses('net::ERR_ABORTED');
     await settle();
     expect(urls).toEqual(['/a']);
+  });
+
+  // K2 of P25: the store Worker was lost on the way back from the sign-in. Chromium names the script of a Worker "aborted",
+  // whatever the reason, and the page waited for its store until the test gave up
+  it('loads the page again when a Worker did not start because its script was cancelled', async () => {
+    const { page, urls, loses, complains } = fakePage([{}, {}, {}]);
+    await page.goto('/a');
+    loses('net::ERR_ABORTED', 'script', '/worker.ts');
+    await settle();
+    expect(urls).toEqual(['/a']); // the page left, or ended the Worker
+    complains('/worker.ts');
+    await settle();
+    expect(urls).toEqual(['/a', '(reload)']);
+    complains('/worker.ts'); // each loss once
+    complains('/other.ts'); // its script came: the error is its own
+    await settle();
+    expect(urls).toHaveLength(2);
+    complains('/late.ts');
+    loses('net::ERR_ABORTED', 'script', '/late.ts'); // the two are told in any order
+    await settle();
+    expect(urls).toHaveLength(3);
+  });
+
+  it('forgets a cancelled Worker script once another page is there', async () => {
+    const { page, urls, loses, complains } = fakePage([{}, {}]);
+    await page.goto('/a');
+    loses('net::ERR_ABORTED', 'script', '/worker.ts');
+    await page.goto('/b');
+    complains('/worker.ts');
+    await settle();
+    expect(urls).toEqual(['/a', '/b']);
   });
 
   it('lets that load finish before the test loads another page', async () => {

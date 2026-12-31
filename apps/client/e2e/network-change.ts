@@ -10,18 +10,76 @@
 // ask for and may read its errors before that load is over: `test`, Playwright's with such a `page`, waits for the load at
 // the end and fails with the errors that came with it. A spec that opens its own page wraps it with ridesOutNetworkChange
 // and expects no errors from ownReloadsEnded, which knows them without a listener too, before it checks its own.
+// The script a Worker starts with is told apart: Chromium calls its request "aborted" whatever the reason was, as it does when
+// the page leaves. It is lost when the page also hears that the Worker did not start.
 // (Electron serves app:// without the network.)
-import { test as base, type Frame, type Page, type Request } from '@playwright/test';
+import { test as base, type ConsoleMessage, type Frame, type Page, type Request } from '@playwright/test';
 
 const CHANGED = 'ERR_NETWORK_CHANGED';
 const TRIES = 5;
 const QUIET_MS = 50;
 const QUIET_LIMIT_MS = 2_000;
+const ABORTED = 'ERR_ABORTED';
+/** What the page writes to its console when a Worker did not start, before the address of its script. */
+export const WORKER_LOST = 'e2e: a Worker did not start: ';
+
+/** Runs in the page before its own code. An error inside a running Worker is an ErrorEvent; a script that never came is not. */
+function tellLostWorkers(prefix: string): void {
+  const Native = globalThis.Worker;
+  if (typeof Native !== 'function') return;
+  globalThis.Worker = class Worker extends Native {
+    constructor(script: string | URL, options?: WorkerOptions) {
+      super(script, options);
+      this.addEventListener('error', (e) => {
+        if (!(e instanceof ErrorEvent)) console.debug(prefix + new URL(script, globalThis.location.href).href);
+      });
+    }
+  };
+}
 
 const lostToChange = (r: Request) => r.failure()?.errorText.includes(CHANGED) === true;
 
 /** Files the page is made of (code, styles, SQLite's .wasm), not its calls to a backend, which a test may hold open. */
 const isPagePart = (r: Request) => ['document', 'script', 'stylesheet'].includes(r.resourceType()) || r.url().includes('.wasm');
+
+/** Calls `lost` with the address of a part of the page that a network change cancelled; returns the end of it. */
+function watchLosses(page: Page, lost: (url: string) => void): () => void {
+  const cancelled = new Set<string>();
+  const complained = new Set<string>();
+  const both = (url: string) => {
+    if (!cancelled.has(url) || !complained.has(url)) return;
+    cancelled.delete(url);
+    complained.delete(url);
+    lost(url);
+  };
+  const failed = (r: Request) => {
+    if (!isPagePart(r)) return;
+    if (lostToChange(r)) lost(r.url());
+    else if (r.resourceType() === 'script' && r.failure()?.errorText.includes(ABORTED) === true) {
+      cancelled.add(r.url());
+      both(r.url());
+    }
+  };
+  const said = (m: ConsoleMessage) => {
+    const text = m.text();
+    if (!text.startsWith(WORKER_LOST)) return;
+    complained.add(text.slice(WORKER_LOST.length));
+    both(text.slice(WORKER_LOST.length));
+  };
+  const left = (f: Frame) => {
+    if (f !== page.mainFrame()) return;
+    cancelled.clear();
+    complained.clear();
+  };
+  page.on('requestfailed', failed);
+  page.on('console', said);
+  page.on('framenavigated', left);
+  return () => {
+    page.off('requestfailed', failed);
+    page.off('console', said);
+    page.off('framenavigated', left);
+  };
+}
 
 /** Runs one page load and waits until the parts of the page are in, also those the load event does not wait for (Worker,
  * .wasm). Null when a network change cancelled one of them. */
@@ -34,6 +92,7 @@ async function loadOnce<T>(page: Page, load: () => Promise<T>): Promise<{ respon
     inFlight.delete(r);
     if (lostToChange(r)) changed = true;
   };
+  const unwatch = watchLosses(page, () => { changed = true; });
   page.on('request', started);
   page.on('requestfinished', finished);
   page.on('requestfailed', failed);
@@ -46,6 +105,7 @@ async function loadOnce<T>(page: Page, load: () => Promise<T>): Promise<{ respon
     if (changed || String(e).includes(CHANGED)) return null;
     throw e;
   } finally {
+    unwatch();
     page.off('request', started);
     page.off('requestfinished', finished);
     page.off('requestfailed', failed);
@@ -115,9 +175,10 @@ export function ridesOutNetworkChange(page: Page): Page {
   };
   page.goto = (url, options) => ask(() => goto(url, options));
   page.reload = (options) => ask(() => reload(options));
-  page.on('requestfailed', (r) => {
-    if (asked > 0 || repair !== null || !isPagePart(r) || !lostToChange(r)) return;
-    console.log(`network change: ${r.url()} was lost in a load of the page's own; loading the page again`);
+  void page.addInitScript(tellLostWorkers, WORKER_LOST).catch(() => undefined); // a page that is closed already
+  watchLosses(page, (url) => {
+    if (asked > 0 || repair !== null) return;
+    console.log(`network change: ${url} was lost in a load of the page's own; loading the page again`);
     held = [];
     repair = page.waitForTimeout(250).then(() => again(() => reload(), true)).then(() => undefined, (e: unknown) => {
       if (!page.isClosed()) console.log(String(e)); // the test waits for the page and fails by itself
