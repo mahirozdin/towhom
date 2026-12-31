@@ -285,7 +285,7 @@ describe('the sidebar', () => {
     await a.until(() => a.asked().length === 1);
     await a.press('[data-notice="folder"] [data-action="undo"]');
     await a.named('Firma', 'B');
-    expect(a.q('[data-notice="folder"]')).toBeNull();
+    await a.notice('Firma is back.');
     await a.until(() => a.asked().length === 2);
     await a.settle();
     expect(a.asked()).toEqual(['delete F', expect.stringMatching(/^undo /)]);

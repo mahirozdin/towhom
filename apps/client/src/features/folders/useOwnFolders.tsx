@@ -36,6 +36,8 @@ export interface OwnFoldersOptions {
   tell(notice: FolderNotice): void;
   /** A folder is pinned: "no longer pinned" is over. */
   onPinned(folderId: string): void;
+  /** A folder that came back has this name on the server: "is back" says it. */
+  onNamed(folderId: string, name: string): void;
   /** The mailboxes of the user, in their order. */
   accounts: readonly FilterAccount[];
   /** The open folder. */
@@ -159,6 +161,19 @@ export function useOwnFolders(o: OwnFoldersOptions): OwnFolders {
     if (refused === undefined) setAsking(null);
     return refused ?? null;
   };
+  /** Folders whose return was told as "not pinned" already. */
+  const toldUnpinned = useRef(new Set<string>());
+  const bringBack = async (undo: FolderOp, name: string) => {
+    const { refused } = await change(undo);
+    if (refused !== undefined) return tell({ phase: 'failed', wish: 'undelete', name, code: refused });
+    if (undo.kind !== 'undelete') return;
+    const now = (await source?.list())?.find((f) => f.folderId === undo.folder);
+    if (!now) return; // refused by the server already, which `useFolderRefusals` tells
+    const pinned = undo.was.pin_position === undefined || now.pinPosition !== null;
+    if (pinned) toldUnpinned.current.delete(now.folderId);
+    else toldUnpinned.current.add(now.folderId);
+    tell({ phase: 'back', folderId: now.folderId, name: now.name, pinned });
+  };
   const remove = async ({ folderId, name }: UserFolderView) => {
     const wasOpen = o.currentId === folderId;
     flushSync(() => setDeleting(null)); // first: the row gives the focus on when it goes, and the editor under the question does
@@ -169,11 +184,7 @@ export function useOwnFolders(o: OwnFoldersOptions): OwnFolders {
     if (done.refused !== undefined) return; // another device was faster
     if (wasOpen) o.onOpen(null);
     const { undo } = done;
-    if (undo) o.tell({ phase: 'deleted', name, undo: () => {
-      void change(undo).then(({ refused }) => {
-        if (refused !== undefined) o.tell({ phase: 'failed', wish: 'undelete', name, code: refused });
-      }, nothing);
-    } });
+    if (undo) o.tell({ phase: 'deleted', name, undo: () => void bringBack(undo, name).catch(nothing) });
   };
   const askDelete = async (folder: UserFolderView) => {
     const count = await store.call('countUserFolder', folder.folderId).catch(() => null);
@@ -231,6 +242,21 @@ export function useOwnFolders(o: OwnFoldersOptions): OwnFolders {
     if (r.type === 'done') say({ phase: 'undone', filter, back: 0, stayed: 0, ...r.undone });
     else void source.list().then((all) => say({ phase: 'failed', wish: 'undo', name: all.find((f) => f.folderId === folder)?.name ?? null, code: r.code }), nothing);
   }), [source, say]);
+  // What only the server knew of a folder that came back: its name was taken there, or all places for pins were (P26.19).
+  const { onNamed } = o;
+  useEffect(() => source?.onResult((r) => {
+    if (r.type !== 'done' || r.op.kind !== 'undelete') return;
+    const { folder, was } = r.op;
+    void (async () => {
+      const now = (await source.list()).find((f) => f.folderId === folder);
+      if (!now) return;
+      const told = toldUnpinned.current.delete(folder);
+      const lost = was.pin_position !== undefined && now.pinPosition === null && !told
+        && !(await store.call('listFolderOps')).some((q) => q.op.kind === 'setting' && q.op.folder === folder && q.op.set.pinned !== undefined); // the user took the pin off
+      if (lost) tell({ phase: 'back', folderId: folder, name: now.name, pinned: false });
+      else onNamed(folder, now.name);
+    })().catch(nothing);
+  }), [source, store, tell, onNamed]);
   const undoChange = async (folder: UserFolderView, item: FolderHistoryItem): Promise<boolean> => {
     if (!source) return false;
     if (item.kind === 'create') { // the folder goes: the same question, and the same way back, as for any deletion

@@ -228,7 +228,7 @@ export class FakeFolderServer implements UserFolderApi {
     return () => this.read(folderId);
   }, ifMatch);
 
-  /** A deletion: the folder is back in its place, under a free name, with what lay in it and was put nowhere else since. */
+  /** A deletion: the folder is back in its place, under a free name, its pin at the end while a place is free, with what lay in it and was put nowhere else since. */
   undoFolderOperation: UserFolderApi['undoFolderOperation'] = ({ idempotencyKey, operationId }) => this.handle(`undo ${operationId}`, idempotencyKey, null, () => {
     const gone = this.deleted.get(operationId);
     if (!gone) return this.answerOf(operationId, this.takeBack(operationId));
@@ -239,9 +239,9 @@ export class FakeFolderServer implements UserFolderApi {
       const list = numbered(this.state);
       if (list.length >= 200) throw apiError(422, 'invalid_policy', 'too_many_folders');
       const used = list.some((f) => f.name.toLowerCase() === folder.name.toLowerCase());
-      const { pin_position: _pin, ...rest } = folder;
-      void _pin;
-      list.splice(folder.position - 1, 0, { ...rest, name: used ? `${folder.name} (2)` : folder.name, revision: folder.revision + 2 });
+      const { pin_position: pin, ...rest } = folder;
+      const { pins } = this.state;
+      list.splice(folder.position - 1, 0, { ...rest, ...(pin !== undefined && pins.length < 8 ? { pin_position: pins.length + 1 } : {}), name: used ? `${folder.name} (2)` : folder.name, revision: folder.revision + 2 });
       this.state = {
         ...foldersOf(list.map((f, i) => ({ ...f, position: i + 1 }))),
         placements: new Map([...messages.map((id) => [id, folder.folder_id] as const), ...this.state.placements]),

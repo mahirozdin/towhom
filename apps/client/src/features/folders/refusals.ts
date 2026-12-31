@@ -14,6 +14,8 @@ export type FolderWish = 'create' | 'rename' | 'delete' | 'undelete' | 'change' 
 /** What the last thing done to a folder can still be told. */
 export type FolderNotice =
   | { readonly phase: 'deleted'; readonly name: string; undo(): void }
+  /** The deletion was taken back (P26.19). `pinned` false: it had a pin, and all places were taken meanwhile. */
+  | { readonly phase: 'back'; readonly folderId: string; readonly name: string; readonly pinned: boolean }
   /** An operation of the history was taken back (P25.09). `filter`: it had changed one. */
   | { readonly phase: 'undone'; readonly filter: boolean; readonly back: number; readonly stayed: number }
   /** The pin is off (P26.04). `count`: mail of its filter that Primary shows again; `partial`: at least so much. */
@@ -71,6 +73,9 @@ export function undoneText(t: Translate, { filter, back, stayed }: Extract<Folde
 
 export const unpinnedText = (t: Translate, { name, count, partial }: Extract<FolderNotice, { phase: 'unpinned' }>): string =>
   `${t('folders.unpinned', { folder: name })}${count === 0 ? '' : ` ${counted(t, 'folders.unpinned.back', count, partial)}`}`;
+
+export const backText = (t: Translate, { name, pinned }: Extract<FolderNotice, { phase: 'back' }>): string =>
+  (pinned ? t('folders.back', { folder: name }) : t('folders.back.unpinned', { folder: name, limit: FOLDER_LIMITS.max_pinned }));
 
 /** The change of a pin that the server refused is asked again (`usePins`): no place was free, or the folder that was to give its own is gone. */
 export const pinAsksAgain = ({ set }: Extract<FolderOp, { kind: 'setting' }>, code: FolderRefusal): boolean =>

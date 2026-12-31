@@ -5,7 +5,7 @@ import { trapTab } from '../focusTrap';
 import { useFocusReturn } from './layer';
 
 export interface DialogProps {
-  title: string;
+  title: ReactNode;
   /** Escape, Back or a press beside the dialog; not while it is busy. */
   onClose(): void;
   children?: ReactNode;

@@ -214,7 +214,7 @@ describe('the ninth pin', () => {
     await a.toggle('N');
     await a.shown('.pin-swap');
     const question = a.q('.pin-swap');
-    expect([question?.getAttribute('role'), question?.querySelector('h2')?.textContent]).toEqual(['dialog', 'You can pin up to 8 folders. Which one should it replace?']);
+    expect([question?.getAttribute('role'), question?.querySelector('h2')?.textContent]).toEqual(['dialog', 'You can pin up to 8 folders. Which one should make room for Yeni?']);
     expect(a.choices()).toEqual(IDS);
     expect((document.activeElement as HTMLElement).dataset['replace']).toBe('P1');
     expect(a.server.requests).toEqual([]);
@@ -434,5 +434,163 @@ describe('the box in the editor', () => {
     await a.strips('B');
     await a.until(() => a.server.requests.length === 2);
     expect(a.asked()).toEqual([['update A', { pinned: false }], ['update B', { pinned: true }]]);
+  }, TIMEOUT);
+});
+
+describe('a deleted folder comes back to its place (P26.19)', () => {
+  const FOUR = ['A', 'B', 'C', 'D'];
+  const four = (over: Record<string, string> = {}) => FOUR.map((id) => pinned(id, over[id] ?? id));
+  type App = Awaited<ReturnType<typeof start>>;
+  const remove = async (a: App, id: string) => {
+    await a.press(`li:has([data-user-folder="${id}"]) [data-action="folder-more"]`);
+    await a.press('[data-menu-item="delete"]');
+    await a.shown('[data-action="folder-delete"]');
+    await a.press('[data-action="folder-delete"]');
+    await a.gone(`[data-user-folder="${id}"]`);
+  };
+  const undo = (a: App) => a.press('[data-notice="folder"] [data-action="undo"]');
+  const what = (a: App) => a.server.requests.map((r) => r.what.replace(/^undo .*/, 'undo'));
+
+  it.each([['en', 'B is back.'], ['tr', 'B klasörü geri geldi.']])('1: the strip is as before here, on the server and after the list is read again; the key means the same; it is said (%s)', async (language, text) => {
+    const a = await start({ language, has: four() });
+    await a.strips(...FOUR);
+    await remove(a, 'B');
+    await a.strips('A', 'C', 'D');
+    await a.until(() => what(a).length === 1);
+    const orders = new Set<string>();
+    const watch = new MutationObserver(() => orders.add(a.strip().join('')));
+    watch.observe(a.el, { subtree: true, childList: true, attributes: true });
+    await undo(a);
+    await a.strips(...FOUR);
+    await a.notice(text);
+    expect(a.q('[data-notice="folder"] [data-action="undo"]')).toBeNull();
+    await a.until(() => what(a).length === 3);
+    await a.settle();
+    expect(what(a)).toEqual(['delete B', 'undo', 'update B']);
+    expect(a.server.state.pins).toEqual(FOUR);
+    await a.online();
+    await a.settle();
+    watch.disconnect();
+    expect([...orders].filter((x) => x.length === 4)).toEqual(['ABCD']); // no jump
+    await a.strips(...FOUR);
+    await a.key('3');
+    await a.sees('B is not open', () => a.q('.workspace')?.dataset['selection'] === 'user-folder:B');
+  }, TIMEOUT);
+
+  it('2: without a connection it is the same; the requests go in their order', async () => {
+    const a = await start({ has: four() });
+    await a.strips(...FOUR);
+    await a.online(false);
+    await remove(a, 'B');
+    await undo(a);
+    await a.strips(...FOUR);
+    await a.notice('B is back.');
+    await a.online();
+    await a.until(() => what(a).length === 3);
+    await a.settle();
+    expect([what(a), a.server.state.pins]).toEqual([['delete B', 'undo', 'update B'], FOUR]);
+    await a.strips(...FOUR);
+  }, TIMEOUT);
+
+  it.each([
+    ['en', 'Klasör 2 is back, but not pinned: 8 folders are pinned already.'], ['tr', 'Klasör 2 klasörü geri geldi ama sabitlenemedi: 8 yerin hepsi dolu.'],
+  ])('5: all places are taken meanwhile, here or on another device: back without a pin, and no question (%s)', async (language, text) => {
+    const a = await start({ language, has: [...EIGHT, make('N', 'Yeni')] });
+    await a.strips(...IDS);
+    await remove(a, 'P2');
+    await a.until(() => what(a).length === 1);
+    if (language === 'en') {
+      await a.toggle('N');
+      await a.strips('P1', ...IDS.slice(2), 'N');
+      await a.until(() => what(a).length === 2);
+    } else a.server.other({ kind: 'setting', folder: 'N', set: { pinned: true } }); // this device does not know it yet
+    await a.settle();
+    await undo(a);
+    await a.shown('[data-user-folder="P2"]');
+    await a.notice(text);
+    await a.settle();
+    expect([a.q('.pin-swap'), a.says('P2')[1], a.server.state.pins]).toEqual([null, 'false', ['P1', ...IDS.slice(2), 'N']]);
+    expect(what(a).at(-1)).toBe('undo');
+    // pinned after all: "not pinned" is not true any more
+    await a.toggle('N');
+    await a.until(() => a.server.state.pins.length === 7);
+    await a.settle();
+    await a.toggle('P2');
+    await a.until(() => a.server.state.pins.includes('P2'));
+    await a.settle();
+    expect(a.q('[data-phase="back"]')).toBeNull();
+  }, TIMEOUT);
+
+  it('6, 7, 12: a folder without a pin; the notice has the name it has now, as plain text and whole', async () => {
+    const name = `<b>x</b> ${'ş'.repeat(71)}`;
+    const a = await start({ has: [make('F', 'Firma'), make('G', name)] });
+    await remove(a, 'F');
+    await undo(a);
+    await a.notice('Firma is back.');
+    expect([...a.el.querySelectorAll<HTMLElement>('[data-user-folder]')].map((x) => x.dataset['userFolder'])).toEqual(['F', 'G']);
+    await remove(a, 'G');
+    await undo(a);
+    await a.notice(`${name} is back.`);
+    expect(a.q('[data-notice] b')).toBeNull();
+    await remove(a, 'F');
+    await a.until(() => what(a).length === 5);
+    a.server.other(make('H', 'Firma')); // known only to the server
+    await undo(a);
+    await a.notice('Firma (2) is back.');
+  }, TIMEOUT);
+
+  it('8: the server refuses the undo: that is said, not that it is back', async () => {
+    const a = await start({ has: four() });
+    await remove(a, 'B');
+    await a.until(() => what(a).length === 1);
+    a.server.failWith = [apiError(403, 'scope_required')];
+    await undo(a);
+    await a.notice('The folder B could not be brought back. The server did not accept it.');
+    await a.settle();
+    expect([a.q('[data-phase="back"]'), a.strip(), what(a)]).toEqual([null, ['A', 'C', 'D'], ['delete B', 'undo']]);
+  }, TIMEOUT);
+});
+
+describe('the question names the folder (P26.19)', () => {
+  const title = (a: Awaited<ReturnType<typeof start>>) => a.q('.pin-swap h2')?.textContent;
+  const RTL = 'תיקייה (א) Bir 2';
+  it.each([
+    ['en', 'Kişisel', 'You can pin up to 8 folders. Which one should make room for Kişisel?'],
+    ['tr', 'Kişisel', 'En çok 8 klasör sabitlenir. Kişisel hangisinin yerine geçsin?'],
+    ['en', '<b>x</b>', 'You can pin up to 8 folders. Which one should make room for <b>x</b>?'],
+    ['en', 'x'.repeat(80), `You can pin up to 8 folders. Which one should make room for ${'x'.repeat(80)}?`],
+    ['en', RTL, `You can pin up to 8 folders. Which one should make room for ${RTL}?`],
+  ])('9, 12: (%s) %s', async (language, name, text) => {
+    const a = await start({ language, has: [...EIGHT, make('N', name)] });
+    await a.toggle('N');
+    await a.shown('.pin-swap');
+    expect([title(a), a.q('.pin-swap h2 b'), a.q('.pin-swap h2 bdi')?.textContent]).toEqual([text, null, name]);
+  }, TIMEOUT);
+
+  it('10: the arrow keys, Home and End move between the folders, and the one with the focus gives its place', async () => {
+    const a = await start({ has: [...EIGHT, make('N', 'Yeni')] });
+    await a.toggle('N');
+    await a.shown('.pin-swap');
+    const at: (string | undefined)[] = [];
+    for (const key of ['ArrowDown', 'End', 'ArrowDown', 'ArrowUp', 'Home']) {
+      await a.key(key);
+      at.push((document.activeElement as HTMLElement).dataset['replace']);
+    }
+    expect(at).toEqual(['P2', 'P8', 'P1', 'P8', 'P1']);
+    await act(async () => (document.activeElement as HTMLElement).click());
+    await a.strips('N', ...IDS.slice(1));
+  }, TIMEOUT);
+
+  it('11: the box in the editor: without a name the text has none, with one it has', async () => {
+    const a = await start({ has: EIGHT });
+    await a.press('[data-action="folder-new"]');
+    await a.shown('.folder-editor #folder-name');
+    await a.type('#folder-name', '  ');
+    await a.press('[data-action="pin-box"]');
+    expect(title(a)).toBe('You can pin up to 8 folders. Which one should it replace?');
+    await a.key('Escape');
+    await a.type('#folder-name', ' Kişisel ');
+    await a.press('[data-action="pin-box"]');
+    expect(title(a)).toBe('You can pin up to 8 folders. Which one should make room for Kişisel?');
   }, TIMEOUT);
 });

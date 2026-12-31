@@ -342,6 +342,10 @@ for (const [query, width, height] of [['', 1440, 900], ['&locale=tr&theme=dark',
     }
     for (let i = 0; i < 9; i++) await page.keyboard.press('Tab'); // the eight and the close button, then the first again
     await expect(page.locator('[data-replace="uf-1"]')).toBeFocused();
+    for (const [key, id] of [['ArrowDown', 2], ['End', 8], ['ArrowDown', 1], ['ArrowUp', 8], ['Home', 1]] as const) { // P26.19
+      await page.keyboard.press(key);
+      await expect(page.locator(`[data-replace="uf-${id}"]`)).toBeFocused();
+    }
     await page.keyboard.press('Escape');
     await expect(swap).toHaveCount(0);
     await expect(pin).toBeFocused();

@@ -555,6 +555,75 @@ const PATCHES = ['place', 'add', 'close', 'pause', 'resume', 'pin'];
 const undoable = cases.filter((c) => c.steps.some((s) => s.undo !== undefined)
   && c.steps.every((s) => s.undo !== undefined || s.operation?.changes.every((x) => PATCHES.includes(Object.keys(x)[0] ?? ''))));
 
+describe('a deleted pinned folder taken back (P26.19)', () => {
+  const pins = async (d: Device) => (await d.store.listUserFolders()).filter((f) => f.pinPosition !== null).sort((a, b) => Number(a.pinPosition) - Number(b.pinPosition)).map((f) => f.folderId);
+  async function pinnedWorld(n = 4) {
+    const server = new FakeFolderServer();
+    const ids = Array.from({ length: n }, (_, i) => String.fromCharCode(65 + i));
+    for (const id of ids) server.other(create(id, true));
+    server.other(create('X'));
+    const d = await device(server);
+    await d.dispatcher.run();
+    server.requests.length = 0;
+    return { server, d, ids };
+  }
+  const requests = (server: FakeFolderServer) => server.requests.map((r) => [r.what.replace(/^undo .*/, 'undo'), r.body]);
+
+  it('2: offline, then online: delete, undo, setting; the place is the same here all the time and on the server', async () => {
+    const { server, d, ids } = await pinnedWorld();
+    server.online = false;
+    const { undo } = await d.does({ kind: 'delete', folder: 'B' });
+    await d.does(undo as FolderOp);
+    expect(await pins(d)).toEqual(ids);
+    await d.restart();
+    server.online = true;
+    const shown: string[] = [];
+    server.before = () => void pins(d).then((p) => shown.push(p.join('')));
+    await d.dispatcher.wake();
+    expect(requests(server)).toEqual([['delete B', null], ['undo', null], ['update B', { pin_position: 2 }]]);
+    expect([server.state.pins, await pins(d), await d.store.listFolderOps()]).toEqual([ids, ids, []]);
+    expect(new Set(shown)).toEqual(new Set(['ABCD']));
+  });
+
+  it('a list read between the undo and the setting moves nothing', async () => {
+    const { server, d, ids } = await pinnedWorld();
+    const { undo } = await d.does({ kind: 'delete', folder: 'B' });
+    await d.dispatcher.run();
+    await d.does(undo as FolderOp);
+    const send = server.updateUserFolder;
+    server.updateUserFolder = () => { server.updateUserFolder = send; return Promise.reject(new TypeError('connection reset')); };
+    await d.dispatcher.run();
+    expect(server.state.pins).toEqual(['A', 'C', 'D', 'B']);
+    await d.store.applyUserFolders((await server.listUserFolders({})).folders);
+    expect(await pins(d)).toEqual(ids);
+  });
+
+  it('5: another device took the last place first: it is back without a pin, and no request for a place follows', async () => {
+    const { server, d } = await pinnedWorld(8);
+    const { undo } = await d.does({ kind: 'delete', folder: 'B' });
+    await d.dispatcher.run();
+    server.other({ kind: 'setting', folder: 'X', set: { pinned: true } });
+    await d.does(undo as FolderOp);
+    await d.dispatcher.run();
+    expect(requests(server).map(([w]) => w)).toEqual(['delete B', 'undo']);
+    expect(await d.store.listFolderOps()).toEqual([]);
+    expect((await d.folder('B'))?.pinPosition).toBeNull();
+    expect(d.results.filter((r) => r.type === 'refused')).toEqual([]);
+  });
+
+  it('8: a refused undo takes the place with it: one result', async () => {
+    const { server, d } = await pinnedWorld();
+    const { undo } = await d.does({ kind: 'delete', folder: 'B' });
+    await d.dispatcher.run();
+    await d.does(undo as FolderOp);
+    server.failWith = [apiError(422, 'invalid_policy', 'too_many_folders')];
+    await d.dispatcher.run();
+    expect(requests(server).map(([w]) => w)).toEqual(['delete B', 'undo']);
+    expect(d.results.filter((r) => r.type === 'refused')).toMatchObject([{ code: 'too_many_folders', op: { kind: 'undelete' } }]);
+    expect([await d.store.listFolderOps(), await pins(d)]).toEqual([[], ['A', 'C', 'D']]);
+  });
+});
+
 describe('the undos of the contract', () => {
   it('are most of the table', () => expect(undoable.length).toBeGreaterThan(50));
 

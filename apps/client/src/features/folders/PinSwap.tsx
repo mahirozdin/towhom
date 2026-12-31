@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The question for the ninth pin (P26.04, docs/development/folders/p26-primary-strip-drag.md): which of the pinned folders gives its place.
 // It stands beside the pin that asked, inside the window; on a phone, and where that pin is not on the screen, it is a dialog as any other.
+// It names the folder that wants the place (P26.19), and the arrow keys, Home and End go through the pinned ones.
 // Nothing changes without an answer: Escape, Back, the close button and a press beside it only close it (Dialog.tsx).
-import { useLayoutEffect, useRef } from 'react';
+import { type KeyboardEvent, useLayoutEffect, useRef } from 'react';
 import { Dialog } from '../../design/controls/Dialog';
 import { IconButton } from '../../design/controls/IconButton';
 import { Icon } from '../../design/Icon';
@@ -16,7 +17,12 @@ import { folderShape } from './folderLook';
 const GAP = 4;
 const EDGE = 8;
 
+/** Stands in the text for the name, which is drawn as an element of its own: a name from right to left does not turn the sentence. */
+const NAME = '\u0000';
+
 export interface PinSwapProps {
+  /** Of the folder that wants a place; empty: a new one without a name yet. */
+  name: string;
   /** The pinned folders in the order of their pins. */
   pins: readonly UserFolderView[];
   /** What asked, as a selector. */
@@ -25,7 +31,7 @@ export interface PinSwapProps {
   onClose(): void;
 }
 
-export function PinSwap({ pins, beside, onChoose, onClose }: PinSwapProps) {
+export function PinSwap({ name, pins, beside, onChoose, onClose }: PinSwapProps) {
   const t = useT();
   const body = useRef<HTMLUListElement>(null);
   useLayoutEffect(() => {
@@ -44,9 +50,20 @@ export function PinSwap({ pins, beside, onChoose, onClose }: PinSwapProps) {
     window.addEventListener('resize', stand);
     return () => window.removeEventListener('resize', stand);
   }, [beside, pins]);
+  const onKeyDown = (e: KeyboardEvent<HTMLUListElement>) => {
+    if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    const all = [...e.currentTarget.querySelectorAll('button')];
+    const at = all.indexOf(document.activeElement as HTMLButtonElement);
+    const to = e.key === 'ArrowDown' ? at + 1 : e.key === 'ArrowUp' ? at - 1 : e.key === 'Home' ? 0 : e.key === 'End' ? -1 : null;
+    if (to === null) return;
+    e.preventDefault();
+    all.at(to % all.length)?.focus();
+  };
+  const limit = FOLDER_LIMITS.max_pinned;
+  const [before, after] = t('folders.pin.swapFor', { limit, folder: NAME }).split(NAME);
   return (
-    <Dialog title={t('folders.pin.swap', { limit: FOLDER_LIMITS.max_pinned })} className="pin-swap" described={false} onClose={onClose}>
-      <ul ref={body}>
+    <Dialog title={name === '' ? t('folders.pin.swap', { limit }) : <>{before}<bdi>{name}</bdi>{after}</>} className="pin-swap" described={false} onClose={onClose}>
+      <ul ref={body} onKeyDown={onKeyDown}>
         {pins.map((f, i) => (
           <li key={f.folderId}>
             <button type="button" className="menu-item" data-replace={f.folderId} {...(i === 0 ? { 'data-autofocus': '' } : {})} onClick={() => onChoose(f.folderId)}>

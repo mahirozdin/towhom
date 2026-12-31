@@ -247,6 +247,14 @@ for (const width of [390, 1440]) {
     await expect(page.locator('.pin-swap')).toHaveCount(0);
     await expect(pin).toBeFocused();
     await expect(pin).toHaveAttribute('aria-pressed', 'false');
+    // by keyboard alone, Enter chooses the one with the focus (P26.19)
+    await page.keyboard.press('Enter');
+    await expect(page.locator('[data-replace="uf-1"]')).toBeFocused();
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('Enter');
+    await expect(page.locator('.pin-swap')).toHaveCount(0);
+    await expect(pin).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.locator('[data-pin="uf-2"]')).toHaveAttribute('aria-pressed', 'false');
   });
 }
 

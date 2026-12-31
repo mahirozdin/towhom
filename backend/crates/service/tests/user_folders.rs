@@ -467,6 +467,75 @@ async fn eight_folders_are_pinned_and_a_ninth_only_by_a_swap() {
     }
 }
 
+/// P26.19: an undone deletion brings the pin back at the end, and the setting that the client sends after it gives the
+/// place from before; a number over the end is the end. Without a free place the setting is refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_undone_deletion_gets_the_place_of_its_pin_from_the_setting_after_it() {
+    let f = ApiFixture::start().await.expect("fixture");
+    let s = &f.service;
+    let me = caller(U_OWNER_A);
+    for n in 1..=9 {
+        let mut folder = new(n, &format!("K{n}"));
+        folder.pinned = n <= 4;
+        s.create_user_folder(&me, &format!("c{n}"), &folder)
+            .await
+            .expect("create");
+    }
+    let place = |at| FolderUpdate {
+        pin_position: Some(at),
+        ..FolderUpdate::default()
+    };
+    let deleted = s
+        .delete_user_folder(&me, id(2), "d1")
+        .await
+        .expect("delete");
+    s.undo_folder_operation(&me, deleted, "z1")
+        .await
+        .expect("undo");
+    assert_eq!(pins(&listed(s, U_OWNER_A).await), ["K1", "K3", "K4", "K2"]);
+    s.update_user_folder(&me, id(2), "p1", &place(2))
+        .await
+        .expect("its place");
+    assert_eq!(pins(&listed(s, U_OWNER_A).await), ["K1", "K2", "K3", "K4"]);
+
+    let deleted = s
+        .delete_user_folder(&me, id(4), "d2")
+        .await
+        .expect("delete");
+    for n in [1, 2] {
+        s.update_user_folder(&me, id(n), &format!("off{n}"), &pin(false))
+            .await
+            .expect("unpin");
+    }
+    s.undo_folder_operation(&me, deleted, "z2")
+        .await
+        .expect("undo");
+    s.update_user_folder(&me, id(4), "p2", &place(4))
+        .await
+        .expect("at most the end");
+    assert_eq!(pins(&listed(s, U_OWNER_A).await), ["K3", "K4"]);
+
+    let deleted = s
+        .delete_user_folder(&me, id(3), "d3")
+        .await
+        .expect("delete");
+    for n in [1, 2, 5, 6, 7, 8, 9] {
+        s.update_user_folder(&me, id(n), &format!("on{n}"), &pin(true))
+            .await
+            .expect("pin");
+    }
+    let back = s
+        .undo_folder_operation(&me, deleted, "z3")
+        .await
+        .expect("undo");
+    let own = back.folders.iter().find(|v| v.folder == id(3));
+    assert_eq!(own.expect("it is back").pin_position, None);
+    assert_eq!(
+        s.update_user_folder(&me, id(3), "p3", &place(1)).await,
+        Err(invalid("not_pinned"))
+    );
+}
+
 /// Rows 5 and 6: two devices at the same moment.
 #[tokio::test(flavor = "multi_thread")]
 async fn two_devices_at_once_keep_eight_pins_and_one_name() {

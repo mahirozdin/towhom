@@ -65,7 +65,7 @@ import {
   type EnqueuedFolderOp, type FolderOp, type FolderOpOutcome, type FolderOpState, type Folders, type QueuedFolderOp, type SealedOp, type UndoneMessages, type UserFolderView,
   type FolderPatch,
   answered, applyFolderOp, clearServerFolderTx, distinct, foldersOf, mergedFilter, movedBack, numbered, projectPlacementsTx, queued, readFilter, seen, serverPlaces, serverPlacesOf, targetOf, undoneMessages,
-  withoutRefused,
+  pinPlaceOf, placesPin, withoutRefused,
   writeServerPlacementsTx,
 } from './userFolders';
 import { type FolderLog, NO_LOG, confirmed, forgotten, leaving, pinnedByHand, undoneIn } from './folderLog';
@@ -1337,7 +1337,10 @@ export class LocalStore {
         seq: (was.queue.at(-1)?.seq ?? 0) + 1, id: crypto.randomUUID(), opKey: crypto.randomUUID(), op, conflict: false, attempts: 0, notBefore: null, pauseUntil: null,
         state: held && op.kind === 'operation' ? 'held' : 'queued', ...named(op, now),
       };
-      const queue = queued(was.server, waiting, entry, was.log);
+      let queue = queued(was.server, waiting, entry, was.log);
+      // not through `queued`: a setting from before the deletion must not take it, and both are kept in one write
+      const place = r.notPinned.length > 0 || now.list.some((f) => 'folder' in op && f.folder_id === op.folder) ? null : pinPlaceOf(op);
+      if (place) queue = [...queue, { ...entry, seq: entry.seq + 1, id: crypto.randomUUID(), opKey: crypto.randomUUID(), op: place }];
       const folder = op.kind === 'delete' ? numbered(now).find((f) => f.folder_id === op.folder) : undefined;
       const undo = op.kind === 'operation' ? wayBack(entry) : folder && { undo: {
         kind: 'undelete' as const, folder: folder.folder_id, of: entry.id, was: folder,
@@ -1436,7 +1439,9 @@ export class LocalStore {
         const undone = own?.op.kind === 'undo' || own?.op.kind === 'revert' ? { undone: undoneMessages(this.db, this.undoing.get(own.id) ?? serverPlaces(this.db), outcome.placements ?? []) } : {};
         if (own) this.undoing.delete(own.id);
         if (own?.op.kind === 'delete' && operationId !== undefined) this.deletions.set(own.id, operationId);
-        const rest = was.queue.filter((q) => q !== own)
+        const back = own?.op.kind === 'undelete' ? own.op.folder : null;
+        const unpinned = back !== null && !now.pins.includes(back); // no place was free there
+        const rest = was.queue.filter((q) => q !== own && !(unpinned && placesPin(q.op, back)))
           .map((q) => (operationId !== undefined && (q.op.kind === 'undelete' || q.op.kind === 'revert') && q.op.of === own?.id ? { ...q, op: { ...q.op, operationId } } : q));
         const changed = await this.writeFolders(was, now, rest, () => {
           if (own?.op.kind === 'delete') clearServerFolderTx(this.db, own.op.folder);

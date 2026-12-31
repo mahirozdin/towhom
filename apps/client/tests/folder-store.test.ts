@@ -289,6 +289,44 @@ describe('folders in the local store', () => {
     expect((await d.store.listUserFolders()).map((f) => [f.name, f.editable])).toEqual([['Ödeme', true], ['İş', false]]);
   });
 
+  describe('a deletion taken back gives the pin its place again (P26.19)', () => {
+    /** A, B, C and D pinned, `gone` deleted, `then` done meanwhile, the deletion taken back. */
+    const run = async (gone: string, ...then: FolderOp[]) => {
+      const d = await withMail();
+      await d.store.applyUserFolders(['A', 'B', 'C', 'D', 'E'].map((id, i) => row(id, { position: i + 1, ...(i < 4 ? { pin_position: i + 1 } : {}) })));
+      const { undo } = await d.does({ kind: 'delete', folder: gone });
+      for (const op of then) await d.does(op);
+      const back = await d.does(undo as FolderOp);
+      return { back, d, pins: async () => (await d.store.listUserFolders()).filter((f) => f.pinPosition !== null).sort((a, b) => Number(a.pinPosition) - Number(b.pinPosition)).map((f) => f.folderId) };
+    };
+    const unpin = (folder: string): FolderOp => ({ kind: 'setting', folder, set: { pinned: false } });
+
+    it.each<[string, string, FolderOp[], string[]]>([
+      ['1: nothing else happened', 'B', [], ['A', 'B', 'C', 'D']],
+      ['3: a later one left', 'B', [unpin('C')], ['A', 'B', 'D']],
+      ['4: at most to the end', 'D', [unpin('A'), unpin('B')], ['C', 'D']],
+      ['another one took a place', 'B', [{ kind: 'setting', folder: 'E', set: { pinned: true } }], ['A', 'B', 'C', 'D', 'E']],
+    ])('%s', async (_, gone, then, want) => {
+      const { d, pins } = await run(gone, ...then);
+      expect(await pins()).toEqual(want);
+      expect((await d.store.listFolderOps()).slice(-2).map((q) => (q.op.kind === 'setting' ? q.op.set : q.op.kind))).toEqual(['undelete', { pin_position: gone === 'B' ? 2 : 4 }]);
+    });
+
+    it('6: without a pin nothing more is sent', async () => {
+      const { d, pins } = await run('E');
+      expect([await d.names(), await pins()]).toEqual([['A', 'B', 'C', 'D', 'E'], ['A', 'B', 'C', 'D']]);
+      expect((await d.store.listFolderOps()).map((q) => q.op.kind)).toEqual(['delete', 'undelete']);
+    });
+
+    it('what the user does with the pin afterwards counts', async () => {
+      const { d, pins } = await run('B');
+      await d.does({ kind: 'setting', folder: 'B', set: { pin_position: 1 } });
+      expect(await pins()).toEqual(['B', 'A', 'C', 'D']);
+      await d.does(unpin('B'));
+      expect(await pins()).toEqual(['A', 'C', 'D']);
+    });
+  });
+
   describe('a later setting takes the place of a waiting one', () => {
     const set = (id: string, s: Extract<FolderOp, { kind: 'setting' }>['set']): FolderOp => ({ kind: 'setting', folder: id, set: s });
     const run = async (...ops: FolderOp[]) => {

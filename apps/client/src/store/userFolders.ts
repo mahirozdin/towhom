@@ -284,17 +284,25 @@ function create(s: Folders, op: Extract<FolderOp, { kind: 'create' }>): AppliedF
   return ok({ ...s, list: [...s.list, folder], pins: pin ? [...s.pins, op.folder] : s.pins }, op.pinned === true && !pin ? [op.folder] : []);
 }
 
-/** The folder is back in its place, pinned while a place is free, with the messages that were put nowhere else since. */
+/** The folder is back in its place, and its pin in its own while one is free (at most at the end, P26.19), with the messages that were put nowhere else since. */
 function undelete(s: Folders, { folder, was, messages }: Extract<FolderOp, { kind: 'undelete' }>): AppliedFolders {
   if (find(s, folder)) return ok(s);
   if (s.list.length >= FOLDER_LIMITS.max_folders) return { refused: 'too_many_folders' };
   const { pin_position: pin, ...rest } = was;
+  const free = s.pins.length < FOLDER_LIMITS.max_pinned;
   return ok({
     list: [...s.list.slice(0, was.position - 1), { ...rest, name: freeName(s, was.name) }, ...s.list.slice(was.position - 1)],
-    pins: pin !== undefined && s.pins.length < FOLDER_LIMITS.max_pinned ? [...s.pins, folder] : s.pins,
+    pins: pin !== undefined && free ? moved(s.pins, folder, pin) : s.pins,
     placements: new Map([...messages.map((m) => [m, folder] as const), ...s.placements]),
-  });
+  }, pin !== undefined && !free ? [folder] : []);
 }
+
+/** The server puts the pin of an undone deletion at the end: this goes right after the undo and gives it its place (P26.19). */
+export const pinPlaceOf = (op: FolderOp): Extract<FolderOp, { kind: 'setting' }> | null =>
+  (op.kind === 'undelete' && op.was.pin_position !== undefined ? { kind: 'setting', folder: op.folder, set: { pin_position: op.was.pin_position } } : null);
+/** Only a place for the pin of this folder: nothing to ask for once it came back without one. */
+export const placesPin = (op: FolderOp, folder: string): boolean =>
+  op.kind === 'setting' && op.folder === folder && op.set.pin_position !== undefined && op.set.pinned === undefined;
 
 function setting(s: Folders, folder: UserFolder, set: Readonly<UserFolderUpdate>): AppliedFolders {
   const id = folder.folder_id;
@@ -403,10 +411,10 @@ export function queued(server: Folders, queue: readonly QueuedFolderOp[], entry:
   return instead.find((q) => result(q) === want) ?? all;
 }
 
-/** The queue without `gone`, and without the later operations that name the folder it was to make or take it back. */
+/** The queue without `gone`, and without the later operations that name the folder it was to make or bring back, or that take it back. */
 export function withoutRefused(queue: readonly QueuedFolderOp[], gone: QueuedFolderOp): { queue: QueuedFolderOp[]; dropped: FolderOp[] } {
   const { op } = gone;
-  const falls = (q: QueuedFolderOp) => (op.kind === 'create' && q.seq > gone.seq && foldersNamed(q.op).includes(op.folder))
+  const falls = (q: QueuedFolderOp) => ((op.kind === 'create' || op.kind === 'undelete') && q.seq > gone.seq && foldersNamed(q.op).includes(op.folder))
     || ((q.op.kind === 'undelete' || q.op.kind === 'revert') && q.op.of === gone.id);
   return { queue: queue.filter((q) => q !== gone && !falls(q)), dropped: queue.filter(falls).map((q) => q.op) };
 }

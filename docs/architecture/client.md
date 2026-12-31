@@ -1,6 +1,6 @@
 # Client architecture — one codebase, six surfaces
 
-> Last updated: 2026-12-31 — P26.18, P26.17, P26.16, P26.15, P26.14, P26.13, P26.12, P26.09, P26.08, P26.07, P26.06, P26.04, P26.03, P26.02, P26.01, P25.09, P25.08, P25.07, P25.06, P25.05, P25.02, P24.07, P24.04, P24.03, P24.01, P23.17, P22.43, P22.41, P22.37, P22.35, P22.32, P22.31, P22.30, P22.29, P22.25, P22.19, P22.17, P22.13, P22.12, P22.08, P22.07, P22.06, P22.04, P22.03, P22.02, P22.01, P21.18, P21.14, P20.18, P21.12, P21.10, P21.09, P21.03, P21.08, P21.05
+> Last updated: 2026-12-31 — P26.19, P26.18, P26.17, P26.16, P26.15, P26.14, P26.13, P26.12, P26.09, P26.08, P26.07, P26.06, P26.04, P26.03, P26.02, P26.01, P25.09, P25.08, P25.07, P25.06, P25.05, P25.02, P24.07, P24.04, P24.03, P24.01, P23.17, P22.43, P22.41, P22.37, P22.35, P22.32, P22.31, P22.30, P22.29, P22.25, P22.19, P22.17, P22.13, P22.12, P22.08, P22.07, P22.06, P22.04, P22.03, P22.02, P22.01, P21.18, P21.14, P20.18, P21.12, P21.10, P21.09, P21.03, P21.08, P21.05
 > Source: blueprint §6.1–§6.6 · Owner of: ToWhom's single TypeScript/React client, its shells, surface matrix, client rules, local storage/offline, HTML mail rendering and notifications.
 
 Related: [system overview](overview.md) · [sync](sync.md) · [data model (client SQLite schema)](data-model.md) · [threat model](../security/threat-model.md) · [performance budget](../benchmarks/performance-budget.md)
@@ -434,6 +434,8 @@ ADR: [ADR-0037 A folder is a definition plus a filter that lives in ToWhom](../a
   and is `hidden` while it does not fit; all are measured in one step before the screen is drawn, and `stripFit.ts` says which ones go. It is `memo`: an action on mail does not draw it, the numbers follow with the others.
   **Pins (P26.04):** `usePins.tsx` holds the presses in one line, so quick ones end as the last; each is a plain setting in the queue of folders. A refusal for want of a place, here or later from the server, opens `PinSwap.tsx` once the list has all
   eight; every other one is a notice. The number of the notice is `countFolderInPrimary`: Primary's own clause over what the filter matches, without what the user placed.
+  Undo of a deleted folder gives the pin its number again, at most the end (P26.19): the store queues the place right behind the undo, in one write ([sync](sync.md#the-queue-of-the-client-p2505)). `useOwnFolders` tells that the folder is back, and once
+  more when only the server knew that all places are taken; a name the server gave goes into the notice that stands there.
   **A move by hand (P26.06):** `folderMoves.ts` has the rules (what moves, what is off and why, which rows leave), `useFolderMoves.ts` the held move, its Undo and the panel (`MoveQuestion.tsx`). `moveToFolder` in `MailWorkspace` hides the rows in
   the urgent update as `act` does. `mailSpots` of the store says in which lists the messages are: read when the menu opens, and again right before the move, so the panel can say what else they left.
   **The lasting answer (P26.07):** `moveChoices.ts` is pure: what can be chosen, the changes of an answer and the sentence that tells it; `MoveAnswers.tsx` draws it. `decide` in `useFolderMoves` completes the held move with those changes, so it is one operation

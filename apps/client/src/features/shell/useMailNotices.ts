@@ -109,6 +109,8 @@ export interface MailNotices {
   folderTold(notice: FolderNotice): void;
   /** The folder is pinned again: "no longer pinned" is over (P26.04). */
   folderPinned(folderId: string): void;
+  /** The server gave the folder that came back this name. */
+  folderNamed(folderId: string, name: string): void;
   /** Brings the folder back that was deleted last. */
   undoFolder(): void;
   dismissFolder(): void;
@@ -419,7 +421,8 @@ export function useMailNotices({ store, openDrafts, onQueued }: MailNoticesOptio
     setFolder(null);
     if (folder?.phase === 'deleted') folder.undo();
   }, [folder]);
-  const folderPinned = useCallback((folderId: string) => setFolder((n) => (n?.phase === 'unpinned' && n.folderId === folderId ? null : n)), []);
+  const folderPinned = useCallback((folderId: string) => setFolder((n) => ((n?.phase === 'unpinned' || (n?.phase === 'back' && !n.pinned)) && n.folderId === folderId ? null : n)), []);
+  const folderNamed = useCallback((folderId: string, name: string) => setFolder((n) => (n?.phase === 'back' && n.folderId === folderId && n.name !== name ? { ...n, name } : n)), []);
   const dismissFolder = useCallback(() => setFolder(null), []);
   const undoDrafts = useCallback(() => {
     setDeleted(NO_DRAFTS);
@@ -438,6 +441,6 @@ export function useMailNotices({ store, openDrafts, onQueued }: MailNoticesOptio
 
   return useMemo(() => ({
     action: action?.notice ?? null, folders: action?.folders ?? NO_FOLDERS, deleted, undoFailed, scheduled, notSent, reminded, folder, canUndo,
-    begin, save, settled, undo, remind, moveBegan, reminderFailed, forget, dismissAction, draftDeleted, undoDrafts, dismissDrafts, sendScheduled, dismissScheduled, draftNotSent, dismissNotSent, dismissReminded, folderTold, folderPinned, undoFolder, dismissFolder, onUndone,
-  }), [action, deleted, undoFailed, scheduled, notSent, reminded, folder, canUndo, begin, save, settled, undo, remind, moveBegan, reminderFailed, forget, dismissAction, draftDeleted, undoDrafts, dismissDrafts, sendScheduled, dismissScheduled, draftNotSent, dismissNotSent, dismissReminded, folderTold, folderPinned, undoFolder, dismissFolder, onUndone]);
+    begin, save, settled, undo, remind, moveBegan, reminderFailed, forget, dismissAction, draftDeleted, undoDrafts, dismissDrafts, sendScheduled, dismissScheduled, draftNotSent, dismissNotSent, dismissReminded, folderTold, folderPinned, folderNamed, undoFolder, dismissFolder, onUndone,
+  }), [action, deleted, undoFailed, scheduled, notSent, reminded, folder, canUndo, begin, save, settled, undo, remind, moveBegan, reminderFailed, forget, dismissAction, draftDeleted, undoDrafts, dismissDrafts, sendScheduled, dismissScheduled, draftNotSent, dismissNotSent, dismissReminded, folderTold, folderPinned, folderNamed, undoFolder, dismissFolder, onUndone]);
 }

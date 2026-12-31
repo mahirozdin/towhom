@@ -558,7 +558,7 @@ export function FilterEditor({ store, source, folder, opened, typed: early, kept
         </form>
       </Dialog>}
       {swapping && here ? (
-        <PinSwap pins={pins} beside={`[id="${id}-pin"]`} onClose={() => setSwapping(false)} onChoose={(replaces) => {
+        <PinSwap name={name} pins={pins} beside={`[id="${id}-pin"]`} onClose={() => setSwapping(false)} onChoose={(replaces) => {
           setSwapping(false);
           setPin({ on: true, replaces });
         }} />

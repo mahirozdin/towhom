@@ -144,7 +144,7 @@ export function usePins(o: PinsOptions): Pins {
   return {
     toggle, set, move,
     question: wanting === null || list === null || wanting.pinPosition !== null ? null : (
-      <PinSwap pins={pinnedOf(list)} beside={pinOf(wanting.folderId)} onClose={() => setAsking(null)} onChoose={(replaces) => {
+      <PinSwap name={wanting.name} pins={pinnedOf(list)} beside={pinOf(wanting.folderId)} onClose={() => setAsking(null)} onChoose={(replaces) => {
         setAsking(null);
         set(wanting, { on: true, replaces });
       }} />
