@@ -1,6 +1,6 @@
 # Folders, filters and Primary
 
-> Last updated: 2026-12-31 — P26.12, P26.09, P26.08, P26.07, P26.06, P26.05, P26.04, P26.03, P26.02, P26.01, P25.09, P25.08, P25.07, P25.01, P24.00
+> Last updated: 2026-12-31 — P25.10, P26.12, P26.09, P26.08, P26.07, P26.06, P26.05, P26.04, P26.03, P26.02, P26.01, P25.09, P25.08, P25.07, P25.01, P24.00
 > Source: owner decisions 2026-12-29 (KR46–KR51), [ADR-0037](../adr/0037-user-folders-and-filters.md), [ADR-0038](../adr/0038-gmail-tabs-as-provider-facts.md) · Owner of: folders of the user, filters, Primary, pins and the question after a move: their meaning, scenarios and texts
 
 **Status: folders and filters are built (P25), and Primary as list, number and start view with the notifications by place (P26.01, P26.02), the strip with its keys (P26.03) and pinning (P26.04). A message is moved by keyboard, button, mouse (P26.08) and finger (P26.09), once (P26.05, P26.06) or for good (P26.07). P26 is built.** Phases P24–P27 build it. The sidebar has folders since P25.07 ([UX](ux.md), UX-02): make, rename, icon and color, order, delete, open. The filter is written in an editor that shows what comes in and goes out before it is saved (P25.08). The folder has its page with the filter, its states and its changes (P25.09). There is no "Why here?" yet (P27). What the [first walkthrough](../development/folders/p26-walkthrough-fixes.md) changed in this file is the goal of P26.12–P26.21 and **not built yet**. Where data lives, where membership is computed,
@@ -49,6 +49,7 @@ Example: from `bulutbayi.example` *or* `limanenerji.example` *and* subject conta
 - **An empty card or row** cannot be saved. The filter as a whole may be empty.
 - **Earlier mail** is on by default. Off, what was added in this session counts only from now on; the sentence then says "since {date}". "Now" is the moment the box was cleared, for the preview and
   for Save. What was removed or changed stays as it was for earlier mail ("until {date}"); changing an entry that had ended already changes nothing then, removing it takes it away for good.
+  A sender whose row asks for something else now, or whose row went while its card stands, was changed; one whose value, last row or card was removed is gone.
 - **Paused:** the filter counts only mail received before the pause. What is in the folder stays. After "Resume" the mail that came in between joins.
 - **What is still typed counts.** Create and Save first take it as a value. What cannot be one keeps the editor open with the reason in view; nothing is saved without it, and closing asks first.
 - **An existing folder opens at its filter**, a new one in its name: what is typed after "+" is the name from the first letter and never acts on mail.

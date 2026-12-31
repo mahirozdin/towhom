@@ -38,7 +38,7 @@
 | P22 | IN_PROGRESS | Live MVP: design, direction B | P22.27 |
 | P23 | IN_PROGRESS | Live MVP: live acceptance | P23.08 |
 | P24 | IN_PROGRESS | Folders: shared boxes, sidebar | P24.12, P24.13, P24.14 |
-| P25 | IN_PROGRESS | Folders: folders and filters | P25.10 |
+| P25 | IN_PROGRESS | Folders: folders and filters | P25.11 |
 | P26 | IN_PROGRESS | Folders: Primary, strip, moving | P26.10, P26.11, P26.12 |
 | P27 | NOT_STARTED | Folders: extras, Gmail tabs | P27.01 (⏸M25) |
 
@@ -726,7 +726,7 @@ P25 puts the user's folders into the room left in the sidebar.
 ### Alt işler
 Full specification per task: [p25-folders-and-filters.md](docs/development/folders/p25-folders-and-filters.md).
 - Closed (9): P25.01–.09 — [archive](docs/todo/archive.md#closed-titles-moved-from-todomd-size-budget-2026-12-31).
-- [ ] **P25.10 — An ended sender survives a change of its field.** Changing From to Subject for new mail only keeps the earlier members (major). `definitionOf` in `features/folders/filterDraft.ts` counts the row as removed when the sender had ended before: ended 1 Dec, changed 2 Dec, the mail of 15 Nov leaves; one that had not ended stays. Its row or card still stands, so it is changed. One step with P25.11: `moved` follows the row, not the address. Kaynak: P25 faz review.
+- [x] **P25.10 — An ended sender survives a change of its field.** Changing From to Subject for new mail only keeps the earlier members (major). `definitionOf` in `features/folders/filterDraft.ts` counts the row as removed when the sender had ended before: ended 1 Dec, changed 2 Dec, the mail of 15 Nov leaves; one that had not ended stays. Its row or card still stands, so it is changed. One step with P25.11: `moved` follows the row, not the address. Kaynak: P25 faz review.
 - [ ] **P25.11 — A removed sender is not taken as moved.** The same address on a new card does not keep the removed entry's mail. Same function as P25.10, other direction: `moved` compares addresses, so a sender typed anew keeps an entry that was removed. Kaynak: P25 faz review.
 - [ ] **P25.12 — Provider folder names merge as before P25.** Names that differ by U+0085 stay two rows. Kaynak: P25 faz review.
 - [ ] **P25.13 — A refreshed history skips no change.** Older pages stay reachable after many new changes from another device. Kaynak: P25 faz review.

@@ -28,7 +28,7 @@ import { type FolderOp, type FolderRefusal, type QueuedFolderOp, type UserFolder
 import type { FolderOffer, SavedFilter, UserFolderSource } from '../../sync/userFolders';
 import { FilterCards, type FilterAccount } from './FilterCards';
 import { FilterSentence } from './FilterSentence';
-import { type DraftProblem, type FilterDraft, NO_FILTER, changeDraft, definitionOf, draftOf, isBlank, isChanged, previewable, problemOf, typedWord } from './filterDraft';
+import { type DraftProblem, type FilterDraft, NO_FILTER, changeDraft, definitionOf, draftOf, isBlank, isChanged, previewable, problemOf, redraft, typedWord } from './filterDraft';
 import { folderShape } from './folderLook';
 import { type FolderFields, LookChoices } from './FolderNameForm';
 import { useFolderPreview } from './folderPreview';
@@ -346,7 +346,7 @@ export function FilterEditor({ store, source, folder, opened, kept, pins, onPin,
   const answer = (c: MergeConflict, mine: boolean) => {
     setFailure(null);
     setConflicts((all) => all.filter((o) => o !== c));
-    if (mine) dispatch({ type: 'replace', draft: draftOf(edit(definitionOf({ ...draft, earlier: true }, since), c.theirs, c.mine), draft.base) });
+    if (mine) dispatch({ type: 'replace', draft: redraft(draft, edit(definitionOf({ ...draft, earlier: true }, since), c.theirs, c.mine)) });
   };
   const pause = () => {
     if (!folder) return;

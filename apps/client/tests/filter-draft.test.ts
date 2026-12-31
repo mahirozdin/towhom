@@ -4,7 +4,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import {
-  type DraftAction, type FilterDraft, changeDraft, definitionOf, draftOf, fieldsFor, isBlank, isChanged, problemOf, takeText, typedSender,
+  type DraftAction, type FilterDraft, changeDraft, definitionOf, draftOf, fieldsFor, isBlank, isChanged, problemOf, redraft, takeText, typedSender,
 } from '../src/features/folders/filterDraft';
 import { type FolderDefinition, EMPTY_DEFINITION, definitionText, evaluate, mailFacts, parseDefinition, validateDefinition } from '../src/store/folderFilter';
 
@@ -293,6 +293,80 @@ describe('15: earlier mail off', () => {
       f.row('subject');
       f.type(f.card().rows[1], 'fatura');
       expect(later(f)).toEqual(list);
+    });
+    // P25.10: the row or its card still stands, so its senders were changed, not removed
+    describe('senders whose row asks for something else now', () => {
+      const ended = { ...address(S), before };
+      const list = filter({ senders: [ended] });
+      const words = { field: 'subject' as const, any: ['fatura'] };
+      const mail = (d: FolderDefinition, receivedAt: string, subject = 'x') => at(d, subject, receivedAt);
+      const first = (e: ReturnType<typeof editor>) => e.card().rows[0]?.key ?? '';
+      it('From becomes Subject: the earlier mail stays, new mail comes by the subject', () => {
+        const e = editor(list);
+        e.does({ type: 'field', row: first(e), field: 'subject' });
+        e.type(e.card().rows[0], 'fatura');
+        const d = later(e);
+        expect(d).toEqual(filter({ senders: [ended], cards: [{ id: d.cards[0]?.id ?? '', after: T, rows: [words] }] }));
+        expect([mail(d, '2026-11-15T00:00:00Z'), mail(d, '2026-12-15T00:00:00Z'), mail(d, '2026-12-15T00:00:00Z', 'fatura'), mail(d, T, 'fatura')]).toEqual([true, false, false, true]);
+        accepted(d);
+        e.does({ type: 'earlier', on: true });
+        expect(e.is().senders, 'for earlier mail too').toEqual([]);
+      });
+      it('beside one that had not ended, and over a second field', () => {
+        const e = editor(filter({ senders: [address('b@c.example'), ended] }));
+        e.does({ type: 'field', row: first(e), field: 'to_cc' });
+        e.does({ type: 'field', row: first(e), field: 'subject' });
+        e.type(e.card().rows[0], 'fatura');
+        const { senders } = later(e);
+        expect(senders).toHaveLength(2);
+        expect(senders).toEqual(expect.arrayContaining([ended, { ...address('b@c.example'), before: T }]));
+      });
+      it('under Except', () => {
+        const base = filter({ senders: [domain('firma.example')], except: { senders: [ended], rows: [] } });
+        const e = editor(base);
+        e.does({ type: 'field', row: e.draft.except[0]?.key ?? '', field: 'subject' });
+        e.type(e.draft.except[0], 'fatura');
+        const d = later(e);
+        expect(d.except).toEqual({ senders: [ended], rows: [{ id: d.except.rows[0]?.id, after: T, ...words }] });
+      });
+      it('its card stands with another row', () => {
+        const e = editor(list);
+        e.row('subject');
+        e.type(e.card().rows[1], 'fatura');
+        e.does({ type: 'drop', row: first(e) });
+        expect(later(e).senders).toEqual([ended]);
+        e.does({ type: 'dropCard', card: e.card().key });
+        expect(e.is()).toEqual(EMPTY_DEFINITION);
+      });
+      it('after a question about another condition was answered', () => {
+        const e = editor(filter({ senders: [ended], except: { senders: [{ ...address('b@c.example'), before }], rows: [] } }));
+        e.does({ type: 'field', row: first(e), field: 'subject' });
+        e.type(e.card().rows[0], 'fatura');
+        e.does({ type: 'field', row: e.draft.except[0]?.key ?? '', field: 'subject' });
+        e.type(e.draft.except[0], 'davet');
+        const all = e.is();
+        e.does({ type: 'replace', draft: redraft(e.draft, { ...all, senders: [address('yeni@baska.example')] }) });
+        const d = later(e);
+        expect(d.senders).toEqual([ended, { ...address('yeni@baska.example'), after: T }]);
+        expect(d.except.senders).toEqual([{ ...address('b@c.example'), before }]);
+      });
+      it('but one whose value was removed first goes for good', () => {
+        for (const field of ['subject', 'to_cc'] as const) {
+          const e = editor(list);
+          if (field === 'to_cc') e.does({ type: 'field', row: first(e), field });
+          e.does({ type: 'remove', row: first(e), index: 0 });
+          e.does({ type: 'field', row: first(e), field: 'subject' });
+          e.type(e.card().rows[0], 'fatura');
+          expect(later(e).senders, field).toEqual([]);
+        }
+      });
+      it('and so does one whose row was removed after the change', () => {
+        const e = editor(filter({ senders: [ended], cards: [{ id: id(9), rows }] }));
+        const row = e.card(1).rows[0]?.key ?? '';
+        e.does({ type: 'field', row, field: 'subject' });
+        e.does({ type: 'drop', row });
+        expect(later(e)).toEqual(filter({ cards: [{ id: id(9), rows }] }));
+      });
     });
     it('but a card that is removed goes for good', () => {
       const e = editor(filter({ senders: [address(S)], cards: [{ id: id(9), before, rows }] }));

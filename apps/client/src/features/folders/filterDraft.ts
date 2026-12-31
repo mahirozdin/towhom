@@ -4,7 +4,7 @@
 // joins it, and a card that loses its other rows goes back to the list. So no `sender_only_card` leaves this file.
 // "Also apply to earlier mail" off: before T the filter says what it said, from T on what stands here (P25.01 "Dates"): a new
 // entry starts at T, one that is gone or changed ends there. An entry that had ended before goes for good when it is removed; when it
-// is changed it stays, because it says nothing about new mail.
+// is changed it stays, because it says nothing about new mail. A sender of a list has no ID, so its row remembers it (`held`).
 // No clock: the times come from the caller.
 import { newDraftId } from '../../composer/draftId';
 import { allRecipients } from '../../composer/recipients';
@@ -30,6 +30,8 @@ export interface DraftRow {
   /** The ID of a row under "Except". */
   readonly id: string;
   readonly window: Window;
+  /** Senders of a saved list that this row stood for and whose value was not removed: changed while the row or its card stands. */
+  readonly held?: readonly SenderEntry[];
 }
 /** Rows joined by "and". */
 export interface DraftCard {
@@ -49,6 +51,7 @@ export interface FilterDraft {
 }
 
 const ALWAYS: Window = {};
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 const hasSenders = (field: FilterField) => field === 'from' || field === 'to_cc';
 const isList = (card: DraftCard) => card.rows.every((r) => r.field === 'from');
 export const isFilled = (r: DraftRow) => (hasSenders(r.field) ? r.senders.length > 0 : r.field === 'size' ? r.bytes !== null : r.field === 'has_attachment' || r.texts.length > 0);
@@ -79,13 +82,37 @@ export const isBlank = (d: FilterDraft) => d.cards.length === 1 && d.cards[0]?.r
 
 /** The filter as it stands in the editor: the cards, then the sender list, as the sentence has them. Only for one that is `editable`: what is not known here would be lost. */
 export function draftOf(definition: FolderDefinition, base: FolderDefinition = definition, newId: () => string = newDraftId): FilterDraft {
-  const list = definition.senders.length === 0 ? [] : [{ ...blank(newId()), rows: [row('from', newId(), { senders: definition.senders })] }];
-  const cards = [...definition.cards.map((c): DraftCard => ({ key: c.id, id: c.id, window: timeOf(c), rows: c.rows.map((r, i) => read(r, `${c.id}/${i}`, ALWAYS)) })), ...list];
+  const heldIn = (was: readonly SenderEntry[], now: readonly SenderEntry[]) => was.filter((e) => now.some((o) => same(o, e)));
+  // edits that were saved before have no rows: a sender in a condition the base does not have is taken for the one of its list
+  const named = (r: DraftRow, was: readonly SenderEntry[]): DraftRow => ({ ...r, held: was.filter((e) => r.senders.some((o) => sameSender(o, e))) });
+  const list = definition.senders.length === 0 ? [] : [{ ...blank(newId()), rows: [row('from', newId(), { senders: definition.senders, held: heldIn(base.senders, definition.senders) })] }];
+  const cards = [...definition.cards.map((c): DraftCard => {
+    const isNew = !base.cards.some((o) => o.id === c.id);
+    return { key: c.id, id: c.id, window: timeOf(c), rows: c.rows.map((r, i) => read(r, `${c.id}/${i}`, ALWAYS)).map((r) => (isNew ? named(r, base.senders) : r)) };
+  }), ...list];
   const { senders, rows } = definition.except;
   return {
     base, earlier: true,
     cards: cards.length > 0 ? cards : [blank(newId())],
-    except: [...(senders.length > 0 ? [row('from', newId(), { senders })] : []), ...rows.map((r) => read(r, r.id, timeOf(r)))],
+    except: [
+      ...(senders.length > 0 ? [row('from', newId(), { senders, held: heldIn(base.except.senders, senders) })] : []),
+      ...rows.map((r) => read(r, r.id, timeOf(r))).map((r) => (base.except.rows.some((o) => o.id === r.id) ? r : named(r, base.except.senders))),
+    ],
+  };
+}
+
+const withHeld = (r: DraftRow, more: readonly SenderEntry[] = []): DraftRow => (more.length === 0 ? r : { ...r, held: [...(r.held ?? []), ...more.filter((e) => !r.held?.includes(e))] });
+const heldOf = (rows: readonly DraftRow[]) => rows.flatMap((r) => r.held ?? []);
+/** Senders the first row of a card stands for as well. */
+const holding = (c: DraftCard, more: readonly SenderEntry[]): DraftCard => ({ ...c, rows: c.rows.map((r, i) => (i === 0 ? withHeld(r, more) : r)) });
+
+/** The draft with another definition in its place: cards and rows that are in both still stand for the same senders. */
+export function redraft(d: FilterDraft, definition: FolderDefinition): FilterDraft {
+  const next = draftOf(definition, d.base);
+  return {
+    ...next,
+    cards: next.cards.map((c) => holding(c, heldOf(d.cards.find((o) => o.id === c.id)?.rows ?? []))),
+    except: next.except.map((r) => withHeld(r, d.except.find((o) => o.id === r.id)?.held)),
   };
 }
 
@@ -148,10 +175,8 @@ function cardsOf(card: DraftCard, rows: readonly DraftRow[], newId: () => string
   });
 }
 
-const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
-
-/** The entries of a list with only their future changed at `t`. `moved`: senders that stand in another kind of condition now, so they were not removed. */
-function sendersFrom(t: string, was: readonly SenderEntry[], now: readonly SenderEntry[], moved: readonly Sender[]): SenderEntry[] {
+/** The entries of a list with only their future changed at `t`. `held`: those that were not removed. */
+function sendersFrom(t: string, was: readonly SenderEntry[], now: readonly SenderEntry[], held: readonly SenderEntry[]): SenderEntry[] {
   const [past, future]: [Window, Window] = [{ before: t }, { after: t }];
   const cut = (e: SenderEntry, w: Window) => {
     const time = both(e, w);
@@ -161,7 +186,7 @@ function sendersFrom(t: string, was: readonly SenderEntry[], now: readonly Sende
     ...was.flatMap((e) => {
       if (now.some((o) => same(o, e))) return [e];
       const ended = e.before !== undefined && e.before <= t;
-      return ended && !now.some((o) => sameSender(o, e) && overlaps(o, e)) && !moved.some((o) => sameSender(o, e)) ? [] : cut(e, past);
+      return ended && !now.some((o) => sameSender(o, e) && overlaps(o, e)) && !held.some((o) => same(o, e)) ? [] : cut(e, past);
     }),
     ...now.flatMap((e) => (was.some((o) => same(o, e)) ? [] : cut(e, future))),
   ];
@@ -214,15 +239,11 @@ export function definitionOf(d: FilterDraft, now: string, newId: () => string = 
   const t = wholeSecond(now);
   const keptCards = new Set(d.cards.map((c) => c.id));
   const keptRows = new Set(d.except.map((r) => r.id));
-  // the sender list that got a second field, or asks for "To or Cc" now
-  const movedOf = (list: readonly DraftRow[]) => list.filter((r) => hasSenders(r.field)).flatMap((r) => r.senders);
-  const moved = movedOf(d.cards.filter((c) => !isList(c) && !d.base.cards.some((o) => o.id === c.id)).flatMap((c) => c.rows));
-  const movedOut = movedOf(d.except.filter((r) => r.field !== 'from' && !d.base.except.rows.some((o) => o.id === r.id)));
   return {
     version: 1,
-    senders: sendersFrom(t, d.base.senders, senders, moved),
+    senders: sendersFrom(t, d.base.senders, senders, heldOf(d.cards.flatMap((c) => c.rows))),
     cards: entriesFrom(t, d.base.cards, cards, keptCards, newId),
-    except: { senders: sendersFrom(t, d.base.except.senders, out, movedOut), rows: entriesFrom(t, d.base.except.rows, rows, keptRows, newId) },
+    except: { senders: sendersFrom(t, d.base.except.senders, out, heldOf(d.except)), rows: entriesFrom(t, d.base.except.rows, rows, keptRows, newId) },
   };
 }
 
@@ -354,6 +375,16 @@ export type DraftAction =
 /** A value that was in this place when the session began comes back as it was, with its time. */
 const entryOf = (base: readonly SenderEntry[], s: Sender): SenderEntry => base.find((e) => sameSender(e, s) && e.before === undefined) ?? plain(s);
 
+/** Without one value. Its sender is held no more, unless the row still names it. */
+function without(r: DraftRow, index: number): DraftRow {
+  if (!hasSenders(r.field)) return { ...r, texts: r.texts.toSpliced(index, 1) };
+  const gone = r.senders[index];
+  const senders = r.senders.toSpliced(index, 1);
+  if (!gone) return r;
+  const named = senders.some((o) => sameSender(o, gone));
+  return { ...r, senders, held: (r.held ?? []).filter((e) => !same(e, gone) && (named || !sameSender(e, gone))) };
+}
+
 export function changeDraft(d: FilterDraft, a: DraftAction): FilterDraft {
   if (a.type === 'replace') return a.draft;
   if (a.type === 'earlier') return { ...d, earlier: a.on };
@@ -371,27 +402,30 @@ export function changeDraft(d: FilterDraft, a: DraftAction): FilterDraft {
         texts: [...r.texts, ...(a.texts ?? []).filter((t) => !r.texts.includes(t))],
       }));
     case 'remove':
-      return withRow(a.row, (r) => ({ ...r, senders: hasSenders(r.field) ? r.senders.toSpliced(a.index, 1) : r.senders, texts: hasSenders(r.field) ? r.texts : r.texts.toSpliced(a.index, 1) }));
+      return withRow(a.row, (r) => without(r, a.index));
     case 'attachment':
       return withRow(a.row, (r) => ({ ...r, attachment: a.is }));
     case 'size':
       return withRow(a.row, (r) => ({ ...r, bytes: a.bytes }));
     case 'field': // people stay when the row asks for other people
-      return withRow(a.row, (r) => ({ ...row(a.field, r.id, { key: r.key, window: a.field === 'from' ? ALWAYS : r.window }), senders: hasSenders(r.field) && hasSenders(a.field) ? r.senders.map(plain) : [] }));
+      return withRow(a.row, (r) => ({ ...row(a.field, r.id, { key: r.key, window: a.field === 'from' ? ALWAYS : r.window, held: r.held ?? [] }), senders: hasSenders(r.field) && hasSenders(a.field) ? r.senders.map(plain) : [] }));
     case 'row':
       return a.card === null ? { ...d, except: [...d.except, row(a.field, a.id)] }
         : { ...d, cards: d.cards.map((c) => (c.key === a.card ? { ...c, rows: [...c.rows, row(a.field, a.id)] } : c)) };
     case 'card':
-      return { ...d, cards: [...(isBlank(d) ? [] : d.cards), { key: a.id, id: a.id, window: ALWAYS, rows: [row(a.field, `${a.id}/0`)] }] };
-    case 'drop':
-      return withRow(a.row, () => null);
+      return { ...d, cards: [...(isBlank(d) ? [] : d.cards), { key: a.id, id: a.id, window: ALWAYS, rows: [row(a.field, `${a.id}/0`, isBlank(d) ? { held: heldOf(d.cards.flatMap((c) => c.rows)) } : {})] }] };
+    case 'drop': { // a card that stands without the row was changed
+      const card = d.cards.find((c) => c.rows.some((r) => r.key === a.row));
+      const left = withRow(a.row, () => null);
+      return { ...left, cards: left.cards.map((c) => (c.key === card?.key ? holding(c, heldOf(card.rows.filter((r) => r.key === a.row))) : c)) };
+    }
     case 'dropCard': {
       const cards = d.cards.filter((c) => c.key !== a.card);
       return { ...d, cards: cards.length > 0 ? cards : [blank()] };
     }
     case 'refuse': {
       const left = !a.listed ? d : {
-        ...d, cards: d.cards.map((c) => (isList(c) ? { ...c, rows: c.rows.map((r) => ({ ...r, senders: r.senders.filter((s) => !sameSender(s, a.sender)) })) } : c)),
+        ...d, cards: d.cards.map((c) => (isList(c) ? { ...c, rows: c.rows.map((r) => ({ ...r, senders: r.senders.filter((s) => !sameSender(s, a.sender)), held: (r.held ?? []).filter((s) => !sameSender(s, a.sender)) })) } : c)),
       };
       const kept = left.cards.map((c) => (isList(c) ? { ...c, rows: c.rows.filter(isFilled) } : c)).filter((c) => c.rows.length > 0);
       const next: FilterDraft = { ...left, cards: kept.length > 0 ? kept : [blank()] };
