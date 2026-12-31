@@ -91,6 +91,8 @@ const SCREENS: Screen[] = [
     await press(page, '[data-menu-item="subject"]');
     await value('teklif');
     await expect(page.locator('[data-action="folder-save"]')).toHaveText(/^Kaydet: \d+ girecek, \d+ çıkacak$/);
+    // on a phone all of it scrolls together: how far each new field scrolled depends on whether the matches under it were there already
+    if (phone) await page.locator('.value-input:focus').evaluate((el) => el.scrollIntoView({ block: 'center' }));
   } },
   // the page of a folder: its filter under the title and rows that say where else a message is, the editor in its place, empty, paused (P25.09)
   { name: 'folder', boxes: BOXES, folders: true, async show(page, phone) {
