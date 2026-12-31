@@ -245,7 +245,7 @@ export class DesignBackend {
 
 /** Signs in and waits for the list. The page needs the time zone, the language and reduced motion from its context. */
 export async function openDesign(page: Page, fake: DesignBackend, look: Record<string, unknown> = {}, signsIn = true): Promise<void> {
-  // the waits below may take longer than the 30 s of a test in playwright.config.ts: they decide, not that limit
+  // the waits below may take longer than the 60 s of a test in playwright.config.ts: they decide, not that limit
   test.setTimeout(Math.max(test.info().timeout, 90_000));
   await page.clock.setFixedTime(NOW);
   // no key of the tests reaches a notification, and nobody was asked about them
@@ -255,9 +255,17 @@ export async function openDesign(page: Page, fake: DesignBackend, look: Record<s
   await page.route((url) => url.pathname.startsWith('/api/'), fake.handle);
   await page.goto('/');
   if (!signsIn) return;
-  await page.locator('[data-action="signin-continue"]').click();
-  // the server's page sends the browser back by itself; a network change of the host can cancel that (network-change.ts)
-  await page.waitForURL((url) => !url.pathname.includes('/auth/authorize') && fake.session.authorize !== null, { timeout: 5_000 }).catch(() => page.goto(fake.session.callback()));
+  // the server's page sends the browser back by itself, however long that takes; the address it comes back to works once
+  const start = page.locator('[data-action="signin-continue"]');
+  for (let tries = 1; ; tries++) {
+    const back = page.waitForEvent('framenavigated', { predicate: (f) => f === page.mainFrame() && new URL(f.url()).pathname === '/auth/callback', timeout: 30_000 });
+    await start.click();
+    await back;
+    // signed in, or asked again: a page that was loaded again after a network change (network-change.ts) lost its sign-in
+    const signedIn = page.locator('[data-session="signed-in"]');
+    await expect(signedIn.or(start)).toBeVisible({ timeout: 45_000 });
+    if (await signedIn.isVisible() || tries === 3) break;
+  }
   if (fake.boxes.length === 0) return;
   // a mailbox is called by its provider until its address was read; where the boxes stand beside the list, each has to be there
   const named = async () => {

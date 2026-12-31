@@ -19,7 +19,9 @@ export default defineConfig({
   forbidOnly: true,
   retries: 0,
   workers: 1,
+  // both are for a test that hangs: the lanes of verify:smoke and other projects share the processors (P24 review r2)
   timeout: 60_000,
+  expect: { timeout: 15_000 },
   reporter: 'line',
   outputDir: process.env.SMOKE_OUTPUT_DIR ?? 'test-results',
   use: {
