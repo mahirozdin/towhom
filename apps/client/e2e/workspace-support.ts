@@ -32,7 +32,8 @@ export async function open(page: Page, url: string): Promise<string[]> {
   page.on('pageerror', (e) => errors.push(e.message));
   await page.goto(url);
   await expect(page.locator('#app-root')).toHaveAttribute('data-seeded', 'true', { timeout: 20_000 });
-  await expect(page.locator('.inbox-row').first()).toBeVisible();
+  // the first rows take under half a second; a machine out of memory once stood still for more than 15 s here (P25 review r2)
+  await expect(page.locator('.inbox-row').first()).toBeVisible({ timeout: 45_000 });
   return errors;
 }
 

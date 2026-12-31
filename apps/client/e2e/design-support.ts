@@ -306,6 +306,9 @@ export async function settled(page: Page, fake: DesignBackend): Promise<void> {
         if (d['pending'] === 'true' || d['unread'] !== String(server.unread[d['messageId'] ?? ''])) open.push(`row ${d['messageId'] ?? ''}`);
       }
       for (const el of all('.tree-item[data-view="all"]')) if (count(el) !== server.inboxes) open.push('the count of all inboxes');
+      // the foot of the boxes stands alone on a phone, where the status of the list is not on screen
+      for (const el of all('[data-sync-foot]')) if (['loading', 'syncing'].includes(el.dataset['level'] ?? '')) open.push('the foot of the boxes');
+      if (all('.folder-scan').length > 0) open.push('a scan for the folders');
       for (const el of all('[data-sync-status]')) if (['loading', 'syncing'].includes(el.dataset['syncStatus'] ?? '')) open.push('a sync');
       return open;
     }, { unread, inboxes });

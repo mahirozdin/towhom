@@ -11,7 +11,7 @@
 import { expect, type Page } from '@playwright/test';
 import { BOXES, DesignBackend, EIGHT_FOLDERS, LONG_BOXES, LONG_FOLDERS, TIME_ZONE, openDesign } from './design-support';
 import { walk } from './design-walk';
-import { test } from './network-change';
+import { ownReloadsEnded, ridesOutNetworkChange, test } from './network-change';
 
 const WIDTHS = [360, 390, 639, 640, 800, 1023, 1024, 1279, 1280, 1440];
 
@@ -106,7 +106,7 @@ for (const [what, locale, dir, textScale, widths] of LOOKS) {
 for (const [what, locale, dir] of [['EN', 'en-GB', 'ltr'], ['TR', 'tr-TR', 'ltr'], ['TR, right to left', 'tr-TR', 'rtl']] as const) {
   test(`the question after a move, text size 2, ${what}`, async ({ browser }) => {
     test.setTimeout(120_000);
-    const page = await browser.newPage({ locale, timezoneId: TIME_ZONE, reducedMotion: 'reduce', viewport: { width: 1024, height: 900 } });
+    const page = ridesOutNetworkChange(await browser.newPage({ locale, timezoneId: TIME_ZONE, reducedMotion: 'reduce', viewport: { width: 1024, height: 900 } }));
     const fake = new DesignBackend(LONG_BOXES(), true).withFolders(LONG_FOLDERS().map((f) => (f.folder_id === 'uf-long' ? { ...f, definition: JSON.stringify({ version: 1, senders: [], cards: [], except: { senders: [], rows: [] } }), pin_position: undefined } : f)) as ReturnType<typeof LONG_FOLDERS>);
     await openDesign(page, fake, { v: 1, textScale: 2 });
     await page.evaluate((d) => { document.documentElement.dir = d; }, dir);
@@ -136,6 +136,7 @@ for (const [what, locale, dir] of [['EN', 'en-GB', 'ltr'], ['TR', 'tr-TR', 'ltr'
       await expect(page.locator('.move-question')).toHaveCount(0);
       fake.online = true;
     }
+    expect(await ownReloadsEnded(page)).toEqual([]);
     await page.close();
   });
 }
@@ -144,18 +145,30 @@ for (const [what, locale, dir] of [['EN', 'en-GB', 'ltr'], ['TR', 'tr-TR', 'ltr'
 for (const [what, locale, dir, textScale] of [['EN', 'en-GB', 'ltr', 1], ['TR', 'tr-TR', 'ltr', 1], ['EN, right to left', 'en-GB', 'rtl', 1], ['TR, text size 2', 'tr-TR', 'ltr', 2], ['TR, right to left, text size 2', 'tr-TR', 'rtl', 2]] as const) {
   test(`the strip with eight pinned folders, ${what}`, async ({ browser }) => {
     test.setTimeout(90_000);
-    const page = await browser.newPage({ locale, timezoneId: TIME_ZONE, reducedMotion: 'reduce', viewport: { width: 1440, height: 900 } });
+    const page = ridesOutNetworkChange(await browser.newPage({ locale, timezoneId: TIME_ZONE, reducedMotion: 'reduce', viewport: { width: 1440, height: 900 } }));
     await openDesign(page, new DesignBackend(BOXES()).withFolders(EIGHT_FOLDERS()), textScale === 1 ? {} : { v: 1, textScale });
     await page.evaluate((d) => { document.documentElement.dir = d; }, dir);
     // the heading of the provider folders is too wide for the sidebar at 1024 px with text size 2, with and without a strip
     const wrong = async () => (await faults(page)).filter((x) => textScale === 1 || !x.includes('.tree-fold'));
     const all = ['primary', ...EIGHT_FOLDERS().map((f) => f.folder_id)];
     const shown = () => page.locator('.strip-items > li:not([hidden]) > button').evaluateAll((x) => x.map((b) => (b as HTMLElement).dataset['strip'] ?? ''));
+    // the strip measures its items a moment after a resize or a new number: read before, the row is the one of the last width
+    const laidOut = () => page.evaluate(async () => {
+      const row = () => [...document.querySelectorAll<HTMLElement>('.strip-items > li')].map((x) => (x.hidden ? '-' : '+')).join('');
+      for (let was = '', same = 0; same < 5;) {
+        await new Promise((done) => { requestAnimationFrame(() => setTimeout(done)); });
+        const now = row();
+        same = now === was ? same + 1 : 0;
+        was = now;
+      }
+    });
+    for (const [id, n] of [['uf-1', '3'], ['uf-4', '1'], ['uf-8', '1']]) await expect(page.locator(`[data-strip="${id}"] .strip-count`)).toHaveText(n as string); // all mail was tested
     const last = page.locator('[data-strip="uf-8"]');
     for (const width of [1440, 1280, 1024, 800, 640]) {
       await page.setViewportSize({ width, height: 900 });
       await page.locator('.folder-strip [data-strip="primary"]').click();
       await expect(page.locator('.workspace')).toHaveAttribute('data-selection', 'view:primary');
+      await laidOut();
       expect(await wrong(), `${width}`).toEqual([]);
       const row = await shown();
       expect(row, `${width}`).toEqual(all.slice(0, row.length));
@@ -172,6 +185,7 @@ for (const [what, locale, dir, textScale] of [['EN', 'en-GB', 'ltr', 1], ['TR', 
       await page.keyboard.press('9');
       await expect(last).toBeVisible();
       await expect(last).toHaveAttribute('aria-current', 'page');
+      await laidOut();
       const open = await shown();
       expect(open.at(-1), `${width}`).toBe('uf-8');
       expect(open.slice(0, -1), `${width}`).toEqual(all.slice(0, open.length - 1));
@@ -183,7 +197,9 @@ for (const [what, locale, dir, textScale] of [['EN', 'en-GB', 'ltr', 1], ['TR', 
     }
     // an item with the focus that no longer fits hands it to the button it went behind
     await page.keyboard.press('1');
+    await expect(page.locator('[data-strip="primary"]')).toHaveAttribute('aria-current', 'page');
     await page.setViewportSize({ width: 1440, height: 900 });
+    await laidOut();
     const wide = await shown();
     await page.locator(`[data-strip="${wide.at(-1) ?? ''}"]`).focus();
     await page.setViewportSize({ width: 640, height: 900 });
@@ -215,6 +231,7 @@ for (const [what, locale, dir, textScale] of [['EN', 'en-GB', 'ltr', 1], ['TR', 
       await page.locator('[data-strip="uf-8"]').click();
       await within('uf-8');
     }
+    expect(await ownReloadsEnded(page)).toEqual([]);
     await page.close();
   });
 }
@@ -247,7 +264,7 @@ test('the strip: no other item moves when a folder is opened, or when its number
 
 test('the times of Send later stand on one line beside their dates, English and Turkish', async ({ browser }) => {
   for (const [locale, width] of [['en-GB', 1440], ['tr-TR', 1440], ['tr-TR', 800]] as const) {
-    const page = await browser.newPage({ locale, timezoneId: TIME_ZONE, reducedMotion: 'reduce', viewport: { width, height: 900 } });
+    const page = ridesOutNetworkChange(await browser.newPage({ locale, timezoneId: TIME_ZONE, reducedMotion: 'reduce', viewport: { width, height: 900 } }));
     await openDesign(page, new DesignBackend());
     await page.locator('[data-action="compose"]').filter({ visible: true }).first().click();
     await page.locator('[data-action="schedule-open"]').click();
@@ -255,6 +272,7 @@ test('the times of Send later stand on one line beside their dates, English and 
     expect(lines.length, locale).toBeGreaterThan(2);
     for (const n of lines) expect(n, `${locale} at ${width}`).toBeLessThan(1.5);
     expect(await faults(page)).toEqual([]);
+    expect(await ownReloadsEnded(page)).toEqual([]);
     await page.close();
   }
 });

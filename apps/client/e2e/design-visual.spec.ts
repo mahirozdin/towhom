@@ -64,6 +64,7 @@ const SCREENS: Screen[] = [
   // the editor of a filter: a new folder with its first suggestion, and one that is there with every part of a filter (P25.08)
   { name: 'folder-new', boxes: BOXES, folders: true, async show(page, phone) {
     if (phone) await press(page, '.list-bar [data-action="boxes"]');
+    await expect(page.locator('[data-user-folder="uf-1"] .tree-count')).toHaveText('3'); // all mail was tested
     await press(page, '[data-action="folder-new"]');
     await page.locator('#folder-name').fill('Liman');
     await page.locator('.folder-suggestion', { has: page.locator('[data-suggestion="domain"]') }).click();

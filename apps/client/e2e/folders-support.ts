@@ -516,7 +516,8 @@ export const SCENARIOS: Scenario[] = [
           await page.locator(`.folder-editor [data-action="${add}"]`).last().click();
           const menu = await page.locator('.folder-editor .menu').boundingBox();
           expect((menu?.x ?? -1) >= 0 && (menu?.x ?? 0) + (menu?.width ?? 0) <= width, `${at} ${add}`).toBe(true);
-          await page.locator(`.folder-editor [data-menu-item="${field}"]`).click();
+          // by the keyboard: the preview of the last condition may still move the menu between press and release of a mouse
+          await page.locator(`.folder-editor [data-menu-item="${field}"]`).press('Enter');
           await expect(page.locator('.folder-editor .value-input:focus')).toBeVisible();
           await page.keyboard.type(field === 'subject' ? 'Donaudampfschifffahrtsgesellschaftskapitän' : `${'uzun-bir-ad'.repeat(5)}@firma.example`);
           await page.keyboard.press('Enter');
