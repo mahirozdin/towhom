@@ -60,7 +60,7 @@ import {
   type FolderFilter, type FolderScanProgress, type HiddenMail, type InUserFolders, type MailPlace, type MailSpot, type PreviewChunk, type PreviewRow, type ScanChunk, type UserFolderQuery, PREVIEW_ROWS, asksForAttachments, filterChangedTx, folderFilter,
   PLACED, foldersOfMail, foldersOfMessage, foldersOfMessages, foldersOfPage, hasFilter, mailArrives, messagesInFolder, nextScanStep, previewOf, previewStep, scanProgress, unreadByFolder, userFolderPage, writeMatchesTx, writeScanStepTx,
 } from './folderMembers';
-import { type SenderMailAnswer, type SenderMailAsk, type SenderRow, type Writer, asksMore, asksToCc, countSender, mailOfSenders, releasable, writerOf, writers } from './senderMail';
+import { type SenderMailAnswer, type SenderMailAsk, type SenderRow, type Writer, asksMore, alsoInPrimary, asksToCc, countSender, mailOfSenders, releasable, writerOf, writers } from './senderMail';
 import {
   type EnqueuedFolderOp, type FolderOp, type FolderOpOutcome, type FolderOpState, type Folders, type QueuedFolderOp, type SealedOp, type UndoneMessages, type UserFolderView,
   type FolderPatch,
@@ -1555,7 +1555,7 @@ export class LocalStore {
       };
       const more = filters.some(asksMore);
       const toCc = filters.some(asksToCc);
-      const rows = await Promise.all(all.map(async ([writer, rid, mid, account, received, size, attachments, placed, folder, matches]): Promise<SenderRow> => {
+      const rows = await Promise.all(all.map(async ([writer, rid, mid, account, received, size, attachments, placed, folder, matches, inbox, pinned]): Promise<SenderRow> => {
         const [id, messageId, own] = [Number(rid), String(mid), found.get(Number(writer)) as Writer];
         const mail = more ? await envelope(id, messageId) : null;
         // who wrote it is read once for all of their mail
@@ -1565,6 +1565,7 @@ export class LocalStore {
         }), from: own.from };
         return {
           writer: own.sender, messageId, receivedAt: String(received), placed: Number(placed) === 1, folder: folder === null ? null : String(folder), inSource: Number(matches) === 1,
+          inbox: Number(inbox) === 1, pinned: JSON.parse(String(pinned)) as string[],
           takes: (d) => evaluate(d, facts).in,
         };
       }));
@@ -1576,7 +1577,7 @@ export class LocalStore {
           return { messageId, subject: (await envelope(Number(row?.[1]), messageId))?.subject ?? '', receivedAt: String(row?.[4]) };
         })) };
       }));
-      return { senders, partial: mailArrives(this.db, false) };
+      return { senders, inPrimary: alsoInPrimary(ask, rows, releases), partial: mailArrives(this.db, false) };
     });
   }
 

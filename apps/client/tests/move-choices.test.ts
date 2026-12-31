@@ -4,7 +4,7 @@
 // (`apply`), and `evaluate` says which folders take a message. In the filters: S = ayse@, M = mehmet@firma.example.
 import { describe, expect, it } from 'vitest';
 import {
-  type Answer, type Choices, MAX_ASKED_SENDERS, type MoveScene, alsoIn, changesOf, chosenOf, choicesOf, messagesOf, questionsOf, resultText,
+  type Answer, type Choices, MAX_ASKED_SENDERS, type MoveScene, alsoIn, changesOf, chosenOf, choicesOf, messagesOf, questionsOf, resultText, showsInPrimary, takenOut,
 } from '../src/features/folders/moveChoices';
 import { type MessageKey, translate } from '../src/i18n';
 import '../src/i18n/all';
@@ -35,7 +35,7 @@ const need = (s: MoveScene): Choices => {
   return c;
 };
 /** The folders after the answer; `state.at(who, when)`: which take a message of `who`, and `text` what the panel says. */
-function decide(s: MoveScene, over: Partial<Answer> = {}, release: readonly string[] = []) {
+function decide(s: MoveScene, over: Partial<Answer> = {}, release: readonly string[] = [], mail: Partial<Parameters<typeof resultText>[4]> = {}) {
   const c = need(s);
   const a = answer(c, over);
   const changes = changesOf(s, c, a, () => release);
@@ -45,7 +45,7 @@ function decide(s: MoveScene, over: Partial<Answer> = {}, release: readonly stri
   };
   const r = apply(start, { id: 'o', changes });
   if (r.refused !== undefined) throw new Error(r.refused);
-  const say = (locale: 'en' | 'tr') => resultText((key: MessageKey, params) => translate(locale, key, params), s, c, a, { messages: 47, partial: false });
+  const say = (locale: 'en' | 'tr') => resultText((key: MessageKey, params) => translate(locale, key, params), s, c, a, { messages: 47, partial: false, inPrimary: 0, pinLate: false, ...mail });
   return {
     changes, placements: r.state.placements, pins: r.state.pins.map((p) => p.folder), text: say('en'), turkish: say('tr'),
     senders: (id: string) => r.state.folders.get(id)?.definition.senders.map((x) => x.value), except: (id: string) => r.state.folders.get(id)?.definition.except.senders.map((x) => x.value),
@@ -143,6 +143,56 @@ describe('what a lasting move writes, and what the panel says of it', () => {
   });
 });
 
+describe('a target that is not pinned: what the panel says of Primary (P26.15)', () => {
+  const B = own('B', {}, { pinPosition: null });
+  const two = { inPrimary: 2 };
+  const said = (s: MoveScene, over: Partial<Answer> = {}) => showsInPrimary(s, chosenOf(need(s), answer(need(s), over)), answer(need(s), over));
+  it('2, 3: no "messages moved"; how many earlier ones also show in Primary, one, and none', () => {
+    const s = scene([B]);
+    expect(said(s)).toBe(true);
+    expect(decide(s, {}, [], two).text).toBe(`Mail from ${S} now goes to B. 2 earlier messages and new mail also show in Primary.`);
+    expect(decide(s, {}, [], two).turkish).toBe(`${S} adresinden gelenler artık B klasörüne düşer. Önceki 2 ileti ve yeni gelenler Birincil'de de görünür.`);
+    expect(decide(s, {}, [], { inPrimary: 1 }).text).toBe(`Mail from ${S} now goes to B. 1 earlier message and new mail also show in Primary.`);
+    expect(decide(s).text).toBe(`Mail from ${S} now goes to B. New mail also shows in Primary.`);
+    expect(decide(s).turkish).toBe(`${S} adresinden gelenler artık B klasörüne düşer. Yeni gelenler Birincil'de de görünür.`);
+  });
+  it('4: with the pin the text stays as it was; when the pin came too late neither the number moved nor Primary is in it', () => {
+    expect(decide(scene([B]), { pin: true }, [], two).text).toBe(`47 messages moved. Mail from ${S} now goes to B.`);
+    expect(decide(scene([B]), { pin: true }, [], { ...two, pinLate: true }).text).toBe(`Mail from ${S} now goes to B.`);
+  });
+  it('5: only new mail', () => {
+    expect(decide(scene([B]), { earlier: false }, [], two).text).toBe('Only new mail goes to B. Earlier mail stayed where it was. New mail also shows in Primary.');
+    expect(decide(scene([own('B')]), { earlier: false }).text).toBe('Only new mail goes to B. Earlier mail stayed where it was.');
+  });
+  it('6: from a pinned A', () => {
+    const s = scene([own('A', { senders: [S] }), B], { source: 'A' });
+    expect(decide(s, {}, [], two).text).toBe(`Mail from ${S} now goes to B, not A. 2 earlier messages and new mail also show in Primary.`);
+  });
+  it('7: a pinned C that lists S and stays unticked gets the new mail, so nothing is said of Primary; ticked, not pinned, paused, or with less than all of S it is', () => {
+    const s = scene([B, own('C', { senders: [S] })]);
+    expect([said(s), decide(s, {}, [], two).text]).toEqual([false, `Mail from ${S} now goes to B.`]);
+    expect(decide(s, { earlier: false }).text).toBe('Only new mail goes to B. Earlier mail stayed where it was.');
+    const out = { notes: new Set([`C ${S}`]) };
+    expect([said(s, out), takenOut(s, [one(S) as { kind: 'address'; value: string }], out)]).toEqual([true, [{ folder: 'C', sender: one(S) }]]);
+    const invoices = [{ field: 'from', any: [one(S)] }, { field: 'subject', any: ['fatura'] }];
+    for (const c of [own('C', { senders: [S] }, { pinPosition: null }), own('C', { senders: [S] }, { pausedAt: BEFORE }), own('C', { card: invoices })]) expect(said(scene([B, c]))).toBe(true);
+    // C has one of two senders, or one of the domain: mail of the others comes to Primary
+    expect(said(scene([B, own('C', { senders: [S] })], { from: [S, M] }))).toBe(true);
+    expect(said(s, { kind: 'domain' })).toBe(true);
+    expect(said(scene([B, own('C', { senders: ['firma.example'] })]), { kind: 'domain' })).toBe(false);
+  });
+  it('8: three senders and a domain have one number; "At least" begins the sentence with a capital', () => {
+    const s = scene([B], { from: [S, M, 'can@baska.example'] });
+    expect(decide(s, {}, [], { ...two, partial: true }).text).toBe('Mail from these 3 senders now goes to B. At least 2 earlier messages and new mail also show in Primary.');
+    expect(decide(s, {}, [], { ...two, partial: true }).turkish).toBe("Bu 3 göndericiden gelenler artık B klasörüne düşer. Önceki en az 2 ileti ve yeni gelenler Birincil'de de görünür.");
+    expect(decide(scene([B]), { kind: 'domain' }, [], two).text).toBe('Mail from firma.example now goes to B. 2 earlier messages and new mail also show in Primary.');
+  });
+  it('to Primary, and to a folder that is pinned, there is nothing to say', () => {
+    expect(said(scene([own('A', { senders: [S] })], { source: 'A', target: 'primary' }))).toBe(false);
+    expect(said(scene([own('B')]))).toBe(false);
+  });
+});
+
 describe('what is offered', () => {
   const domain = (...from: (string | null)[]) => {
     const c = choicesOf(scene([own('B')], { from }));
@@ -200,6 +250,18 @@ describe('what is offered', () => {
     expect(next([own('C', { senders: [S] }, { pinPosition: null })])).toBe('primary');
     expect(next([own('C', { senders: [S] })])).toBe('C');
     expect(next([own('C', { senders: [S] }), own('D', { senders: [S] })])).toBeNull();
+    // P26.15, rows 10 and 11: a pinned folder that takes only some of S is not named; its list decides, and the folder it came from is
+    const some = [{ field: 'from', any: [one(S)] }, { field: 'subject', any: ['fatura'] }];
+    expect(next([own('C', { card: some })])).toBe('primary');
+    expect(next([own('A', { card: some })], 'A')).toBe('A');
+    expect(next([own('C', { senders: ['firma.example'] })])).toBe('C');
+    expect(next([own('C', { senders: ['firma.example'], out: [S] })])).toBe('primary');
+    const held = { ...JSON.parse(filter({ senders: [S] })) as object, except: { senders: [], rows: [{ id: CARD, field: 'subject', any: ['reklam'] }] } };
+    expect(next([{ ...own('C'), definition: JSON.stringify(held) }])).toBe('primary');
+    // an entry that ends takes only some, too; an exception that ended holds nothing back
+    const dated = (parts: object) => ({ ...own('C'), definition: JSON.stringify({ ...JSON.parse(filter()) as object, ...parts }) });
+    expect(next([dated({ senders: [{ ...one(S), before: '2027-01-05T00:00:00Z' }] })])).toBe('primary');
+    expect(next([dated({ senders: [one('firma.example')], except: { senders: [{ ...one(S), before: BEFORE }], rows: [] } })])).toBe('C');
   });
   it('more senders than one operation can hold are not asked about', () => {
     const from = Array.from({ length: MAX_ASKED_SENDERS + 1 }, (_, i) => `s${i}@firma${i}.example`);

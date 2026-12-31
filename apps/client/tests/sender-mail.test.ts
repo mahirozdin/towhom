@@ -17,12 +17,12 @@ const own = (id: string, position: number, definition = EMPTY): UserFolder => ({
 const iso = (i: number) => new Date(Date.parse('2026-12-01T10:00:00Z') + i * 60_000).toISOString().replace('.000Z', 'Z');
 
 /** `[from, folder at the provider, subject]`, a minute apart, the last one the newest; without a sender its headers are not there yet, and "a, b" is from both. */
-async function mail(all: Record<string, [string | null, string?, string?]>, definitions: { A?: string; B?: string; C?: string } = {}) {
+async function mail(all: Record<string, [string | null, string?, string?]>, definitions: { A?: string; B?: string; C?: string } = {}, unpinned = false) {
   const d = await device(new FakeFolderServer());
   await d.store.upsertAccount(account('a'));
   await d.store.upsertFolders('a', [folder('in', 'INBOX', 'inbox'), folder('ar', 'Arşiv', 'archive'), folder('ju', 'Spam', 'junk'), folder('tr', 'Çöp', 'trash')]);
   await d.store.setCursor('a', 'c0', '2026-12-29T09:00:00Z');
-  await d.store.applyUserFolders([own('A', 1, definitions.A), own('B', 2, definitions.B), own('C', 3, definitions.C)]);
+  await d.store.applyUserFolders([own('A', 1, definitions.A), unpinned ? { ...own('B', 2, definitions.B), pin_position: undefined } as unknown as UserFolder : own('B', 2, definitions.B), own('C', 3, definitions.C)]);
   await d.store.upsertMessages('a', Object.entries(all).map(([id, [, at = 'in']], i) => message(id, iso(i), [at])));
   await d.store.putEnvelopes(Object.entries(all).flatMap(([id, [from, , subject = `Konu ${id}`]]) =>
     (from === null ? [] : [{ messageId: id, envelope: { sender: from, subject, snippet: '' }, participants: from.split(', ').map((address) => ({ role: 'from' as const, address })) }])));
@@ -32,7 +32,7 @@ async function mail(all: Record<string, [string | null, string?, string?]>, defi
   return {
     ...d,
     put: (to: string, ...ids: string[]) => d.store.enqueueFolderOp(operation(place(to, ...ids))),
-    ask: (senders: string[], over: { target?: string; source?: string | null; moved?: string[] } = {}) => d.store.senderMail({
+    ask: (senders: string[], over: Partial<Pick<SenderMailAsk, 'target' | 'source' | 'moved' | 'takenOut'>> = {}) => d.store.senderMail({
       target: 'B', source: null, moved: ['x'], ...over, questions: senders.map((s) => ({ sender: one(s), definition: over.target === 'primary' ? null : JSON.stringify(edit(into, [], [{ sender: one(s) }])) })),
     }),
   };
@@ -104,10 +104,55 @@ describe('senderMail', () => {
   // two were moved, so 998 more fit into the 1,000 of one operation; the server adds the lengths of the lists
   it.each([0, 500, 996, 997])('998 messages by hand in A, the one at place %i from both senders: all are let go, each once (P26.10)', (shared) => {
     const [a, b] = [one(S), one('can@baska.example')];
-    const row = (i: number, writer: Sender): SenderRow => ({ writer, messageId: `m${i}`, receivedAt: iso(-i), placed: true, folder: 'A', inSource: false, takes: () => true });
+    const row = (i: number, writer: Sender): SenderRow => ({ writer, messageId: `m${i}`, receivedAt: iso(-i), placed: true, folder: 'A', inSource: false, inbox: true, pinned: [], takes: () => true });
     const rows = Array.from({ length: 998 }, (_, i) => (i === shared ? [row(i, a), row(i, b)] : [row(i, i % 2 ? a : b)])).flat();
     const ask: SenderMailAsk = { target: 'B', source: 'A', moved: ['x', 'y'], questions: [a, b].map((sender) => ({ sender, definition: null })) };
     const released = ask.questions.flatMap((q) => countSender(q, ask, rows, releasable(ask, rows)).release);
     expect([released.length, new Set(released).size]).toEqual([998, 998]);
+  });
+
+  describe('how much earlier mail also shows in Primary while B is not pinned (P26.15)', () => {
+    const T = 'can@baska.example';
+    const inPrimary = async (d: Awaited<ReturnType<typeof mail>>) => (await d.store.listInbox({ view: 'primary' })).map((m) => m.messageId).sort();
+    it('3: two in the inbox, then one of them archived, then both; the moved one is none of them', async () => {
+      for (const [at1, at2, want] of [['in', 'in', 2], ['ar', 'in', 1], ['ar', 'ar', 0]] as const) {
+        const d = await mail({ m1: [S, at1], m2: [S, at2], o: [T], x: [S] }, {}, true);
+        await d.put('B', 'x');
+        expect(await d.ask([S])).toMatchObject({ inPrimary: want, partial: false, senders: [{ messages: 3 }] });
+      }
+    });
+    it('8: one number over all senders, a message of two of them once; a domain; "at least" while headers arrive', async () => {
+      const d = await mail({ m1: [S], both: [`${S}, ${T}`], m2: [T], m3: ['b@posta.firma.example'], w: [null], x: [S] }, {}, true);
+      await d.put('B', 'x');
+      expect(await d.ask([S, T])).toMatchObject({ inPrimary: 3, partial: true });
+      expect(await d.ask(['firma.example'])).toMatchObject({ inPrimary: 3, partial: true });
+    });
+    it('12: what was put by hand into Primary or into C is counted there and not here', async () => {
+      const d = await mail({ m1: [S], m2: [S], m3: [S], x: [S] }, {}, true);
+      await d.put('primary', 'm1');
+      await d.put('C', 'm2');
+      await d.put('B', 'x');
+      expect(await d.ask([S])).toMatchObject({ inPrimary: 1, senders: [{ messages: 2, elsewhere: 1, placed: 2 }] });
+    });
+    it('a pinned folder that matches keeps its own, unless it is the source or the sender is taken out of it', async () => {
+      const card = JSON.stringify({ version: 1, senders: [], cards: [{ id: '0193d3c2-7a10-7000-8000-00000000c001', rows: [{ field: 'subject', any: ['fatura'] }] }], except: { senders: [], rows: [] } });
+      const d = await mail({ m1: [S, 'in', 'Fatura 1'], m2: [S], x: [S] }, { A: filterOf(S), C: card }, true);
+      await d.put('B', 'x');
+      expect((await d.ask([S])).inPrimary).toBe(0); // A and C are pinned
+      expect((await d.ask([S], { source: 'A' })).inPrimary).toBe(1);
+      expect((await d.ask([S], { source: 'A', takenOut: [{ folder: 'C', sender: one(T) }] })).inPrimary).toBe(1);
+      expect((await d.ask([S], { source: 'A', takenOut: [{ folder: 'C', sender: one('firma.example') }] })).inPrimary).toBe(2);
+    });
+    it('the forecast is what Primary shows after the operation and the scan', async () => {
+      const d = await mail({ m1: [S], m2: [S], m3: [S, 'ar'], m4: [S], m5: [S], m6: [S], o: [T], x: [S] }, { A: filterOf(S) }, true);
+      await d.put('A', 'm1', 'x');
+      await d.put('primary', 'm4');
+      await d.put('C', 'm5');
+      const { inPrimary: forecast, senders } = await d.ask([S], { source: 'A' });
+      expect([forecast, senders[0]?.release]).toEqual([3, ['x', 'm1']]);
+      await d.store.enqueueFolderOp(operation(place('B', 'x'), { add: { folder: 'B', sender: one(S) } }, { close: { folder: 'A', sender: one(S), release: ['m1'] } }));
+      while ((await d.store.scanFolderChunk(100)).more);
+      expect(await inPrimary(d)).toEqual(['m1', 'm2', 'm4', 'm6', 'o']); // the three, m4 by hand, and another sender
+    });
   });
 });

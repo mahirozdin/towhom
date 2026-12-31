@@ -4,7 +4,7 @@
 // finds the sender through the index of the correspondents, so the envelopes of all other mail stay sealed. Nothing is written.
 import { type FolderDefinition, type Sender, covers, mailFacts, readFilter, senderOf } from './folderFilter';
 import { shownWhere } from './folderMembers';
-import { PLACE_COUNTS } from './importance';
+import { IN_PROVIDER_INBOX, PINNED_FOLDERS, PLACE_COUNTS } from './importance';
 import { asBytes, type SqlDb } from './sql';
 
 export interface SenderQuestion {
@@ -19,6 +19,8 @@ export interface SenderMailAsk {
   readonly questions: readonly SenderQuestion[];
   /** The messages that were moved: in no example. */
   readonly moved: readonly string[];
+  /** Folders beside the source that the answer takes a sender out of. */
+  readonly takenOut?: readonly { readonly folder: string; readonly sender: Sender }[];
 }
 export interface SenderMail {
   /** What the target holds of it then, the moved ones too; to Primary: what leaves the source, and what was moved. */
@@ -35,6 +37,8 @@ export interface SenderMail {
 export interface SenderMailAnswer {
   /** In the order of the questions. */
   readonly senders: readonly SenderMail[];
+  /** Of what the target holds then, without the moved ones: what Primary shows too, as long as the target is not pinned (P26.15). Each message once. */
+  readonly inPrimary: number;
   /** Headers are still on their way: every number is "at least". */
   readonly partial: boolean;
 }
@@ -43,11 +47,12 @@ export const EXAMPLES = 3;
 /** Messages of one operation, at most (`MAX_OPERATION_MESSAGES` of the server). */
 const MAX_RELEASED = 1000;
 
-/** `[correspondent, message row, message_id, account_id, received_at, size, has_attachments, by hand, where, in the source]`, the newest first. */
+/** `[correspondent, message row, message_id, account_id, received_at, size, has_attachments, by hand, where, in the source, in the provider inbox, the pinned folders that match as JSON]`, the newest first. */
 export function mailOfSenders(db: SqlDb, correspondents: readonly number[], source: string | null, screenerSince: string | null): unknown[][] {
   const shown = shownWhere(screenerSince, undefined);
   return db.selectArrays(`SELECT mc.correspondent, m.id, m.message_id, m.account_id, m.received_at, m.size, m.has_attachments, p.placed, p.folder_id,
-      EXISTS (SELECT 1 FROM folder_matches f WHERE f.message = m.id AND f.folder_id = ?)
+      EXISTS (SELECT 1 FROM folder_matches f WHERE f.message = m.id AND f.folder_id = ?),
+      ${IN_PROVIDER_INBOX}, (SELECT json_group_array(f.folder_id) FROM folder_matches f WHERE f.message = m.id AND +f.folder_id IN (${PINNED_FOLDERS}))
     FROM message_correspondents mc JOIN messages m ON m.id = mc.message LEFT JOIN message_overlay o ON o.message = m.id
       LEFT JOIN folder_placements p ON p.message = m.id AND ${PLACE_COUNTS}
     WHERE mc.role = 'from' AND mc.correspondent IN (SELECT value FROM json_each(?)) AND ${shown.sql}
@@ -81,6 +86,9 @@ export interface SenderRow {
   /** Where the user put it; null = in Primary, when `placed`. */
   readonly folder: string | null;
   readonly inSource: boolean;
+  readonly inbox: boolean;
+  /** The pinned folders whose filter has it. */
+  readonly pinned: readonly string[];
   /** Whether the filter of this question lets it in. */
   takes(d: FolderDefinition): boolean;
 }
@@ -103,10 +111,24 @@ export function releasable(ask: SenderMailAsk, rows: readonly SenderRow[]): Read
   return releases;
 }
 
+const filterOf = ({ definition }: SenderQuestion): FolderDefinition | null => (definition === null ? null : readFilter(definition)?.definition ?? null);
+
+/**
+ * How much of the mail the target will hold is in Primary too while the target is not pinned: in the provider inbox, nowhere by hand once the
+ * source let go of its own, and in no pinned folder that keeps it. A forecast: the scan of the changed filters comes later.
+ */
+export function alsoInPrimary(ask: SenderMailAsk, rows: readonly SenderRow[], releases: ReadonlyMap<string, SenderQuestion>): number {
+  const moved = new Set(ask.moved);
+  const filters = ask.questions.map((q) => ({ sender: q.sender, d: filterOf(q) }));
+  const leaves = (folder: string, writer: Sender) => folder === ask.source || ask.takenOut?.some((x) => x.folder === folder && covers(x.sender, writer)) === true;
+  return new Set(rows.filter((r) => r.inbox && !moved.has(r.messageId) && (!r.placed || releases.has(r.messageId)) && r.pinned.every((f) => leaves(f, r.writer))
+    && filters.some(({ sender, d }) => d !== null && covers(sender, r.writer) && r.takes(d))).map((r) => r.messageId)).size;
+}
+
 /** Sorts the rows for one question of `ask`; `releases`: those of all questions (`releasable`). */
 export function countSender(question: SenderQuestion, ask: SenderMailAsk, rows: readonly SenderRow[], releases: ReadonlyMap<string, SenderQuestion>): Omit<SenderMail, 'latest'> & { latest: string[] } {
   const { sender, definition } = question;
-  const d = definition === null ? null : readFilter(definition)?.definition ?? null;
+  const d = filterOf(question);
   const moved = new Set(ask.moved);
   const n = { messages: 0, elsewhere: 0, placed: 0 };
   const latest: string[] = [];

@@ -535,19 +535,30 @@ describe('make it lasting (P26.07)', () => {
     const a = await start({ has: [make('F', 'Faturalar', false)], mails: five() });
     await a.open('m4');
     await a.move('fat');
+    await a.says('Moved to Faturalar and out of Primary'); // P26.15, row 9: of this one message it is true
     await choose(a, 'senders');
-    expect(text(a, '.move-pin')).toBe("Faturalar isn't pinned: new mail also shows in Primary.Pin Faturalar");
+    // P26.15, rows 1, 2, 4 and 5: the note and the result say where the mail is
+    const note = () => text(a, '.move-pin p');
+    expect(text(a, '.move-pin')).toBe("Faturalar isn't pinned: earlier and new mail also shows in Primary.Pin Faturalar");
+    await a.press('[data-action="move-earlier"]');
+    expect(note()).toBe("Faturalar isn't pinned: new mail also shows in Primary.");
+    await a.press('[data-action="move-earlier"]');
     await a.press('[data-action="move-apply"]');
-    await reads(a, () => result(a), `4 messages moved. Mail from ${S} now goes to Faturalar.`);
+    await reads(a, () => result(a), `Mail from ${S} now goes to Faturalar. 3 earlier messages and new mail also show in Primary.`);
+    expect(a.title()).toBe('Moved to Faturalar');
     await a.scanned();
     expect([await a.spot('m4'), await a.spot('m1')]).toEqual([{ primary: false, folders: ['F'] }, { primary: true, folders: ['F'] }]);
+    await a.lists('m5', 'm3', 'm2', 'm1'); // the three of the text, and another sender
     await a.press('[data-action="undo-move"]');
     await a.lists('m5', 'm4', 'm3', 'm2', 'm1');
     await a.open('m4');
     await a.move('fat');
     await choose(a, 'senders');
     await a.press('[data-action="move-pin"]');
+    expect(note()).toBe('Once Faturalar is pinned, this mail leaves Primary.');
     await a.press('[data-action="move-apply"]');
+    await reads(a, () => result(a), `4 messages moved. Mail from ${S} now goes to Faturalar.`);
+    expect(a.title()).toBe('Moved to Faturalar and out of Primary');
     await a.shown('[data-strip="F"]');
     await a.lists('m3');
     expect(a.asked().at(-1)).toEqual(operation(placeOf('F', 'm4'), add('F', S), { pin: { folder: 'F' } }));
@@ -556,9 +567,65 @@ describe('make it lasting (P26.07)', () => {
     await a.gone('[data-strip="F"]');
   }, TIMEOUT);
 
+  it('P26.15, 6 and 15: from a pinned A for good into a folder that is not pinned; the number is what Primary shows then, and Undo brings all back', async () => {
+    const a = await start({ has: [make('A', 'Aile', true, filterOf(S)), make('F', 'Faturalar', false)], mails: five() });
+    await a.scanned();
+    await a.lists('m3');
+    await a.list('[data-user-folder="A"]');
+    await a.open('m4');
+    await a.move('fat');
+    await a.says('Moved to Faturalar');
+    await choose(a, 'senders');
+    await a.press('[data-action="move-apply"]');
+    await reads(a, () => result(a), `Mail from ${S} now goes to Faturalar, not Aile. 3 earlier messages and new mail also show in Primary.`);
+    await a.scanned();
+    for (const id of ['m1', 'm2', 'm5']) expect(await a.spot(id)).toEqual({ primary: true, folders: ['F'] });
+    await a.press('[data-action="undo-move"]');
+    await a.lists('m5', 'm4', 'm2', 'm1');
+    await a.scanned();
+    for (const id of ['m1', 'm2', 'm4', 'm5']) expect(await a.spot(id)).toEqual({ primary: false, folders: ['A'] });
+  }, TIMEOUT);
+
+  it('P26.15, 7: a pinned C lists the sender and keeps it: nothing about Primary in note and result', async () => {
+    const a = await start({ has: [make('C', 'Ceviz', true, filterOf(S)), make('F', 'Faturalar', false)], mails: five(), at: '[data-view="all"]' });
+    await a.scanned();
+    await a.open('m4');
+    await a.move('fat');
+    await choose(a, 'senders');
+    expect(text(a, '.move-pin')).toBe('Pin Faturalar');
+    await a.press('[data-action="move-also"]');
+    expect(text(a, '.move-pin')).toBe("Faturalar isn't pinned: earlier and new mail also shows in Primary.Pin Faturalar");
+    await a.press('[data-action="move-also"]');
+    await a.press('[data-action="move-apply"]');
+    await reads(a, () => result(a), `Mail from ${S} now goes to Faturalar.`);
+    expect(a.title()).toBe('Moved to Faturalar');
+  }, TIMEOUT);
+
+  it('P26.15, 7: with the box ticked the sender leaves C, and the number has the mail that was only there', async () => {
+    const a = await start({ has: [make('C', 'Ceviz', true, filterOf(S)), make('F', 'Faturalar', false)], mails: five(), at: '[data-view="all"]' });
+    await a.scanned();
+    await a.open('m4');
+    await a.move('fat');
+    await choose(a, 'senders');
+    await a.press('[data-action="move-also"]');
+    await a.press('[data-action="move-apply"]');
+    await reads(a, () => result(a), `Mail from ${S} now goes to Faturalar. 3 earlier messages and new mail also show in Primary.`);
+    await a.scanned();
+    for (const id of ['m1', 'm2', 'm5']) expect(await a.spot(id)).toEqual({ primary: true, folders: ['F'] });
+  }, TIMEOUT);
+
+  it.each([['en', '1 message was put in Primary by hand and stays there.', '1 message was put in another folder by hand and stays there.'],
+    ['tr', "1 ileti elle Birincil'e konmuş, orada kalır.", '1 ileti elle başka klasöre konmuş, orada kalır.']] as const)('P26.15, 12: what was put by hand into Primary and into D stays, each with its line (%s)', async (language, primary, other) => {
+    const a = await start({ language, has: [make('D', 'Defter'), make('F', 'Faturalar', false)], mails: five(), places: [['m1', 'primary'], ['m2', 'D']] });
+    await a.open('m4');
+    await a.move('fat');
+    await choose(a, 'senders');
+    await reads(a, () => [...a.el.querySelectorAll('.move-earlier > p')].map((x) => x.textContent), [other, primary]);
+  }, TIMEOUT);
+
   it('3: with eight pins the note has no box; when another device takes the eighth place first, the move counts and the panel says so', async () => {
     const seven = Array.from({ length: 7 }, (_, i) => make(`P${i}`));
-    const late = "Faturalar wasn't pinned: 8 folders are pinned already. New mail also shows in Primary.";
+    const late = "Faturalar wasn't pinned: 8 folders are pinned already. Its mail also shows in Primary.";
     const a = await start({ has: [...seven, make('F', 'Faturalar', false), make('Q', 'Son', false)], mails: five() });
     a.server.before = (r) => {
       if (r.what === 'operation' && a.server.folder('Q')?.pin_position === undefined) a.server.other({ kind: 'setting', folder: 'Q', set: { pinned: true } });
@@ -568,14 +635,15 @@ describe('make it lasting (P26.07)', () => {
     await choose(a, 'senders');
     await a.press('[data-action="move-pin"]');
     await a.press('[data-action="move-apply"]');
-    await reads(a, () => result(a), `4 messages moved. Mail from ${S} now goes to Faturalar.${late}`);
+    await reads(a, () => result(a), `Mail from ${S} now goes to Faturalar.${late}`);
+    expect(a.title()).toBe('Moved to Faturalar');
     expect(a.q('.shell-notices .mail-notice')).toBeNull(); // told once
     expect((await a.spot('m1'))?.folders).toEqual(['F']);
     await a.ends();
     await a.open('m3');
     await a.move('fat');
     await choose(a, 'senders');
-    expect(text(a, '.move-pin')).toBe("Faturalar isn't pinned: new mail also shows in Primary.");
+    expect(text(a, '.move-pin')).toBe("Faturalar isn't pinned: earlier and new mail also shows in Primary.");
     expect(a.q('[data-action="move-pin"]')).toBeNull();
   }, TIMEOUT);
 

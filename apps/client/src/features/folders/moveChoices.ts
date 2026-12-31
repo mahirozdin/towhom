@@ -9,7 +9,7 @@ import { type FolderDefinition, type Sender, covers, holds, mailFacts, readFilte
 import { PRIMARY, edit } from '../../store/folderOperations';
 import type { StoredMessage } from '../../store/localStore';
 import { isPublicMailDomain, registrableDomain } from '../../store/mailDomains';
-import type { SenderMail, SenderQuestion } from '../../store/senderMail';
+import type { SenderMail, SenderMailAsk, SenderQuestion } from '../../store/senderMail';
 import type { FolderPatch, UserFolderView } from '../../store/userFolders';
 import { amount } from './counts';
 
@@ -78,6 +78,14 @@ const from = (s: MoveScene) => ({ after: wholeSecond(s.at) });
 const lists = (s: MoveScene, d: FolderDefinition, who: Sender) => takesSender({ ...d, cards: [] }, who, from(s));
 /** The filter names them, also in a card. A card without a sender takes mail from anybody, and says nothing about these. */
 const names = (s: MoveScene, d: FolderDefinition, who: Sender) => takesSender({ ...d, cards: d.cards.filter((c) => c.rows.some((r) => r.field === 'from')) }, who, from(s));
+/** The list of senders takes all mail of them from now on: no entry that ends, and nothing under "Except" that holds some of it back. */
+const takesAll = (s: MoveScene, d: FolderDefinition, who: Sender) => {
+  const now = wholeSecond(s.at);
+  const later = (w: { readonly before?: string }) => w.before === undefined || w.before > now;
+  const listed = d.senders.filter((e) => e.before === undefined && holds(e, now) && covers(e, who));
+  return listed.length > 0 && !d.except.rows.some(later)
+    && d.except.senders.filter((x) => later(x) && (covers(x, who) || covers(who, x))).every((x) => listed.some((e) => covers(x, e) && !sameSender(x, e)));
+};
 const address = (value: string): Sender => ({ kind: 'address', value });
 
 /** The address of a message as a filter compares it; null = there is none that can be read. */
@@ -119,7 +127,7 @@ export function choicesOf(s: MoveScene): Choices | null {
     if (s.source !== null && source !== null && takesSender(source, address(a), from(s))) return s.source;
     const others = s.folders.filter((f) => {
       const d = f.pausedAt === null && f.pinPosition !== null && f.folderId !== s.target ? readFilter(f.definition)?.definition : undefined;
-      return d !== undefined && names(s, d, address(a));
+      return d !== undefined && takesAll(s, d, address(a));
     });
     return others.length > 1 ? null : others[0]?.folderId ?? PRIMARY;
   }));
@@ -182,6 +190,25 @@ export function changesOf(s: MoveScene, c: Choices, a: Answer, release: (sender:
   ];
 }
 
+/** The folders a ticked note takes a sender out of; the source is not among them. */
+export const takenOut = (s: MoveScene, chosen: readonly Sender[], a: Pick<Answer, 'notes'>): NonNullable<SenderMailAsk['takenOut']> =>
+  alsoIn(s, chosen).filter((x) => x.offer === 'out' && a.notes.has(x.key)).map(({ folderId, sender }) => ({ folder: folderId, sender }));
+
+/** The target is not pinned, so new mail of the chosen ones is in Primary too, unless a pinned folder has all of it anyway. */
+export function showsInPrimary(s: MoveScene, chosen: readonly Sender[], a: Pick<Answer, 'notes'>): boolean {
+  if (s.folders.find((f) => f.folderId === s.target)?.pinPosition !== null) return false;
+  const out = takenOut(s, chosen, a);
+  return chosen.some((who) => !s.folders.some((f) => {
+    if (f.pinPosition === null || f.pausedAt !== null || f.folderId === s.source || out.some((x) => x.folder === f.folderId && sameSender(x.sender, who))) return false;
+    const d = readFilter(f.definition)?.definition;
+    return d !== undefined && takesAll(s, d, who);
+  }));
+}
+
+/** After the answer the target is still not pinned. */
+export const staysUnpinned = (s: MoveScene, a: Pick<Answer, 'pin'>, pinLate: boolean): boolean =>
+  (!a.pin || pinLate) && s.folders.find((f) => f.folderId === s.target)?.pinPosition === null;
+
 /** What the store said about the chosen ones, together. */
 export function sumOf(mail: readonly SenderMail[]): Pick<SenderMail, 'messages' | 'placed' | 'elsewhere' | 'latest'> {
   const add = (of: (m: SenderMail) => number) => mail.reduce((n, m) => n + of(m), 0);
@@ -195,9 +222,20 @@ export function sumOf(mail: readonly SenderMail[]): Pick<SenderMail, 'messages' 
 export const numbered = (t: Translate, key: MessageKey, n: number, partial: boolean, params: Params = {}): string =>
   t(n === 1 ? `${key}One` as MessageKey : key, { ...params, count: amount(t, n, partial) });
 
-/** What came of the answer, in the words of its scenario. `s`: as it was before. */
-export function resultText(t: Translate, s: MoveScene, c: Choices, a: Answer, mail: { messages: number; partial: boolean }): string {
+/** What came of the answer, in the words of its scenario. `s`: as it was before. While the target is not pinned it says what Primary shows too. */
+export function resultText(t: Translate, s: MoveScene, c: Choices, a: Answer, mail: { messages: number; partial: boolean; inPrimary: number; pinLate: boolean }): string {
   const chosen = chosenOf(c, a);
+  if (!staysUnpinned(s, a, mail.pinLate)) return caseText(t, s, chosen, a, a.earlier ? `${numbered(t, 'folders.move.result.moved', mail.messages, mail.partial)} ` : '');
+  const text = caseText(t, s, chosen, a, '');
+  // when the pin came too late, the sentence about it says the same
+  if (mail.pinLate || !showsInPrimary(s, chosen, a)) return text;
+  if (!a.earlier || mail.inPrimary === 0) return `${text} ${t('folders.move.result.newInPrimary')}`;
+  const also = numbered(t, 'folders.move.result.inPrimary', mail.inPrimary, mail.partial);
+  return `${text} ${also.charAt(0).toUpperCase()}${also.slice(1)}`; // "at least" begins the sentence
+}
+
+/** `moved`: how many messages went, where the case says it. */
+function caseText(t: Translate, s: MoveScene, chosen: readonly Sender[], a: Answer, moved: string): string {
   const [who] = chosen;
   const nameOf = (id: string | null) => s.folders.find((f) => f.folderId === id)?.name ?? '';
   const [target, source] = [nameOf(s.target), nameOf(s.source)];
@@ -206,9 +244,8 @@ export function resultText(t: Translate, s: MoveScene, c: Choices, a: Answer, ma
   const senders = chosen.length;
   if (s.target === PRIMARY) return senders > 1 ? t('folders.move.result.outMany', { senders, source }) : t('folders.move.result.out', { sender, source });
   if (!a.earlier) return t('folders.move.result.newOnly', { target });
-  const moved = numbered(t, 'folders.move.result.moved', mail.messages, mail.partial);
-  if (senders > 1) return `${moved} ${t('folders.move.result.toMany', { senders, target })}`;
-  const plain = `${moved} ${t('folders.move.result.to', { sender, target })}`;
+  if (senders > 1) return `${moved}${t('folders.move.result.toMany', { senders, target })}`;
+  const plain = `${moved}${t('folders.move.result.to', { sender, target })}`;
   const d = definitionOf(s, s.source);
   if (d === null || !takesSender(d, who, from(s))) return plain;
   const removed = d.senders.filter((e) => covers(who, e)).length;

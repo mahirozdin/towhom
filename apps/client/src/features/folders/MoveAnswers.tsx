@@ -11,9 +11,9 @@ import { FOLDER_LIMITS } from '../../store/folderFilter';
 import { PRIMARY } from '../../store/folderOperations';
 import type { MailStoreCaller } from '../../store/mailbox';
 import type { SenderMail, SenderMailAsk, SenderQuestion } from '../../store/senderMail';
+import { rowDate, useToday } from '../mail/rowDate';
 import { counted } from './counts';
-import { dateOf } from './FilterSentence';
-import { type Answer, type AlsoIn, alsoIn, chosenOf, messagesOf, numbered, questionsOf, sumOf } from './moveChoices';
+import { type Answer, type AlsoIn, alsoIn, chosenOf, messagesOf, numbered, questionsOf, showsInPrimary, sumOf } from './moveChoices';
 import type { MoveAsk } from './useFolderMoves';
 
 /** What was chosen so far. */
@@ -72,6 +72,7 @@ export function MoveAnswers({ ask, store, version, start = START, onChosen, onDo
 }) {
   const t = useT();
   const locale = useLocale();
+  const today = useToday();
   const id = useId();
   const [now, setNow] = useState(start);
   const { kind: picked, off, earlier, pin, notes } = now;
@@ -105,6 +106,9 @@ export function MoveAnswers({ ask, store, version, start = START, onChosen, onDo
   const nobody = kind === 'senders' && ticked.size === 0;
   const past = sum === null ? 0 : Math.max(0, sum.messages - messagesOf(scene, chosen).length);
 
+  // put into Primary by hand
+  const byHand = sum === null ? 0 : sum.placed - sum.elsewhere;
+
   const finish = () => {
     if (kind === 'once') onDone();
     else if (!nobody) onDecide(answer(kind));
@@ -131,6 +135,7 @@ export function MoveAnswers({ ask, store, version, start = START, onChosen, onDo
   const noteText = (x: AlsoIn) => (x.offer === 'out' && !several ? t('folders.move.alsoThis', { folder: x.name }) : t('folders.move.alsoIn', { sender: x.sender.value, folder: x.name }));
   const goal = scene.folders.find((f) => f.folderId === scene.target);
   const free = scene.folders.filter((f) => f.pinPosition !== null).length < FOLDER_LIMITS.max_pinned;
+  const inPrimary = nobody || showsInPrimary(scene, chosen, now);
   return (
     <div className="move-choices" onKeyDown={onKey}>
       <fieldset>
@@ -160,9 +165,13 @@ export function MoveAnswers({ ask, store, version, start = START, onChosen, onDo
           <div className="move-earlier">
             {box(past === 0 ? t('folders.move.earlierOnly') : numbered(t, 'folders.move.earlier', past, partial), earlier, () => change({ earlier: !earlier }), 'move-earlier')}
             {!earlier || sum === null || sum.latest.length === 0 ? null : (
-              <ul>{sum.latest.map((m) => <li key={m.messageId}><span dir="auto" title={m.subject}>{m.subject || t('mail.message.noSubject')}</span><time dateTime={m.receivedAt}>{dateOf(m.receivedAt, locale)}</time></li>)}</ul>
+              <ul>{sum.latest.map((m) => {
+                const date = rowDate(m.receivedAt, today, locale, t);
+                return <li key={m.messageId}><span dir="auto" title={m.subject}>{m.subject || t('mail.message.noSubject')}</span>{date === null ? null : <time dateTime={m.receivedAt} title={date.full}>{date.short}</time>}</li>;
+              })}</ul>
             )}
             {!earlier || sum === null || sum.elsewhere === 0 ? null : <p>{numbered(t, 'folders.move.elsewhere', sum.elsewhere, partial)}</p>}
+            {!earlier || sum === null || byHand === 0 ? null : <p>{numbered(t, 'folders.move.stayInPrimary', byHand, partial)}</p>}
           </div>
           {alsoIn(scene, chosen).map((x) => (
             <div key={x.key} className="move-also">
@@ -170,11 +179,11 @@ export function MoveAnswers({ ask, store, version, start = START, onChosen, onDo
               {box(x.offer === 'out' ? t('folders.move.takeOut') : t('folders.move.keepOnly', { folder: x.name }), notes.has(x.key), () => change({ notes: toggled(notes, x.key) }), 'move-also')}
             </div>
           ))}
-          {goal === undefined || goal.pinPosition !== null ? null : (
+          {goal === undefined || goal.pinPosition !== null || (!inPrimary && !free) ? null : (
             <div className="move-pin">
               <Icon of={pinIcon} />
               <div>
-                <p>{t('folders.move.notPinned', { target })}</p>
+                {inPrimary ? <p>{t(pin ? 'folders.move.pinLeaves' : earlier ? 'folders.move.notPinned' : 'folders.move.notPinnedNew', { target })}</p> : null}
                 {free ? box(t('folders.pin', { folder: target }), pin, () => change({ pin: !pin }), 'move-pin') : null}
               </div>
             </div>

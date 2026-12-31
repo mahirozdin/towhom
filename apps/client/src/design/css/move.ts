@@ -16,7 +16,10 @@ export const moveCss = `
 .move-question-head .btn-icon { inline-size: 2rem; block-size: 2rem; }
 .move-question-card { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.75rem; min-block-size: 3.5rem; padding: 0.5rem 0.75rem; border-radius: var(--radius-md); background: var(--color-surface); }
 .move-question-faces { display: flex; flex: none; }
-.move-question-faces > .avatar + .avatar { margin-inline-start: -0.625rem; }
+/* Several stand over each other by 8 px, each with a ring in the ground of the card; the letters stand in the part that is seen. */
+.move-question-faces:has(> .avatar + .avatar) > .avatar { inline-size: 1.75rem; block-size: 1.75rem; font-size: 0.625rem; box-shadow: 0 0 0 2px var(--color-surface); }
+.move-question-faces > .avatar + .avatar { margin-inline-start: -0.5rem; }
+.move-question-faces > .avatar:not(:last-child) { padding-inline-end: 0.625rem; }
 .move-question-about { display: grid; flex: 1 1 8rem; min-inline-size: 0; }
 .move-question-about > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .move-question-about > strong { font-weight: var(--font-weight-semibold); }
@@ -24,7 +27,7 @@ export const moveCss = `
 .move-question-faces:has(> .avatar + .avatar) + .move-question-about > span { white-space: normal; }
 .move-question-card > .btn { flex: none; min-block-size: 2.25rem; margin-inline-start: auto; padding-inline: 0.25rem; color: var(--color-accent-text); }
 /* What scrolls when the pane is too low for all of it. It gives way before the title does; MoveQuestion.tsx keeps three lines of it. */
-.move-question-middle { flex: 0 99999 auto; margin-inline: -0.5rem; padding-inline: 0.5rem; overflow: auto; font-size: var(--font-size-sm); }
+.move-question-middle { flex: 0 99999 auto; margin-inline: -0.5rem; padding-inline: 0.5rem; overflow: auto; scroll-padding-block-end: 4rem; font-size: var(--font-size-sm); }
 .move-question-also { color: var(--color-text-muted); overflow-wrap: anywhere; }
 .move-question-result:empty { margin-block-start: -0.75rem; }
 .move-question-result { display: grid; gap: 0.25rem; overflow: auto; overflow-wrap: anywhere; }
@@ -53,6 +56,7 @@ export const moveCss = `
 .move-sender small:not(.move-sender-count) { font-size: var(--font-size-sm); }
 .move-sender-count { flex: none; font-variant-numeric: tabular-nums; }
 .move-choices .check-row { cursor: pointer; }
+.move-more > [role="group"] + .move-earlier { padding-block-start: 0.75rem; border-block-start: 1px solid var(--color-border); }
 .move-earlier > ul { margin: 0.375rem 0 0; padding: 0; padding-inline-start: 2rem; list-style: none; font-size: var(--font-size-xs); }
 .move-earlier li { display: flex; align-items: center; gap: 0.75rem; min-block-size: 1.375rem; }
 .move-earlier li > span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -63,7 +67,8 @@ export const moveCss = `
 .move-pin > .icon { flex: none; }
 .move-pin > div { display: grid; gap: 0.5rem; min-inline-size: 0; }
 .move-pin .check-row { font-weight: var(--font-weight-semibold); }
-.move-apply { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 0.5rem 0.75rem; margin-block-start: 0.75rem; }
+/* the button stays at the lower edge while the middle scrolls */
+.move-apply { position: sticky; inset-block-end: 0; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 0.5rem 0.75rem; margin: 0.25rem -0.5rem 0; padding: 0.5rem 0.5rem 0; background: var(--color-surface-raised); }
 .move-apply > p { flex: 1; color: var(--color-text-muted); }
 .move-apply > .btn { min-block-size: 2.5rem; max-inline-size: 100%; white-space: normal; }
 @media (max-width: 39.9375rem) {
@@ -83,8 +88,6 @@ export const moveCss = `
 [data-sheet] .move-option b { font-size: var(--font-size-md); }
 [data-sheet] .move-option small { font-size: var(--font-size-sm); }
 [data-sheet] .move-earlier li { min-block-size: 1.5rem; }
-/* the button stays at the lower edge while the middle scrolls */
-[data-sheet] .move-apply { position: sticky; inset-block-end: 0; margin: 0.25rem -0.5rem 0; padding: 0.5rem 0.5rem 0; background: var(--color-surface-raised); }
 [data-sheet] .move-apply > p { flex: 1 1 100%; }
 [data-sheet] :is(.move-apply > .btn, .move-question-finish) { flex: 1 1 100%; min-block-size: 3rem; white-space: normal; }
 [data-sheet] .move-question-finish { flex: none; }

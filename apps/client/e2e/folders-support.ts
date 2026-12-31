@@ -12,6 +12,7 @@
 //     with more text than the pane has room for, at 390 px as a sheet (P26.09), only the middle of the panel scrolls: title, close button and Undo stay where they are;
 //   * the question after the move (P26.07, rows 1, 20 and 24) by keyboard alone: palette, arrows, Enter; the parts have their measures, axe is clean
 //     with the question, the longer panel and the result, a line of an example is only text, and the row of a sender is a control;
+//   * its main button (P26.15, row 14) is whole and in view at every scroll at 1024 × 768 and 1440 × 600, with text at 200 % too; faces that lie over each other hide no letter;
 //   * dragging with the real mouse (P26.08, rows 7, 8, 13, 15, 18): over the frame of the reader and on to the strip, out of a list that grows and
 //     scrolls, onto a folder far below in the sidebar, which scrolls near its edge and beyond it, but never under a pointer that is over a whole target (P26.14, rows 7 and 8); no target changes its place while messages are dragged, the
 //     card stands beside the pointer on the right side and whole on the screen, also from right to left and with text at 200 %; a folder and a pin
@@ -448,6 +449,20 @@ export const SCENARIOS: Scenario[] = [
       await radio('senders').check();
       await expect(button).toHaveText(words.two);
       await expect(radio('domain')).toHaveCount(0);
+      // P26.15: faces of 28 px, 8 px over each other with a ring of 2 px, and no letter under the next one; a line over the earlier mail
+      const faces = await page.evaluate(() => [...document.querySelectorAll('.move-question-faces > .avatar')].map((x) => {
+        const letters = document.createRange();
+        letters.selectNodeContents(x);
+        const [r, l] = [x.getBoundingClientRect(), letters.getBoundingClientRect()];
+        return { width: r.width, height: r.height, left: r.left, right: r.right, from: l.left, to: l.right, ring: getComputedStyle(x).boxShadow };
+      }));
+      expect(faces.length).toBe(2);
+      for (const [n, f] of faces.entries()) {
+        expect([f.width, f.height, f.from >= f.left, f.ring.includes('0px 0px 0px 2px')]).toEqual([28, 28, true, true]);
+        const next = faces[n + 1];
+        if (next) expect([Math.round(f.right - next.left), f.to <= next.left - 2]).toEqual([8, true]);
+      }
+      expect(await page.locator('.move-earlier').evaluate((x) => getComputedStyle(x).borderTopWidth)).toBe('1px');
       await page.mouse.move(0, 0);
       const row = await look('.move-sender');
       await page.locator('.move-sender').first().hover();
@@ -507,6 +522,46 @@ export const SCENARIOS: Scenario[] = [
         await page.keyboard.press('End');
         await expect.poll(async () => (await look()).middle, { message: at }).toMatchObject({ top: before.middle?.over });
         expect((await look()).parts, `${at}, at the end`).toEqual(before.parts);
+        expect(errors).toEqual([]);
+      }
+    },
+  })),
+  ...(['en', 'tr'] as const).map((locale): Scenario => ({
+    name: `the main button of the panel after a move in ${locale} is whole and in view at every scroll, with other folders under "also goes to" (P26.15, row 14)`,
+    run: async (page, url) => {
+      for (const [width, height, scale] of [[1024, 768, 1], [1440, 600, 1], [1024, 768, 2], [1440, 600, 2]] as const) {
+        await page.setViewportSize({ width, height });
+        const errors = await open(page, url(`?folders=long&actions=1&commands=1&locale=${locale}&textScale=${scale}`));
+        const at = `${width} x ${height}, ${scale}, ${locale}`;
+        await page.locator('.inbox-row[data-message-id="a2"]').click();
+        await page.keyboard.press('v');
+        await page.keyboard.type('projeler');
+        await expect(page.locator('[data-folder-move="uf-2"]')).toBeVisible();
+        await page.keyboard.press('Enter');
+        await page.locator('.move-option input[value="senders"]').check();
+        expect(await page.locator('.move-also').count(), at).toBeGreaterThanOrEqual(2);
+        await expect(page.locator('.move-option:has([value="senders"]) small')).toContainText(' · ');
+        const look = () => page.evaluate(() => {
+          const of = (s: string) => document.querySelector<HTMLElement>(s) as HTMLElement;
+          const [button, middle, panel] = [of('[data-action="move-apply"]'), of('.move-question-middle'), of('.move-question')];
+          const [b, m, p] = [button, middle, panel].map((x) => x.getBoundingClientRect()) as [DOMRect, DOMRect, DOMRect];
+          // its corners belong to it: nothing cuts it or lies over it
+          const own = [[b.left + 8, b.top + 2], [b.right - 8, b.top + 2], [b.left + 8, b.bottom - 2], [b.right - 8, b.bottom - 2]].every(([x = 0, y = 0]) => button.contains(document.elementFromPoint(x, y)));
+          return { whole: own && b.top >= m.top && b.bottom <= m.bottom + 1 && b.bottom <= p.bottom && b.bottom <= innerHeight, words: button.scrollHeight <= button.clientHeight + 1 && button.scrollWidth <= button.clientWidth + 1,
+            over: middle.scrollHeight - middle.clientHeight, top: Math.round(middle.scrollTop), sideways: panel.scrollWidth - panel.clientWidth, free: Math.round(b.top - m.top) };
+        });
+        const before = await look();
+        expect(before, at).toMatchObject({ whole: true, words: true, sideways: 0 });
+        expect(before.over, `${at}: there is something to scroll`).toBeGreaterThan(0);
+        expect(before.free, `${at}: a line over the button is seen`).toBeGreaterThanOrEqual(20);
+        await page.locator('.move-question-middle').focus();
+        await page.keyboard.press('PageDown');
+        await expect.poll(async () => (await look()).top, { message: at }).toBeGreaterThan(0);
+        expect((await look()).whole, `${at}, on the way`).toBe(true);
+        await page.keyboard.press('End');
+        await expect.poll(async () => { const { top, over } = await look(); return Math.abs(top - over) <= 1; }, { message: at }).toBe(true);
+        expect(await look(), `${at}, at the end`).toMatchObject({ whole: true, words: true });
+        expect(await serious(page), at).toEqual([]);
         expect(errors).toEqual([]);
       }
     },

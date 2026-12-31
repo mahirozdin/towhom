@@ -17,7 +17,7 @@ import type { FolderOp, UserFolderView } from '../../store/userFolders';
 import type { UserFolderSource } from '../../sync/userFolders';
 import type { FolderMove, MailNotices } from '../shell/useMailNotices';
 import { type FolderTarget, changesPlace, folderTargets, movable, placeOf } from './folderMoves';
-import { type Answer, type Choices, type MoveScene, changesOf, chosenOf, choicesOf, messagesOf, questionsOf, sumOf } from './moveChoices';
+import { type Answer, type Choices, type MoveScene, changesOf, chosenOf, choicesOf, messagesOf, questionsOf, sumOf, takenOut } from './moveChoices';
 
 export interface FolderMovesOptions {
   /** Null = the server takes no moves: nothing is offered. */
@@ -49,6 +49,8 @@ export interface MoveResult {
   /** Messages the answer names, the moved ones of these senders too; `partial`: at least so many. */
   readonly messages: number;
   readonly partial: boolean;
+  /** Earlier ones that Primary shows too while the folder is not pinned. */
+  readonly inPrimary: number;
   /** The folder was to be pinned, and no place was free. */
   readonly pinLate: boolean;
 }
@@ -201,7 +203,9 @@ export function useFolderMoves(o: FolderMovesOptions): FolderMoves {
     if (chosen.length === 0) return;
     const moved = done.messages.map((m) => m.messageId);
     now.decided = (async (): Promise<Decided | null> => {
-      const { senders: mail, partial } = await store.call('senderMail', { target: scene.target, source: scene.source, questions: questionsOf(scene, chosen, answer), moved });
+      const { senders: mail, partial, inPrimary } = await store.call('senderMail', {
+        target: scene.target, source: scene.source, questions: questionsOf(scene, chosen, answer), moved, takenOut: takenOut(scene, chosen, answer),
+      });
       const changes = changesOf(scene, choices, answer, (s) => mail[chosen.findIndex((x) => sameSender(x, s))]?.release ?? []);
       let r = await source.answer(id, [{ place: { messages: moved, to: scene.target } }, ...changes]);
       const alone = r.refused === 'not_held'; // the move is on its way already
@@ -215,7 +219,7 @@ export function useFolderMoves(o: FolderMovesOptions): FolderMoves {
       now.id = r.id;
       const { notPinned } = r;
       if (now.over === null) setDone((d) => (d?.turn !== now.turn ? d : {
-        ...d, result: { scene, choices, answer, partial, pinLate: notPinned.length > 0, messages: answer.earlier ? sumOf(mail).messages : moved.length },
+        ...d, result: { scene, choices, answer, partial, inPrimary, pinLate: notPinned.length > 0, messages: answer.earlier ? sumOf(mail).messages : moved.length },
       }));
       return { undo: alone ? r.undo ?? null : null, answer, scene, choices, mail };
     })().catch(async () => {

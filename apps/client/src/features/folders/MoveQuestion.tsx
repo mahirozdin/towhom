@@ -17,7 +17,7 @@ import type { MailStoreCaller } from '../../store/mailbox';
 import { useLeaveAfter } from '../shell/useLeaveAfter';
 import { type Chosen, MoveAnswers } from './MoveAnswers';
 import { MovedCard } from './MovedCard';
-import { type Answer, resultText } from './moveChoices';
+import { type Answer, resultText, staysUnpinned } from './moveChoices';
 import type { MoveAsk, MoveDone } from './useFolderMoves';
 
 /** Between the panel and the edge of the pane, and above it. */
@@ -26,7 +26,9 @@ const PANE_LESS_PX = 96;
 /** The most a sheet takes of the height of the screen. */
 const SHEET_PART = 0.92;
 
-const titleOf = (t: Translate, { name, messages, outOfPrimary }: MoveDone): string => {
+const titleOf = (t: Translate, { name, messages, outOfPrimary: left, result }: MoveDone): string => {
+  // of the one message it is true; a lasting answer brings earlier and new mail that Primary shows too, until the folder is pinned
+  const outOfPrimary = left && (result === null || !staysUnpinned(result.scene, result.answer, result.pinLate));
   const count = messages.length;
   if (name === null) return count === 1 ? t('folders.move.toPrimary') : t('folders.move.manyToPrimary', { count });
   return count > 1 ? t('folders.move.many', { count, target: name }) : t(outOfPrimary ? 'folders.move.outOfPrimary' : 'folders.move.done', { target: name });
@@ -72,8 +74,8 @@ export function MoveQuestion({ done, ask, store, version, closeAfterMs = 10_000,
       const most = Math.max(sheet ? Math.min((pane.closest('.workspace')?.getBoundingClientRect().height ?? box.height) * SHEET_PART, room) : Math.min(box.height - PANE_LESS_PX, room - 2 * EDGE_PX), 0);
       const text = mid?.firstElementChild?.scrollHeight ?? 0;
       el.style.maxBlockSize = `${most}px`;
-      // three lines of the middle are always seen, on a phone over its button; only when even they have no room does a very long title scroll too
-      if (mid) mid.style.minBlockSize = `min(${text}px, ${sheet ? '3lh + 4rem' : '3lh'})`;
+      // three lines of the middle are always seen, over its button; only when even they have no room does a very long title scroll too
+      if (mid) mid.style.minBlockSize = `min(${text}px, ${mid.querySelector('.move-apply') ? '3lh + 4rem' : '3lh'})`;
     };
     fit();
     const seen = new ResizeObserver(fit);

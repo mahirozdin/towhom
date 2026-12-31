@@ -636,7 +636,7 @@ describe('the list and the numbers of a folder', () => {
       };
       await a.call('enqueueFolderOp', operation(place('F', 'm2'), add('F', S), { pin: { folder: 'F' } }));
       await a.online();
-      await a.notice("Firma wasn't pinned: 8 folders are pinned already. New mail also shows in Primary.");
+      await a.notice("Firma wasn't pinned: 8 folders are pinned already. Its mail also shows in Primary.");
       expect(a.q('[data-notice="folder"] [role="status"]')).not.toBeNull();
     }, TIMEOUT);
   });
