@@ -1,10 +1,10 @@
 # P26 — Fixes from the first walkthrough: task specifications
 
-> Last updated: 2026-12-31 — P26.17, P26.16, P26.15
+> Last updated: 2026-12-31 — P26.18, P26.17, P26.16, P26.15
 > Source: walk through the finished P24–P26 on 2026-12-31 (desktop, phone width, second device, offline), code reading at `9a1a4070`; [folders](../../product/folders.md), [ADR-0037](../../adr/0037-user-folders-and-filters.md) · Owner of: the task specifications P26.12–P26.21 and the measures they change
 
 The walk found no blocker, but words that were not true, a typed value that was lost and a letter that archived a message. These ten tasks close that.
-Behaviour and texts are in [folders](../../product/folders.md), which already says what these tasks build; this file does not repeat its text tables. **Built so far: P26.12, P26.13, P26.14, P26.15, P26.16, P26.17.**
+Behaviour and texts are in [folders](../../product/folders.md), which already says what these tasks build; this file does not repeat its text tables. **Built so far: P26.12, P26.13, P26.14, P26.15, P26.16, P26.17, P26.18.**
 
 ## How to read a task
 
@@ -292,8 +292,11 @@ empty reader still says "Select a message to read it."
 
 **Expected**
 - **Move menu** on a wide screen: as high as the room under its button, at most 32rem [PROPOSED], with the helper of P26.17. When it has to scroll, its scroll bar is seen all the time, so that it is clear that more follows.
+  Settled when built: Firefox has no way to force that where the system hides scroll bars; there it is as the system has it.
 - **Drafts** is a target only when all chosen messages are drafts, **Sent** only when the user wrote all of them (From is an own address or alias and none is a draft). This holds for one and for several mailboxes, for the menu, the sheet and `V`. Decided: a sent message in Trash can so go
   back to Sent; for a mixed selection neither is offered.
+  Settled when built: over several mailboxes Sent is an entry like Trash, off when one of them has none; before, it was not in that menu at all. On Gmail neither is a target, as before (P22.32). The aliases are read when the menu opens for the first time; without a connection only the own
+  addresses count.
 - **Folder menu:** a second line under "Pause filter", "Resume" and "Changes", as "Delete folder" has one.
 - **Foot of the sidebar:** one mailbox that needs a sign-in is named, "{account}: sign-in needed" / "{account}: oturum açılması gerekiyor"; with several "{count} accounts need a sign-in" / "{count} hesapta oturum açılması gerekiyor". A long address is cut in its middle part, never the words after it.
 - **Reader** with ticked rows and no open message: "{count} messages selected" / "{count} ileti seçili" (one: "1 message selected" / "1 ileti seçili"), without the hint about keys. An open message stays. [P27.04](p27-extras-gmail-tabs.md#p2704--select-all-in-view) replaces this by its summary from two rows on.

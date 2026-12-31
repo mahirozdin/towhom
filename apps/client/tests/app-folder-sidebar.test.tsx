@@ -348,10 +348,30 @@ describe('the sidebar', () => {
     await a.until(() => a.q('[data-section="folders"] h2')?.textContent === 'Klasörler');
     expect(a.q('[data-section="folders"] h2')?.textContent).toBe('Klasörler');
     await a.press('li:has([data-user-folder="F"]) [data-action="folder-more"]');
-    expect([...a.el.querySelectorAll('.menu-item')].map((x) => x.textContent)).toEqual(['Filtre ekle', 'Yeniden adlandır', 'Simge ve renk', 'Değişiklikler', 'Geriye al', 'Klasörü silİletileriniz silinmez']);
+    expect([...a.el.querySelectorAll('.menu-item')].map((x) => x.textContent)).toEqual(['Filtre ekle', 'Yeniden adlandır', 'Simge ve renk', 'DeğişikliklerYapılanları görün ve geri alın', 'Geriye al', 'Klasörü silİletileriniz silinmez']);
     await a.press('[data-menu-item="delete"]');
     await a.shown('[role="alertdialog"]');
     expect(a.q('[role="alertdialog"] h2')?.textContent).toBe('Firma klasörü silinsin mi?');
+  }, TIMEOUT);
+});
+
+describe('the second lines of the menu (P26.18)', () => {
+  it.each([
+    ['en-US', 'New messages stop coming, the ones here stay', 'Also takes in what came meanwhile', 'See what was changed and undo it'],
+    ['tr-TR', 'Yeni iletiler gelmez, buradakiler kalır', 'Arada gelenler de alınır', 'Yapılanları görün ve geri alın'],
+  ])('"Pause filter", "Resume" and "Changes" say what they do, %s', async (language, pause, resume, changes) => {
+    const a = await start({ has: [create('F', 'Firma', filterOf(S))], language });
+    const line = (item: string) => a.q(`[data-menu-item="${item}"] small`)?.textContent;
+    const more = 'li:has([data-user-folder="F"]) [data-action="folder-more"]';
+    await a.shown(more);
+    await a.settle(); // what the server offers is known a moment after the folders
+    await a.press(more);
+    expect([line('pause'), line('changes')]).toEqual([pause, changes]);
+    await a.press('[data-menu-item="pause"]');
+    await a.until(() => a.server.requests.length > 0);
+    await a.settle();
+    await a.press(more);
+    expect([line('pause'), line('changes')]).toEqual([resume, changes]);
   }, TIMEOUT);
 });
 

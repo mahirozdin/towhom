@@ -296,7 +296,7 @@ describe('accounts of the tree (P24.07)', () => {
     expect(app.q(`${box(ACC2)} .account-row`)?.tagName).toBe('BUTTON');
     expect(app.q(`.mail-list [data-account-id="${ACC2}"][data-problem="sign-in"] [data-action="mailbox-reconnect"]`)).not.toBeNull();
     await app.shown('[data-sync-foot][data-level="attention"]');
-    expect(app.q('[data-sync-foot]')?.textContent).toBe('Sign-in needed');
+    expect(app.q('[data-sync-foot]')?.textContent).toMatch(/^generic 2: sign-in needed$/);
   }, TIMEOUT);
 });
 

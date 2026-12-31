@@ -1828,7 +1828,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     ...(targets().length > 0 && actions ? {
       ...(movedBy({ kind: 'archive' }, targets(), folders).length > 0 ? { 'mail.archive': () => act({ kind: 'archive' }, targets()) } : {}),
       ...(movedBy({ kind: 'trash' }, targets(), folders).length > 0 ? { 'mail.trash': () => act({ kind: 'trash' }, targets()) } : {}),
-      ...(moveTargets(targets(), folders).length + moves.offer(targets()).length > 0 ? { 'mail.move': openMove } : {}),
+      ...(moveTargets(targets(), folders, undefined, moves.ownAddresses).length + moves.offer(targets()).length > 0 ? { 'mail.move': openMove } : {}),
       'mail.star': () => {
         const list = targets();
         act({ kind: 'set_flagged', value: !list.every((m) => m.flags.flagged) }, list);
@@ -1989,7 +1989,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
 
   /** The bar of ticked rows, whatever it looks like. */
   const ticked = {
-    targets: bulk, folders, accounts: named, move: moveMenu('list'), ownTargets: moves.offer(bulk), onMoveTo: (target: string) => moveToFolder(target, bulk), keysOf: cmd.keysOf,
+    targets: bulk, folders, accounts: named, ownAddresses: moves.ownAddresses, move: moveMenu('list'), ownTargets: moves.offer(bulk), onMoveTo: (target: string) => moveToFolder(target, bulk), keysOf: cmd.keysOf,
     onAction: (r: ActionRequest) => act(r, bulk), onSnooze: handlers['mail.snooze'], reminders: rem.menu('list', bulk),
   };
   /** What the sheet of a phone moves. */
@@ -2176,7 +2176,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
           <div className="reader-behind" inert={covers}>
           {open ? (
             <ActionBar message={open} size={layout === 'one' ? 'phone' : width >= FULL_BAR_PX ? 'full' : 'short'} folders={folders}
-              onAction={actions && !open.remoteOnly ? (r) => act(r, [open]) : undefined} move={moveMenu('reader')} ownTargets={moves.offer([open])} onMoveTo={(target) => moveToFolder(target, [open])} accounts={named}
+              onAction={actions && !open.remoteOnly ? (r) => act(r, [open]) : undefined} move={moveMenu('reader')} ownTargets={moves.offer([open])} onMoveTo={(target) => moveToFolder(target, [open])} accounts={named} ownAddresses={moves.ownAddresses}
               reminders={rem.menu('reader', [open])} tools={tools} keysOf={cmd.keysOf} onBack={goBack}
               onPrevious={at > 0 ? () => step(-1) : null} onNext={entry === null && at < state.items.length - 1 ? () => step(1) : null}>
               {layout === 'one' ? <h2 id="workspace-reader-back" className="visually-hidden" tabIndex={-1} ref={readerHeading} dir="auto">{title}</h2> : null}
@@ -2211,7 +2211,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
               </div>}
             </>
           ) : (
-            <StateView icon={mail} title={t('mail.reader.none')}>{emptyHint === '' ? null : emptyHint}</StateView>
+            <StateView icon={mail} title={selecting ? t('mail.reader.selected', { count: bulk.length }) : t('mail.reader.none')}>{selecting || emptyHint === '' ? null : emptyHint}</StateView>
           )}
           </div>
           {composing && composeFrom ? (
@@ -2236,7 +2236,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
       {hostNotices ? null : <Notices notices={notices} closeAfterMs={actions?.noticeMs} onScheduled={() => showList('scheduled')} onDraft={(id) => openDraft(id)} />}
       {cmd.overlay}
       {layout === 'one' && moveAt !== null ? (
-        <MoveSheet messages={sheetFor} folders={moveTargets(sheetFor, folders, { accounts: named, roles: roleNames(t) })} ownTargets={moves.offer(sheetFor)} onMoveTo={(target) => moveToFolder(target, sheetFor)}
+        <MoveSheet messages={sheetFor} folders={moveTargets(sheetFor, folders, { accounts: named, roles: roleNames(t) }, moves.ownAddresses)} ownTargets={moves.offer(sheetFor)} onMoveTo={(target) => moveToFolder(target, sheetFor)}
           accounts={named} onMove={(to) => act({ kind: 'move', targets: to.targets }, sheetFor)} notIn={(ids) => whyNot({ missing: ids })} onClose={() => setMoveAt(null)} />
       ) : null}
       <DragCard names={targetNames} />

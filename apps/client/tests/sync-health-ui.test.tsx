@@ -93,11 +93,11 @@ async function seededStore() {
 const caller = (store: LocalStore): MailStoreCaller =>
   ({ call: (m: string, ...a: unknown[]) => (store as unknown as Record<string, (...x: unknown[]) => Promise<unknown>>)[m]?.(...a) }) as MailStoreCaller;
 
-async function render(store: LocalStore, runtimes: HealthRuntime[], opts: { locale?: Locale; storage?: () => Promise<StorageStatus> } = {}) {
+async function render(store: LocalStore, runtimes: HealthRuntime[], opts: { locale?: Locale; labels?: ReadonlyMap<string, string>; storage?: () => Promise<StorageStatus> } = {}) {
   host = document.createElement('div');
   document.body.append(host);
   const root = createRoot(host);
-  const labels = new Map([['acc-a', 'Gmail (iş)'], ['acc-b', 'Outlook']]);
+  const labels = opts.labels ?? new Map([['acc-a', 'Gmail (iş)'], ['acc-b', 'Outlook']]);
   await act(async () => root.render(
     <I18nProvider locale={opts.locale ?? 'en'}>
       <SyncHealthProvider store={caller(store)} runtimes={runtimes} labels={labels} now={() => NOW} {...(opts.storage ? { storage: opts.storage } : {})}>
@@ -175,6 +175,25 @@ describe('sync health panel (P11.09, UX-13)', () => {
     host?.remove();
     const waits = await render(store, [rt('acc-a'), rt('acc-b')]);
     expect(waits.text('[data-sync-foot]')).toBe('Changes waiting to be sent: 1');
+  });
+
+  it('one mailbox that needs a sign-in is named, several are counted; the name is cut in its middle only (P26.18)', async () => {
+    const LONG = 'muhasebe.ve.tedarik.zinciri.birimi.kuzey@uzunkurumadi.example'; // 60 characters and more
+    for (const [locale, one, both] of [
+      ['en', ': sign-in needed', '2 accounts need a sign-in'], ['tr', ': oturum açılması gerekiyor', '2 hesapta oturum açılması gerekiyor'],
+    ] as const) {
+      const store = await seededStore();
+      await store.upsertAccount({ ...account('acc-b'), provider_preset: 'outlook', connection_state: 'auth_required', revision: 9 });
+      const ui = await render(store, [rt('acc-a'), rt('acc-b')], { locale, labels: new Map([['acc-a', 'Gmail (iş)'], ['acc-b', LONG]]) });
+      expect(ui.text('[data-sync-foot]')).toBe(`${LONG}${one}`);
+      // the end of the name has its own part, with the sign after it: only the part before gives way
+      expect(ui.text('[data-sync-foot] .cut-start')).toBe(LONG.slice(0, -6));
+      expect(ui.text('[data-sync-foot] .cut-end')).toBe(`${LONG.slice(-6)}:`);
+      host?.remove();
+      await store.upsertAccount({ ...account('acc-a'), connection_state: 'auth_required', revision: 9 });
+      expect((await render(store, [rt('acc-a'), rt('acc-b')], { locale })).text('[data-sync-foot]')).toBe(both);
+      host?.remove();
+    }
   });
 
   it('details: mailbox states, pending counts, rolled-back changes with reason, Try again and Dismiss', async () => {

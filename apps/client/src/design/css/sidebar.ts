@@ -89,7 +89,10 @@ li:not([data-state="connected"]) > .account-row { min-block-size: 2.625rem; padd
 
 .sync-foot { display: flex; align-items: center; min-inline-size: 0; gap: 0.5rem; min-block-size: 2rem; margin-inline-start: -0.5rem; padding: 0 0.5rem; border-radius: 0.5rem; }
 .sync-foot:hover { background: color-mix(in srgb, var(--color-text) 6%, transparent); }
-.sync-foot > span:last-child { overflow-wrap: anywhere; }
+.sync-foot > span:last-child { min-inline-size: 0; overflow-wrap: anywhere; }
+.cut-middle { display: inline-flex; max-inline-size: 100%; white-space: pre; }
+.cut-middle > :is(.cut-start, .cut-end) { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; }
+.cut-middle > .cut-start { flex-shrink: 9999; }
 .sync-dot { inline-size: 0.5rem; block-size: 0.5rem; flex: none; border-radius: 50%; background: var(--color-success); }
 [data-level="offline"] > .sync-dot { border: 2px solid var(--color-text-muted); background: transparent; }
 :is([data-level="server_unavailable"], [data-level="signed_out"], [data-level="provider_outage"], [data-level="attention"], [data-level="unknown"]) > .sync-dot { background: var(--color-warning); }

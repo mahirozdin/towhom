@@ -517,6 +517,8 @@ function mailAddress(raw: string): string[] | null {
 }
 /** A bare address is read first as it is: `parseMailbox` looks for an address in a text and cuts `o'brien@` short. */
 const headerAddress = (raw: string) => mailAddress(raw) ?? mailAddress(parseMailbox(raw).address) ?? [];
+/** The address of a From as a filter compares it; null = there is none that can be read. */
+export const senderAddress = (raw: string): string | null => canonicalAddress(headerAddress(raw)[0] ?? '');
 
 export function mailFacts(m: MessageFacts): MailFacts {
   return {

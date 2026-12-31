@@ -400,7 +400,7 @@ describe('batch actions (P11.06)', () => {
     const leaves = (r: ActionRequest, folderId: string) => leavesShown(r, { folders: [{ accountId: 'acc-g', folderId }] }, at(folderId), plain);
     expect(['g-label', 'g-all', 'g-sent'].map((f) => leaves({ kind: 'move', targets: { 'acc-g': 'g-inbox' } }, f))).toEqual([true, true, true]);
     expect(leaves({ kind: 'move', targets: { 'acc-g': 'g-label' } }, 'g-label')).toBe(false);
-    expect(moveTargets([at('g-label')], plain).map((f) => f.key)).toEqual(['g-inbox', 'g-all', 'g-trash', 'g-junk', 'g-sent']);
+    expect(moveTargets([at('g-label')], plain).map((f) => f.key)).toEqual(['g-inbox', 'g-all', 'g-trash', 'g-junk']);
     expect(destinationFolder({ kind: 'archive' }, 'acc-g', plain)).toBeUndefined();
     expect(destinationFolder({ kind: 'archive' }, 'acc-g', gmail)?.folderId).toBe('g-all');
   });
@@ -416,7 +416,53 @@ describe('batch actions (P11.06)', () => {
     const own = (labels: boolean) => (['inbox', 'flagged', 'important', 'drafts', 'sent', null] as const).map((role) => (
       { accountId: 'acc-g', folderId: `g-${role ?? 'label'}`, name: role ?? 'İş', role, unread: 0, total: 0, ...(labels ? { labels: true as const } : {}) }));
     expect(moveTargets([at('g-inbox')], own(true)).map((f) => f.key)).toEqual(['g-important', 'g-label']);
-    expect(moveTargets([at('g-inbox')], own(false)).map((f) => f.key)).toEqual(['g-flagged', 'g-important', 'g-drafts', 'g-sent', 'g-label']);
+    expect(moveTargets([at('g-inbox')], own(false)).map((f) => f.key)).toEqual(['g-flagged', 'g-important', 'g-label']);
+  });
+
+  describe('Drafts and Sent as targets (P26.18)', () => {
+    const OWN = new Set(['deniz@kuzeyatolye.example', 'satis@kuzeyatolye.example']);
+    const roles = ['inbox', 'drafts', 'sent', 'archive', 'trash'] as const;
+    const both = (['a', 'b'] as const).flatMap((accountId) => roles.map((role) => ({ accountId, folderId: `${accountId}-${role}`, name: role, role, unread: 0, total: 0 })));
+    const from = (accountId: string, role: string, sender: string | null, draft = false) => ({
+      accountId, messageId: `${accountId}-${role}-${sender}-${draft}`, folderIds: [`${accountId}-${role}`], flags: flags({ draft }),
+      envelope: sender === null ? null : { sender, subject: '', snippet: '' },
+    }) as unknown as StoredMessage;
+    const RECEIVED = 'Priya Nair <priya@nairlighting.example>';
+    const MINE = 'Deniz Aksoy <Deniz@KuzeyAtolye.example>';
+    const ALIAS = 'satis@kuzeyatolye.example';
+    const offered = (messages: StoredMessage[], own: ReadonlySet<string> = OWN, folders: Parameters<typeof moveTargets>[1] = both) =>
+      moveTargets(messages, folders, { accounts: [], roles: {} }, own).flatMap((x) => (x.role === 'drafts' || x.role === 'sent' ? [x.role] : []));
+
+    it.each([
+      ['a received message', [from('a', 'inbox', RECEIVED)], []],
+      ['received messages of two mailboxes', [from('a', 'inbox', RECEIVED), from('b', 'archive', RECEIVED)], []],
+      ['a draft in Trash', [from('a', 'trash', MINE, true)], ['drafts']],
+      ['drafts of two mailboxes in Trash', [from('a', 'trash', MINE, true), from('b', 'trash', null, true)], ['drafts']],
+      ['a sent message in Trash', [from('a', 'trash', MINE)], ['sent']],
+      ['sent messages of two mailboxes', [from('a', 'trash', MINE), from('b', 'archive', ALIAS)], ['sent']],
+      ['a draft and a sent message', [from('a', 'trash', MINE, true), from('a', 'trash', MINE)], []],
+      ['a draft and a received one', [from('a', 'trash', MINE, true), from('b', 'inbox', RECEIVED)], []],
+      ['a sent and a received one', [from('a', 'trash', MINE), from('a', 'inbox', RECEIVED)], []],
+      ['from an alias, in Archive', [from('a', 'archive', ALIAS)], ['sent']],
+      ['a sender that only looks like the user', [from('a', 'archive', `"${ALIAS}" <priya@nairlighting.example>`)], []],
+      ['a message without a sender yet, or with none', [from('a', 'archive', null)], []],
+      ['an empty sender', [from('a', 'archive', '')], []],
+    ] as const)('%s', (_, messages, expected) => {
+      expect(offered([...messages])).toEqual(expected);
+    });
+
+    it('without the own addresses nothing is called sent; Gmail makes neither by a move', () => {
+      expect(offered([from('a', 'trash', MINE)], new Set())).toEqual([]);
+      const labels = both.map((f) => ({ ...f, labels: true as const }));
+      const mixed = both.map((f) => (f.accountId === 'b' ? { ...f, labels: true as const } : f));
+      expect(offered([from('a', 'trash', MINE), from('b', 'trash', MINE)], OWN, mixed)).toEqual([]);
+      expect([offered([from('a', 'inbox', RECEIVED)], OWN, labels), offered([from('a', 'trash', MINE)], OWN, labels), offered([from('a', 'trash', MINE, true)], OWN, labels)]).toEqual([[], [], []]);
+    });
+
+    it('when only they would be left there is no target', () => {
+      const few = both.filter((f) => f.accountId === 'a' && ['inbox', 'drafts', 'sent'].includes(f.role));
+      expect(moveTargets([from('a', 'inbox', RECEIVED)], few, undefined, OWN)).toEqual([]);
+    });
   });
 
   it('a draft is not reported as spam (P22.32)', () => {
@@ -582,7 +628,7 @@ describe('a selection over several mailboxes (P24.04)', () => {
   it('of one mailbox the menu is its own folders, none of them off', async () => {
     const { read, menu } = await three();
     expect(menu(await read('a1', 'a2')).map((x) => [x.key, x.targets, x.missing])).toEqual(
-      ['a-in', 'a-dr', 'a-ar', 'a-ju', 'a-tr', 'a-fa', 'a-ve'].map((id) => [id, { a: id }, []]));
+      ['a-in', 'a-ar', 'a-ju', 'a-tr', 'a-fa', 'a-ve'].map((id) => [id, { a: id }, []]));
   });
 
   it('5: a message that is in the folder already neither moves nor counts', async () => {

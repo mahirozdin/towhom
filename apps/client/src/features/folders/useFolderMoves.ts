@@ -87,6 +87,8 @@ export interface FolderMoves {
   taken(messages: readonly StoredMessage[], target: string, spots?: ReadonlyMap<string, MailSpot>): readonly StoredMessage[];
   /** There is a folder to move to. */
   offered: boolean;
+  /** The addresses of the user, canonical: of every mailbox, and the aliases as far as they were read. */
+  ownAddresses: ReadonlySet<string>;
   /** Keeps the move on this device; `kept` runs when the store has it, or refused it. */
   begin(target: string, messages: readonly StoredMessage[], kept: () => void): void;
   /** The panel, while it stands. */
@@ -188,11 +190,17 @@ export function useFolderMoves(o: FolderMovesOptions): FolderMoves {
     const choices = choicesOf(scene);
     return choices === null ? null : { scene, choices };
   }, [lasting, done, own, ownAddresses]);
-  const readAliases = () => {
-    for (const accountId of new Set(folders.map((f) => f.accountId))) {
-      if (!aliases.has(accountId)) o.aliases?.(accountId).then((all) => setAliases((was) => new Map(was).set(accountId, all)), nothing);
+  const { aliases: aliasesOf } = o;
+  const readAliases = useCallback((accountIds: Iterable<string>) => {
+    for (const accountId of new Set(accountIds)) {
+      if (!aliases.has(accountId)) aliasesOf?.(accountId).then((all) => setAliases((was) => new Map(was).set(accountId, all)), nothing);
     }
-  };
+  }, [aliases, aliasesOf]);
+  // P26.18: what came from an alias can go to Sent
+  const askedAccounts = o.asking === null ? null : JSON.stringify([...new Set(o.asking.map((m) => m.accountId))]);
+  useEffect(() => {
+    if (askedAccounts !== null) readAliases(JSON.parse(askedAccounts) as string[]);
+  }, [askedAccounts, readAliases]);
 
   const decide = (answer: Answer) => {
     const now = job.current;
@@ -260,7 +268,7 @@ export function useFolderMoves(o: FolderMovesOptions): FolderMoves {
     const mine: Job = { turn: ++turns.current, request: null, id: null, over: null, kept, decided: null };
     job.current = mine;
     const at = new Date().toISOString();
-    if (lasting) readAliases();
+    if (lasting) readAliases(folders.map((f) => f.accountId));
     const ids = [...new Set(messages.map((m) => m.messageId))];
     const made = (async () => {
       const before = await store.call('mailSpots', ids);
@@ -326,6 +334,6 @@ export function useFolderMoves(o: FolderMovesOptions): FolderMoves {
       const r = offered === null ? null : movable(messages, target, facts(messages, spots));
       return r?.state === 'on' ? r.messages : [];
     },
-    begin, done: gone ? null : done, ask: gone ? null : ask, decide, end,
+    ownAddresses, begin, done: gone ? null : done, ask: gone ? null : ask, decide, end,
   };
 }

@@ -9,7 +9,7 @@ import { act } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { MailStoreCaller } from '../src/store/mailbox';
 import type { FolderOp } from '../src/store/userFolders';
-import { ACC, ACC2, type Mail, type Net, type SignInOptions, cleanUpApps, mailbox, openApp, settle } from './app-support';
+import { ACC, ACC2, type Mail, type Net, type SignInOptions, cleanUpApps, mailbox, openApp, settle, unmount } from './app-support';
 import { FakeFolderServer, filterOf, folderRoutes, operation, place, sendersOf } from './folder-support';
 import { folder } from './store-support';
 
@@ -33,12 +33,13 @@ const row = (id: string) => `.mail-list .inbox-row[data-message-id="${id}"]`;
 const reading = (id: string) => `.reader-message[data-message-id="${id}"]`;
 const OPTION = '.menu-search [role="option"]';
 
-async function start(o: SignInOptions & { has?: FolderOp[]; mails?: Mail[]; places?: [string, string][]; two?: boolean; width?: number; at?: string } = {}) {
+async function start(o: SignInOptions & { has?: FolderOp[]; mails?: Mail[]; places?: [string, string][]; two?: boolean; width?: number; at?: string; prepare?(net: Net): void } = {}) {
   vi.stubGlobal('innerWidth', o.width ?? 1440);
   const net: Net = { online: true, accounts: o.two ? [ACC, ACC2] : [ACC], features: ['user_folders'] };
   const server = new FakeFolderServer();
   for (const op of o.has ?? []) server.other(op);
   folderRoutes(net, server);
+  o.prepare?.(net);
   const box = mailbox(net, ACC, {
     folders: [folder('in', 'INBOX', 'inbox'), folder('ar', 'Arşiv', 'archive'), folder('ju', 'Spam', 'junk'), folder('tr', 'Çöp', 'trash'), folder('se', 'Sent', 'sent'), folder('dr', 'Drafts', 'drafts'), folder('fa', 'Faturalar')],
     mails: o.mails ?? [mail('m1', 1), mail('m2', 2), mail('m3', 3)],
@@ -421,7 +422,24 @@ describe('a move to a folder, once (P26.06)', () => {
     await a.open('m2');
     await a.key('v');
     expect(a.q('[data-folder-move], .menu-group')).toBeNull();
-    expect(a.options()).toEqual(['Drafts', 'Sent', 'Archive', 'Spam', 'Trash', 'Faturalar']);
+    expect(a.options()).toEqual(['Archive', 'Spam', 'Trash', 'Faturalar']);
+  }, TIMEOUT);
+
+  it('P26.18: Sent is offered for a message in Archive that came from an alias, on a desktop by V and on a phone in the sheet', async () => {
+    for (const width of [1440, 390]) {
+      const a = await start({ mails: [mail('m1', 1, 'Satis@firma.example', { folders: ['ar'] }), mail('m2', 2)], width, prepare: (net) => net.routes?.unshift({
+        method: 'GET', path: /^\/v1\/accounts\/[^/]+\/sender-addresses/, answer: () => ({ declarable: true, addresses: [
+          { address: 'ben@firma.example', source: 'account', status: 'verified', usable: true }, { address: 'satis@firma.example', source: 'declared', status: 'verified', usable: true },
+        ] }),
+      }) });
+      if (width === 390) await a.press('[data-action="boxes"]');
+      await a.list('[data-view="archive"]');
+      await a.open('m1');
+      await a.press('.reader-bar [data-action="move"]');
+      await a.shown('[data-folder-target][data-role="sent"]');
+      expect(a.q('[data-folder-target][data-role="drafts"]')).toBeNull();
+      unmount();
+    }
   }, TIMEOUT);
 
   it('18: a message without a sender or a subject says so in the card', async () => {

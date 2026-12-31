@@ -70,6 +70,8 @@ interface SyncHealthState {
   level: HealthLevel | 'unknown' | 'loading';
   /** Null while loading, or when the device could not be read. */
   view: SyncHealthView | null;
+  /** What a mailbox is called: its address, else its provider. */
+  label(accountId: string): string;
   /** The last success, in words. */
   when(iso: string | null): string;
   retryAll(): void;
@@ -178,7 +180,7 @@ export function SyncHealthProvider({ store, runtimes, labels, storage, refreshKe
   const label = (id: string) => labels?.get(id) ?? loaded?.inputs.accounts.find((a) => a.accountId === id)?.providerPreset ?? id;
   const state: SyncHealthState = {
     // the runtimes notice it only with their next request
-    level: view ? (cut ? 'offline' : view.level) : (failed ? 'unknown' : 'loading'), view, when, retryAll, openDetails: () => setDetails(true),
+    level: view ? (cut ? 'offline' : view.level) : (failed ? 'unknown' : 'loading'), view, label, when, retryAll, openDetails: () => setDetails(true),
   };
 
   return (
@@ -251,16 +253,36 @@ export function SyncHealthProvider({ store, runtimes, labels, storage, refreshKe
 /** Without the full stop of a sentence: it stands in a line with something after it. */
 const short = (text: string) => text.replace(/\.$/, '');
 
+/** So many characters at the end of a name stay as long as they have room: the foot is 116 px wide at 1024 px with text at 200 %. */
+const NAME_END = 6;
+
+/** "{account}: sign-in needed": a name without room is cut in its middle, the words after it never (P26.18). */
+function SignInOf({ name }: { name: string }) {
+  const [before = '', after = ''] = useT()('mail.health.signInOf').split('{account}');
+  const letters = [...name];
+  // the sign that follows the name stays on its line
+  const sign = after.split(' ', 1)[0] ?? '';
+  return (
+    <>
+      {before}
+      <span className="cut-middle"><span className="cut-start">{letters.slice(0, -NAME_END).join('')}</span><span className="cut-end">{letters.slice(-NAME_END).join('')}{sign}</span></span>
+      {after.slice(sign.length)}
+    </>
+  );
+}
+
 /** In the foot of the sidebar: how the sync stands, in a few words; opens the details. */
 export function SyncFoot() {
   const t = useT();
   const health = useSyncHealth();
   if (!health || health.level === 'loading') return <span data-sync-foot="" data-level="loading" aria-busy="true" />;
-  const { level, view, when } = health;
+  const { level, view, label, when } = health;
   if (level === 'unknown' || !view) return <span className="sync-foot" data-sync-foot="" data-level="unknown"><span className="sync-dot" /><span>{short(t('mail.health.loadFailed'))}</span></span>;
+  const refused = level === 'attention' ? view.mailboxes.filter((m) => m.issue === 'sign_in') : [];
+  const [first] = refused;
   const text = level === 'ok' && view.waiting > 0 ? short(t('mail.health.waitingShort', { count: view.waiting }))
     : level === 'ok' ? `${short(t('mail.health.level.ok'))}, ${when(view.lastSyncAt)}`
-    : level === 'attention' && view.mailboxes.some((m) => m.issue === 'sign_in') ? t('mail.health.issue.sign_in')
+    : first ? refused.length === 1 ? <SignInOf name={label(first.accountId)} /> : t('mail.health.signInCount', { count: refused.length })
       : short(t(`mail.health.level.${level}`));
   return (
     <button type="button" className="sync-foot" data-sync-foot="" data-level={level} data-action="sync-details" aria-haspopup="dialog" title={t('mail.health.showDetails')} onClick={health.openDetails}>

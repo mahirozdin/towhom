@@ -483,7 +483,7 @@ describe('the folder and its rows', () => {
     await a.does(operation(place('F', 'm2')));
     await a.open('F');
     await a.press('[data-action="folder-page-more"]');
-    expect(a.all('.menu-item').map((x) => x.textContent)).toEqual(['Edit filter', 'Pause filter', 'Rename', 'Icon and color', 'Changes', 'Move later', 'Delete folderYour messages are not deleted']);
+    expect(a.all('.menu-item').map((x) => x.textContent)).toEqual(['Edit filter', 'Pause filterNew messages stop coming, the ones here stay', 'Rename', 'Icon and color', 'ChangesSee what was changed and undo it', 'Move later', 'Delete folderYour messages are not deleted']);
     await a.press('[data-menu-item="delete"]');
     await a.shown('[role="alertdialog"]');
     expect(a.at()?.dataset['action']).toBe('folder-cancel');

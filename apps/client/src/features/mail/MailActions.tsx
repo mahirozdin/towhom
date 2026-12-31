@@ -38,6 +38,8 @@ export interface ActionBarProps extends OwnMoves {
   move: MoveMenuControl;
   /** The mailboxes, by address. */
   accounts?: MoveNames['accounts'];
+  /** The user's own addresses (`FolderMoves`): what came from one can go to Sent. */
+  ownAddresses?: ReadonlySet<string>;
   /** Omitted = nothing can be snoozed or followed up here. */
   reminders?: ReminderMenuControl | undefined;
   /** What the message offers itself; null while its text is not there. */
@@ -95,7 +97,7 @@ export function LeaveButton({ kind, targets, folders, onAction, keys, tooltip = 
 }
 
 /** The one bar over the open message: each action stands in it or in its More menu, never in both (P22.04). */
-export function ActionBar({ message, size, folders, onAction, move, ownTargets, onMoveTo, accounts = [], reminders, tools, onPrevious, onNext, onBack, keysOf, children }: ActionBarProps) {
+export function ActionBar({ message, size, folders, onAction, move, ownTargets, onMoveTo, accounts = [], ownAddresses, reminders, tools, onPrevious, onNext, onBack, keysOf, children }: ActionBarProps) {
   const t = useT();
   const more = useRef<HTMLButtonElement>(null);
   const snooze = useRef<HTMLButtonElement>(null);
@@ -103,7 +105,7 @@ export function ActionBar({ message, size, folders, onAction, move, ownTargets, 
   const withKeys = keysProps(keysOf);
   const targets = [message];
   const { seen, flagged } = message.flags;
-  const moveTo = moveTargets(targets, folders);
+  const moveTo = moveTargets(targets, folders, undefined, ownAddresses);
   const spam = spamRequest(targets, folders);
   const act = onAction ?? (() => undefined);
   const can = onAction !== undefined;
@@ -181,6 +183,8 @@ export interface BulkBarProps extends OwnMoves {
   folders: readonly MailboxFolder[];
   /** The mailboxes in their order, by address: a folder that one of them does not have says so (P24.04). */
   accounts: MoveNames['accounts'];
+  /** The user's own addresses (`FolderMoves`): what came from one can go to Sent. */
+  ownAddresses?: ReadonlySet<string>;
   onAction(request: ActionRequest): void;
   /** From 1280 px "Move to" has its own button; below that it is the first item of More. */
   wide: boolean;
@@ -196,12 +200,12 @@ export interface BulkBarProps extends OwnMoves {
 }
 
 /** What the ticked messages offer, for the bar of every width. */
-export function useBulkActions({ targets, folders, accounts, onAction, onSnooze, ownTargets, onMoveTo, keysOf }: Pick<BulkBarProps, 'targets' | 'folders' | 'accounts' | 'onAction' | 'onSnooze' | 'ownTargets' | 'onMoveTo' | 'keysOf'>) {
+export function useBulkActions({ targets, folders, accounts, ownAddresses, onAction, onSnooze, ownTargets, onMoveTo, keysOf }: Pick<BulkBarProps, 'targets' | 'folders' | 'accounts' | 'ownAddresses' | 'onAction' | 'onSnooze' | 'ownTargets' | 'onMoveTo' | 'keysOf'>) {
   const t = useT();
   const locale = useLocale();
   const allSeen = targets.every((m) => m.flags.seen);
   const allFlagged = targets.every((m) => m.flags.flagged);
-  const moveTo = moveTargets(targets, folders, { accounts, roles: roleNames(t) });
+  const moveTo = moveTargets(targets, folders, { accounts, roles: roleNames(t) }, ownAddresses);
   const spam = spamRequest(targets, folders);
   const onMove = (to: MoveTarget) => onAction({ kind: 'move', targets: to.targets });
   const notIn = (ids: readonly string[]) => t('mail.actions.notIn', {

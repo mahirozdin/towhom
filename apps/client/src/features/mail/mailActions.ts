@@ -12,6 +12,7 @@
 //     part of it, may be done;
 //   - the mark-read preference decides whether opening a message marks it read: at once, after a short delay, or never.
 import type { FolderRole, MailActionKind } from '../../generated/api';
+import { senderAddress } from '../../store/folderFilter';
 import { groupFolders } from '../../store/folderGroups';
 import { type InboxView, belongsTo, belongsToUserFolders } from '../../store/importance';
 import type { StoredMessage } from '../../store/localStore';
@@ -295,6 +296,12 @@ export const foldersAfter = (r: ActionRequest, m: StoredMessage, own: readonly M
 export const isDraft = (m: StoredMessage, folders: readonly MailboxFolder[]): boolean =>
   m.flags.draft || folders.some((f) => f.role === 'drafts' && f.accountId === m.accountId && m.folderIds.includes(f.folderId));
 
+/** The user wrote it: it is no draft, and its From is one of `own`, the canonical addresses and aliases of the user (P26.18). */
+const isSent = (m: StoredMessage, folders: readonly MailboxFolder[], own: ReadonlySet<string>): boolean => {
+  const from = senderAddress(m.envelope?.sender ?? '');
+  return from !== null && own.has(from) && !isDraft(m, folders);
+};
+
 /** What a label account's own state shows as folders: a star, a draft and a sent mail are not made by a move (P22.32). */
 const STATE_ROLES: readonly MailboxFolder['role'][] = ['flagged', 'drafts', 'sent'];
 
@@ -315,18 +322,24 @@ export interface MoveNames {
   roles: Partial<Record<FolderRole, string>>;
 }
 
+const NOBODY: ReadonlySet<string> = new Set();
+
 /** The boxes every mailbox may have: `groupFolders` has no row for them. */
-const MOVE_BOXES = ['inbox', 'archive', 'junk', 'trash'] as const;
+const MOVE_BOXES = ['inbox', 'sent', 'archive', 'junk', 'trash'] as const;
 
 /**
  * Where a move of `targets` can go, in the order of the menu. Of one mailbox: its folders where it would change something. Of
- * several (P24.04): the rows of `groupFolders` over these mailboxes and Inbox, Archive, Spam and Trash by their role, where
+ * several (P24.04): the rows of `groupFolders` over these mailboxes and Inbox, Sent, Archive, Spam and Trash by their role, where
  * Archive of a label account is All Mail, as in the shared Archive. One that a mailbox does not have is in the list all the
  * same and names it (`missing`): a move never works for a part of the selection by design.
+ *
+ * Drafts is only for drafts, and Sent only for what the user wrote (`ownAddresses`, P26.18): a received message in one of them
+ * would look like one the user wrote. For a mixed selection neither is there.
  */
-export function moveTargets(targets: readonly StoredMessage[], folders: readonly MailboxFolder[], names: MoveNames = { accounts: [], roles: {} }): MoveTarget[] {
+export function moveTargets(targets: readonly StoredMessage[], folders: readonly MailboxFolder[], names: MoveNames = { accounts: [], roles: {} }, ownAddresses: ReadonlySet<string> = NOBODY): MoveTarget[] {
   const selected = new Set(targets.map((m) => m.accountId));
-  const own = folders.filter((f) => selected.has(f.accountId));
+  const written: Partial<Record<FolderRole, boolean>> = { drafts: targets.every((m) => isDraft(m, folders)), sent: targets.every((m) => isSent(m, folders, ownAddresses)) };
+  const own = folders.filter((f) => selected.has(f.accountId) && (f.role === null || written[f.role] !== false));
   const moves = mover(own, selected.size > 1);
   const changes = (to: FolderTargets) => targets.some((m) => moves({ kind: 'move', targets: to }, m));
   const closed = (f: MailboxFolder) => f.labels === true && STATE_ROLES.includes(f.role);
@@ -343,7 +356,7 @@ export function moveTargets(targets: readonly StoredMessage[], folders: readonly
     const found = accounts.flatMap(({ accountId }) =>
       (role === 'archive' ? destinationFolder({ kind: 'archive' }, accountId, own) : own.find((f) => f.accountId === accountId && f.role === role)) ?? []);
     const first = found[0];
-    if (!first) return [];
+    if (!first || found.some(closed)) return [];
     return [entry(`role:${role}`, names.roles[role] ?? first.name, role, Object.fromEntries(found.map((f) => [f.accountId, f.folderId])))];
   });
   const shut = new Set(own.filter(closed).map((f) => `${f.accountId} ${f.folderId}`));

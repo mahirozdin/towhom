@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // A menu that is narrowed by typing: a combobox over a listbox. The focus stays in the field; the arrow keys move the
 // active option and Enter takes it. An option that is off is found and read, but neither the arrows nor Enter reach it (P24.04). Options can
-// stand in groups with a heading (P26.06).
+// stand in groups with a heading (P26.06). It is as high as the room at its button, at most 32rem; then the options scroll, and the field stays (P26.18).
 import { type KeyboardEvent, type RefObject, useId, useLayoutEffect, useRef, useState } from 'react';
 import { filterByText } from '../../i18n/match';
 import { useBack } from '../back';
 import { Icon, type IconShape } from '../Icon';
-import { useFocusReturn, usePressOutside } from './layer';
-import { type MenuPlacement, placementClass } from './Menu';
+import { useFocusReturn, usePlaced, usePressOutside } from './layer';
+import { type MenuPlacement, opensUp, placementClass } from './Menu';
 
 export interface SearchOption {
   key: string;
@@ -49,9 +49,10 @@ function SearchPanel({ opener, onClose, placement = 'start', ...list }: Omit<Sea
   useFocusReturn(panel, opener);
   usePressOutside(panel, opener, onClose);
   useBack(true, onClose);
+  const place = usePlaced(panel, opener, opensUp(placement));
   return (
     <div ref={panel} className={`menu menu-search${placementClass(placement)}`} data-menu-open="">
-      <SearchList {...list} takesFocus onClose={onClose} onTab={() => {
+      <SearchList {...list} takesFocus onShown={place} onClose={onClose} onTab={() => {
         opener.current?.focus();
         onClose();
       }} />
@@ -60,9 +61,11 @@ function SearchPanel({ opener, onClose, placement = 'start', ...list }: Omit<Sea
 }
 
 /** The field and its options without the menu around them: also in a sheet (P26.09). */
-export function SearchList({ label, placeholder, empty, options, onSelect, onClose, onTab, takesFocus = false }: Pick<SearchMenuProps, 'label' | 'placeholder' | 'empty' | 'options' | 'onSelect' | 'onClose'> & {
+export function SearchList({ label, placeholder, empty, options, onSelect, onClose, onTab, onShown, takesFocus = false }: Pick<SearchMenuProps, 'label' | 'placeholder' | 'empty' | 'options' | 'onSelect' | 'onClose'> & {
   /** Omitted: Tab goes on as anywhere. */
   onTab?(): void;
+  /** The number of options in view changed; before it is drawn. */
+  onShown?(): void;
   takesFocus?: boolean;
 }) {
   const id = useId();
@@ -81,6 +84,9 @@ export function SearchList({ label, placeholder, empty, options, onSelect, onClo
   useLayoutEffect(() => {
     if (takesFocus) field.current?.focus();
   }, [takesFocus]);
+
+  const count = shown.length;
+  useLayoutEffect(() => onShown?.(), [count, onShown]);
 
   const choose = (option: SearchOption | undefined) => {
     if (!option || option.disabled) return;

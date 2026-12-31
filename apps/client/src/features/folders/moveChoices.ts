@@ -5,7 +5,7 @@
 import type { MessageKey, Params } from '../../i18n';
 import type { Translate } from '../../i18n/I18nProvider';
 import { parseMailbox } from '../../reader/sender';
-import { type FolderDefinition, type Sender, covers, holds, mailFacts, readFilter, sameSender, senderOf, takesSender, wholeSecond } from '../../store/folderFilter';
+import { type FolderDefinition, type Sender, covers, holds, readFilter, sameSender, senderAddress, takesSender, wholeSecond } from '../../store/folderFilter';
 import { PRIMARY, edit } from '../../store/folderOperations';
 import type { StoredMessage } from '../../store/localStore';
 import { isPublicMailDomain, registrableDomain } from '../../store/mailDomains';
@@ -88,11 +88,7 @@ const takesAll = (s: MoveScene, d: FolderDefinition, who: Sender) => {
 };
 const address = (value: string): Sender => ({ kind: 'address', value });
 
-/** The address of a message as a filter compares it; null = there is none that can be read. */
-function addressOf(m: MoveScene['messages'][number]): string | null {
-  const [value] = m.envelope === null ? [] : mailFacts({ accountId: m.accountId, receivedAt: m.receivedAt, from: m.envelope.sender }).from ?? [];
-  return value === undefined ? null : senderOf('address', value)?.value ?? null;
-}
+const addressOf = (m: MoveScene['messages'][number]) => senderAddress(m.envelope?.sender ?? '');
 
 const hostOf = (value: string) => value.slice(value.lastIndexOf('@') + 1);
 /** The domain that can be public: the registered one, or a part of the host under it that gives addresses to anybody. */

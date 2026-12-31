@@ -2,7 +2,7 @@
 // Where a panel at its button has room (P26.17): on its own side while it fits there or that side has more room, else on the other one;
 // never higher than the room it has, then it scrolls in itself. Room ends at the window and at everything that would cut the panel off,
 // such as the scrolling part of a dialog between its head and its foot. Inside `[data-menu-room]` that element is the room, and the
-// panel stands over whatever scrolls in it.
+// panel stands over whatever scrolls in it. In a panel with a list of its own (`.menu-search`, P26.18) that list scrolls.
 
 interface Bounds { readonly top: number; readonly bottom: number; readonly left: number; readonly right: number }
 
@@ -42,7 +42,8 @@ function limit(panel: HTMLElement, height: number, room: number): void {
 
 /** Puts a `.menu` on the side with room and gives it at most the height of that room. `up`: its own side is above the button. */
 export function placePanel(panel: HTMLElement, opener: HTMLElement, up: boolean): void {
-  const scrolled = panel.scrollTop;
+  // without its limit a list has more in view and may lose its place
+  const scrolled = [panel, ...panel.querySelectorAll('[role="listbox"]')].map((el) => [el, el.scrollTop] as const);
   for (const name of ['position', 'inset', 'max-block-size', 'overflow-y']) panel.style.removeProperty(name);
   panel.classList.toggle('menu-up', up);
   if (getComputedStyle(panel).position === 'fixed') return; // a sheet of the phone
@@ -74,5 +75,5 @@ export function placePanel(panel: HTMLElement, opener: HTMLElement, up: boolean)
     }
     limit(panel, height, room);
   }
-  panel.scrollTop = scrolled;
+  for (const [el, top] of scrolled) if (el.scrollTop !== top) el.scrollTop = top;
 }

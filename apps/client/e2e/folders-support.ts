@@ -23,6 +23,8 @@
 //   * the editor in place has room (P26.17): a value stands on one line or is broken after "@", "." or "-", and "or" is on the line of the value after it; the foot has one row
 //     and three matches are whole at 900 px; many conditions scroll by themselves, and in a low window all of it together. A menu opens where there is room, whole or scrolling in
 //     itself, and the dialog itself never scrolls;
+//   * the Move menu (P26.18) is as high as the room under its button, at most 32rem: nine entries are in view at 1440 × 900; 200 folders in a low window with text at 200 % scroll
+//     in it with a scroll bar that is always there, and the arrows bring each into view. The second lines of a folder's menu are whole at 1440 and 390 px;
 //   * "Don't let in" is reached by keyboard and seen when its row has the focus.
 import AxeBuilder from '@axe-core/playwright';
 import { expect, type Page } from '@playwright/test';
@@ -636,6 +638,92 @@ export const SCENARIOS: Scenario[] = [
       expect(errors).toEqual([]);
     },
   },
+  {
+    name: 'the Move menu is as high as the room under its button: nine entries without scrolling, 200 with a scroll bar inside a low window (P26.18, 1 and 2)',
+    run: async (page, url) => {
+      const measure = () => page.evaluate(() => {
+        const [menu, list] = [document.querySelector<HTMLElement>('.menu-search'), document.querySelector<HTMLElement>('.menu-search > [role="listbox"]')];
+        const button = document.querySelector('[data-action="move"][aria-expanded="true"]')?.getBoundingClientRect();
+        if (!menu || !list || !button) throw new Error('no menu');
+        const [m, l] = [menu.getBoundingClientRect(), list.getBoundingClientRect()];
+        const rem = Number.parseFloat(getComputedStyle(document.documentElement).fontSize);
+        const options = [...list.querySelectorAll('[role="option"]')];
+        return {
+          options: options.length, inView: options.filter((o) => { const r = o.getBoundingClientRect(); return r.top >= l.top - 1 && r.bottom <= l.bottom + 1; }).length,
+          scrolls: list.scrollHeight > list.clientHeight + 1, menuScrolls: menu.scrollHeight > menu.clientHeight + 1, inside: m.left >= -1 && m.right <= innerWidth + 1 && m.top >= button.bottom && m.bottom <= innerHeight + 1,
+          most: m.height <= 32 * rem + 1, height: m.height, room: innerHeight - button.bottom,
+          // Firefox has no other way to show one; there Playwright hides every scroll bar ("none")
+          bar: CSS.supports('selector(::-webkit-scrollbar)') ? getComputedStyle(list, '::-webkit-scrollbar').width : getComputedStyle(list).scrollbarWidth,
+        };
+      });
+      const show = async (query: string, height: number) => {
+        await page.setViewportSize({ width: 1440, height });
+        const errors = await open(page, url(`?folders=1&actions=1&commands=1${query}`));
+        await page.locator('.inbox-row[data-message-id="a3"]').click();
+        await expect(page.locator('.reader-message[data-message-id="a3"]')).toBeVisible();
+        await page.locator('.reader-bar [data-action="move"]').click();
+        await expect(page.locator('.menu-search input')).toBeFocused();
+        return errors;
+      };
+      const errors = await show('', 900);
+      const nine = await measure();
+      expect(nine, JSON.stringify(nine)).toMatchObject({ options: 9, inView: 9, scrolls: false, menuScrolls: false, inside: true, most: true });
+
+      for (const [query, height] of [['&labels=200&textScale=2', 600], ['&labels=200', 900]] as const) {
+        errors.push(...await show(query, height));
+        const many = await measure();
+        expect(many, JSON.stringify(many)).toMatchObject({ scrolls: true, menuScrolls: false, inside: true, most: true });
+        expect(many.options).toBeGreaterThan(200);
+        expect(many.bar).toMatch(/^(10px|20px|thin|none)$/);
+        const unseen: string[] = [];
+        for (let i = 0; i <= many.options; i++) {
+          const bad = await page.evaluate(() => {
+            const list = document.querySelector('.menu-search > [role="listbox"]')?.getBoundingClientRect() ?? new DOMRect();
+            const at = document.getElementById(document.querySelector('.menu-search input')?.getAttribute('aria-activedescendant') ?? '');
+            const r = at?.getBoundingClientRect() ?? new DOMRect();
+            // one that is higher than the list, a name of 300 letters, fills it
+            return at && (r.height > list.height ? r.top < list.bottom && r.bottom > list.top : r.top >= list.top - 1 && r.bottom <= list.bottom + 1) ? null : at?.textContent ?? 'none';
+          });
+          if (bad !== null) unseen.push(bad);
+          await page.keyboard.press('ArrowDown');
+        }
+        expect(unseen).toEqual([]);
+        // narrowed and widened again it still ends in the window
+        await page.keyboard.type('etiket 20');
+        await expect(page.locator('.menu-search [data-folder-target="a-l199"]')).toBeInViewport();
+        await page.locator('.menu-search input').fill('etiket');
+        await expect(page.locator('.menu-search [role="option"]')).toHaveCount(200);
+        expect(await measure()).toMatchObject({ options: 200, scrolls: true, menuScrolls: false, inside: true, most: true });
+        await page.keyboard.press('Escape');
+      }
+      expect(errors).toEqual([]);
+    },
+  },
+  ...(['en', 'tr'] as const).map((locale): Scenario => ({
+    name: `the second lines of a folder's menu are whole at 1440 and 390 px, running and paused, in ${locale} (P26.18, 7)`,
+    run: async (page, url) => {
+      for (const width of [1440, 390]) {
+        await page.setViewportSize({ width, height: 844 });
+        const errors = await open(page, url(`?folders=1&locale=${locale}`));
+        for (const pause of [locale === 'en' ? /^Pause filterNew/ : /^Filtreyi durdurYeni/, locale === 'en' ? /^ResumeAlso/ : /^Yeniden başlatArada/]) {
+          if (width < 640 && !(await page.locator('.workspace-sidebar').isVisible())) await page.locator('[data-action="boxes"], [data-action="back"]').filter({ visible: true }).first().click();
+          await page.locator('.folder-row').first().locator('[data-action="folder-more"]').click();
+          await expect(page.locator('[data-menu-item="pause"]')).toHaveText(pause);
+          await expect(page.locator('.menu .menu-item small')).toHaveCount(3);
+          expect(await page.locator('.menu').evaluate((menu) => {
+            const box = menu.getBoundingClientRect();
+            return [menu, ...menu.querySelectorAll<HTMLElement>('.menu-text, small')].filter((el) => {
+              const r = el.getBoundingClientRect();
+              return el.scrollWidth > el.clientWidth + 1 && getComputedStyle(el).display !== 'inline' || r.left < box.left - 1 || r.right > box.right + 1 || r.right > innerWidth + 1 || r.bottom > innerHeight + 1;
+            }).map((el) => el.textContent);
+          }), `${width}`).toEqual([]);
+          await page.locator('[data-menu-item="pause"]').click();
+          await expect(page.locator('.menu')).toHaveCount(0);
+        }
+        expect(errors).toEqual([]);
+      }
+    },
+  })),
   {
     name: 'a new folder by keyboard alone: name, first suggestion, Create, in four actions after "+"',
     run: async (page, url) => {

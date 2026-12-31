@@ -45,9 +45,10 @@ describe('one of something', () => {
 
   it('no English text counts in the plural without a text for one', () => {
     // these counts are never 1: another text says it for one, fixed choices of days, a full page of results, and a notice
-    // for more than a few messages, and a move of several messages (P26.06: one message has its own title and card)
+    // for more than a few messages, and a move of several messages (P26.06: one message has its own title and card),
+    // and several mailboxes that need a sign-in (P26.18: one is named)
     const never = ['mail.drafts.deletedMany', 'mail.action.lastDays', 'mail.search.coverage.truncated', 'notify.newMailCount',
-      'folders.move.many', 'folders.move.manyToPrimary', 'folders.move.ofSenders', 'folders.move.onceMany', 'folders.move.senders'];
+      'folders.move.many', 'folders.move.manyToPrimary', 'folders.move.ofSenders', 'folders.move.onceMany', 'folders.move.senders', 'mail.health.signInCount'];
     const plural = Object.entries(catalogues.en)
       .filter(([key, text]) => !key.endsWith('One') && /\{(count|total|messages|mailboxes)\} ([a-z]+ ){0,2}(?!this\b)[a-z]+s\b/.test(text)).map(([key]) => key);
     expect(plural.length).toBeGreaterThan(10);

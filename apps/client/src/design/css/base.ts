@@ -124,9 +124,15 @@ ${[1, 2, 3, 4, 5, 6].map((n) => `.avatar[data-tint="${n}"] { background: var(--t
 .menu-layer > .menu { inset-block-start: calc(100% + 0.25rem); inset-inline-start: 0; max-inline-size: min(24rem, 100vw - 2rem); }
 .menu-layer > .menu-end { inset-inline: auto 0; }
 .menu-layer > .menu-up { inset-block: auto calc(100% + 0.25rem); }
-.menu-search { inline-size: 20rem; }
-.menu-search > .input { margin-block-end: 0.375rem; }
-.menu-search > [role="listbox"] { max-block-size: 18rem; overflow: auto; }
+.menu-search { display: flex; flex-direction: column; inline-size: 20rem; max-block-size: 32rem; }
+.menu-search > .input { flex: none; margin-block-end: 0.375rem; }
+.menu-search > [role="listbox"] { flex: 0 1 auto; min-block-size: 0; overflow: auto; }
+/* its scroll bar is there all the time it has something to scroll, also where the system hides the others: it says that more follows */
+.menu-search > [role="listbox"]::-webkit-scrollbar { width: 0.625rem; }
+.menu-search > [role="listbox"]::-webkit-scrollbar-thumb { border: 0.125rem solid transparent; border-radius: 0.3125rem; background: var(--color-text-muted) padding-box; }
+@supports not selector(::-webkit-scrollbar) {
+  .menu-search > [role="listbox"] { scrollbar-width: thin; scrollbar-color: var(--color-text-muted) transparent; }
+}
 .menu-caption { display: flex; align-items: center; gap: 0.5rem; padding: 0.25rem 0.625rem; font-size: var(--font-size-xs); color: var(--color-text-muted); }
 .menu-empty { padding: 0.75rem 0.625rem; color: var(--color-text-muted); }
 .tooltip-anchor { position: relative; display: inline-flex; }

@@ -14,6 +14,8 @@
 //   * a mailbox the backend reports degraded: provider outage, named on its row in the details;
 //   * narrowing Gmail (iş) to 30 days says first that 2 messages leave this device and nothing changes on the server;
 //     after confirming, a1 keeps its body, a2 and a3 do not, and no action was queued for them;
+//   * one mailbox that needs a sign-in (P26.18) is named in the foot: at 390 and 1440 px, with text at 200 % also at 1024 px, a name of 60 characters is cut
+//     in its middle and the words after it are whole; two are counted;
 //   * Turkish: a device that has never synced and is offline says so.
 import { expect, type Page } from '@playwright/test';
 
@@ -147,4 +149,48 @@ export const SCENARIOS: Scenario[] = [
       expect(errors).toEqual([]);
     },
   },
+  ...(['en', 'tr'] as const).map((locale): Scenario => ({
+    name: `the foot names the mailbox that needs a sign-in; its name gives way, the words never, in ${locale} (P26.18)`,
+    run: async (page, url) => {
+      const words = locale === 'en' ? 'sign-in needed' : 'oturum açılması gerekiyor';
+      for (const [width, scale] of [[1440, 1], [390, 1], [1440, 2], [1024, 2], [390, 2]] as const) {
+        const errors: string[] = [];
+        page.on('pageerror', (e) => errors.push(e.message));
+        await page.setViewportSize({ width, height: 844 });
+        await page.goto(url(`?signIn=1&width=${width}&locale=${locale}&textScale=${scale}`));
+        await expect(page.locator('#app-root')).toHaveAttribute('data-seeded', 'true', { timeout: 20_000 });
+        if (width < 640) await page.locator('[data-action="boxes"], [data-action="back"]').filter({ visible: true }).first().click();
+        else {
+          await expect(page.locator('.workspace')).toBeVisible();
+          if (await page.locator('.workspace').getAttribute('data-sidebar') !== 'open') await page.locator('[data-action="toggle-sidebar"]').first().click();
+        }
+        await expect(line(page)).toHaveText(`muhasebe.ve.tedarik.zinciri.birimi.kuzey@uzunkurumadi.example: ${words}`);
+        const seen = await line(page).evaluate((el, last) => {
+          const whole = (r: DOMRect) => r.left >= -1 && r.right <= innerWidth + 1 && r.bottom <= innerHeight + 1;
+          const [start, end] = [el.querySelector('.cut-start') as HTMLElement, el.querySelector('.cut-end') as HTMLElement];
+          const text = [...(end.closest('.cut-middle')?.parentElement?.childNodes ?? [])].find((n) => n.nodeType === Node.TEXT_NODE && n.textContent?.includes(last)) as Text;
+          const at = text.data.indexOf(last);
+          // each word on one line
+          const words = [...last.matchAll(/\S+/g)].map((w) => {
+            const range = document.createRange();
+            range.setStart(text, at + w.index);
+            range.setEnd(text, at + w.index + w[0].length);
+            return range.getClientRects().length === 1 && whole(range.getBoundingClientRect());
+          });
+          const box = el.getBoundingClientRect();
+          return {
+            cut: start.scrollWidth > start.clientWidth, shown: end.clientWidth > 0, end: whole(end.getBoundingClientRect()) && end.scrollWidth <= end.clientWidth + 1, words: words.every(Boolean),
+            inside: whole(box) && el.scrollWidth <= el.clientWidth + 1, together: start.getBoundingClientRect().right <= end.getBoundingClientRect().left + 1,
+          };
+        }, words);
+        expect(seen, `${width}, text ${scale}`).toEqual({ cut: seen.cut, shown: true, end: true, words: true, inside: true, together: true });
+        if (width > 640 || scale === 2) expect(seen.cut, `${width}, text ${scale}`).toBe(true);
+        await page.goto(url(`?signIn=2&width=${width}&locale=${locale}&textScale=${scale}`));
+        await expect(page.locator('#app-root')).toHaveAttribute('data-seeded', 'true', { timeout: 20_000 });
+        if (width < 640) await page.locator('[data-action="boxes"], [data-action="back"]').filter({ visible: true }).first().click();
+        await expect(page.locator('[data-sync-foot]')).toHaveText(locale === 'en' ? '2 accounts need a sign-in' : '2 hesapta oturum açılması gerekiyor');
+        expect(errors).toEqual([]);
+      }
+    },
+  })),
 ];

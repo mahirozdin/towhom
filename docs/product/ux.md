@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-31 — P26.17, P26.16, P26.15, P26.14, P26.13, P26.12, P24.09, P26.09, P26.08, P26.07, P26.06, P26.04, P26.03, P26.02, P25.09, P25.08, P25.07, P24.08, P24.07, P24.06, P24.05, P24.04, P24.02, P24.00, P22.47, P22.46, P22.44, P22.43, P22.41, P22.40, P22.38, P23.06, P22.37, P22.36, P22.35, P22.34, P22.33, P22.32, P22.31, P22.30, P22.22, P20.26, P22.21, P22.20, P22.19, P22.18, P22.17, P22.16, P22.15, P22.13, P22.12, P22.10, P20.25, P22.08, P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
+> Last updated: 2026-12-31 — P26.18, P26.17, P26.16, P26.15, P26.14, P26.13, P26.12, P24.09, P26.09, P26.08, P26.07, P26.06, P26.04, P26.03, P26.02, P25.09, P25.08, P25.07, P24.08, P24.07, P24.06, P24.05, P24.04, P24.02, P24.00, P22.47, P22.46, P22.44, P22.43, P22.41, P22.40, P22.38, P23.06, P22.37, P22.36, P22.35, P22.34, P22.33, P22.32, P22.31, P22.30, P22.22, P20.26, P22.21, P22.20, P22.19, P22.18, P22.17, P22.16, P22.15, P22.13, P22.12, P22.10, P20.25, P22.08, P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -230,6 +230,8 @@ button. Locked by `apps/client/tests/commands.test.ts` and `apps/client/tests/co
   For messages of several mailboxes the menu has one row per folder of the same name (P24.04, [below](#mail-actions-and-undo)).
   Once the user has [folders](folders.md), they stand first, under "Folders", and the provider's under "Moves in your account" (P26.06); a provider folder with the name of one of them names its mailbox. Primary stands over them for a
   message that lies in a folder. What cannot be chosen is dim and says why; beside a dim Primary stands "Move to inbox", a real move. A draft and mail that is only in Sent have no folder there.
+  Drafts is a target only when all chosen messages are drafts, and Sent only when the user wrote them all (From is an own address or alias, none is a draft); a mixed selection has neither, over one mailbox or several (P26.18). The menu is as high as the room under its button, at most
+  32rem [PROPOSED]; with more folders than that they scroll under the field, with a scroll bar that is always there. Firefox shows it as the system does.
 - **Palette (P22.02):** the commands stand in the groups "On the open message", "Go to" and "Other", the group with the best
   match first. A text that matches none is offered as a search of the mail. The shortcut list has the groups "Navigation",
   "Writing" and "Message".
@@ -648,7 +650,7 @@ refused it because of too many requests (P20.25). Else "2 of 3 undone." or "Coul
 where the rest is ("1 message is in Trash."): Trash, Archive or All Mail, or the chosen folder. Where a Gmail label cannot be
 taken away again (All Mail is hidden from the app) the notice adds "The label {folder} cannot be removed and stays." and waits to be closed (P22.33).
 On Gmail one mail is one row with several folders (P20.11): archive or a move takes it out of the inbox list and leaves it in
-its other label lists and in All Mail, and the move menu names only folders that would change something, never Starred, Drafts or Sent (P22.32). Another provider's
+its other label lists and in All Mail, and the move menu names only folders that would change something, never Starred, Drafts or Sent (P22.32); elsewhere Drafts and Sent are for drafts and own mail only (P26.18). Another provider's
 All Mail folder is a plain folder: a moved mail is shown only where it went (P20.23).
 **Mark-read preference** "When I open a message" (Settings, Reading and writing): mark it as read (default), after 3 seconds, or leave it unread.
 The automatic mark-read is quiet: no notice, and it keeps the ticked rows and the selection bar (P11.12).
@@ -755,7 +757,8 @@ the store across restarts) and how many changes wait to be sent; a plain-words e
 that nothing is lost. **Retry now** runs every mailbox's sync at once, and so do the connection coming back and the first sync
 that gets through again: what waits for a retry goes with it, but not before a pause that the server itself asked for with 429
 (P22.34). The state is Offline as soon as the browser says that there is no connection, and while a change waits the foot says
-"Changes waiting to be sent: {count}" and not "Up to date" (P22.34). **Sync details:** each mailbox with its state and last sync; pending changes (waiting, will be retried,
+"Changes waiting to be sent: {count}" and not "Up to date" (P22.34). One mailbox that needs a sign-in is named there, "{account}: sign-in needed"; a name without room is cut in its middle,
+the words after it never; several are counted, "{count} accounts need a sign-in" (P26.18). **Sync details:** each mailbox with its state and last sync; pending changes (waiting, will be retried,
 sent and waiting for the provider to confirm, messages waiting to be sent); each change that was **not made** with its
 reason (changed on the server meanwhile, not accepted after several tries, outcome unknown, refused), **Try again**
 (back in the queue with a new idempotency key) and **Dismiss**, which the mail list follows; **storage** (what offline mail uses, the quota the
@@ -902,6 +905,7 @@ What a pane shows without content (P22.08): an icon, what happened, one sentence
 | Reminders cannot be loaded | They are kept on the server. Scheduled says it of scheduled messages, and that those waiting on this device are shown (P22.36) | Try again |
 | Offline | A neutral notice with the last sync and the number of waiting changes; reading and organizing go on. The composer says that Send queues the message | Retry now |
 | Sign-in needed | The address of the mailbox; an inbox without rows is then not called empty | Reconnect |
+| Reader, no message open | "Select a message to read it." with the keys; while rows are ticked "{count} messages selected" without them (P26.18). An open message stays | none |
 | No active mailbox | Connect one. Without any account the app shows onboarding instead | none |
 | Search, not started | What is searched | none |
 | Search that could not run | The same as a list that cannot be read, never "no result" | Try again (runs the search again) |

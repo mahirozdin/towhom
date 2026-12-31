@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // A menu under (or over) its button, on the other side when it fits only there, and never higher than its room (`room.ts`). The caller
 // holds `open` and puts button and menu into one `.menu-layer`.
-import { type KeyboardEvent, type RefObject, useCallback, useEffect, useLayoutEffect, useRef } from 'react';
+import { type KeyboardEvent, type RefObject, useLayoutEffect, useRef } from 'react';
 import { foldText } from '../../i18n/match';
 import { useBack } from '../back';
 import { Icon, type IconShape } from '../Icon';
 import { check } from '../icons/entry';
-import { useFocusReturn, usePressOutside } from './layer';
-import { placePanel } from './room';
+import { useFocusReturn, usePlaced, usePressOutside } from './layer';
 
 export interface MenuItem {
   key: string;
@@ -39,6 +38,8 @@ export type MenuEntry = MenuItem | 'separator';
 /** Where the menu stands while there is room: from the start or the end of its button, below or above it. */
 export type MenuPlacement = 'start' | 'end' | 'up' | 'up-end';
 export const placementClass = (p: MenuPlacement): string => ({ start: '', end: ' menu-end', up: ' menu-up', 'up-end': ' menu-up menu-end' })[p];
+/** Its own side is above the button. */
+export const opensUp = (p: MenuPlacement): boolean => p === 'up' || p === 'up-end';
 
 export interface MenuProps {
   open: boolean;
@@ -73,23 +74,7 @@ function MenuPanel({ onClose, opener, label, entries, placement = 'start', capti
   useFocusReturn(panel, opener);
   usePressOutside(panel, opener, onClose);
   useBack(true, onClose);
-  const up = placement === 'up' || placement === 'up-end';
-  const place = useCallback(() => {
-    if (panel.current && opener.current) placePanel(panel.current, opener.current, up);
-  }, [opener, up]);
-  // before the focus goes in, and again whenever the button or the entries may have changed
-  useLayoutEffect(place);
-  useEffect(() => {
-    const again = (e: Event) => {
-      if (!(e.target instanceof Node) || !panel.current?.contains(e.target)) place();
-    };
-    addEventListener('resize', again);
-    document.addEventListener('scroll', again, true);
-    return () => {
-      removeEventListener('resize', again);
-      document.removeEventListener('scroll', again, true);
-    };
-  }, [place]);
+  usePlaced(panel, opener, opensUp(placement));
   useLayoutEffect(() => {
     const first = panel.current?.querySelector<HTMLElement>('[role^="menuitem"]:not(:disabled)');
     (first ?? panel.current)?.focus();

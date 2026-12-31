@@ -23,7 +23,7 @@ const mail = (id: string, minute: number, folders = ['f-inbox']): Mail => ({
 const BAR = '.mail-list .mail-actions';
 const ACTIONS = ['archive', 'trash', 'star', 'read', 'spam', 'move', 'snooze'];
 
-async function start(px: number, two = false) {
+async function start(px: number, two = false, language?: string) {
   window.innerWidth = px;
   const net: Net = { online: true, accounts: two ? [ACC, ACC2] : [ACC] };
   const box = mailbox(net, ACC, {
@@ -31,7 +31,7 @@ async function start(px: number, two = false) {
     mails: [mail('m-a', 30), mail('m-b', 20), mail('m-c', 10)],
   });
   if (two) mailbox(net, ACC2, { folders: [folder('g-inbox', 'INBOX', 'inbox')], mails: [mail('n-a', 40, ['g-inbox'])] });
-  const app = await openApp(net);
+  const app = await openApp(net, language === undefined ? {} : { language });
   await app.until(() => app.el.querySelector('[data-select="m-c"]') !== null);
   await app.settle();
   await app.press('[data-select="m-a"]');
@@ -91,6 +91,26 @@ describe('the bulk bar (P22.03a)', () => {
     expect(app.el.querySelectorAll('.inbox-select:checked')).toHaveLength(0);
     expect(document.activeElement?.closest('.mail-list')).not.toBeNull();
   }, TIMEOUT);
+
+  it.each([['en', '3 messages selected', '2 messages selected', '1 message selected', 'Select a message to read it.'],
+    ['tr-TR', '3 ileti seçili', '2 ileti seçili', '1 ileti seçili', 'Okumak için bir ileti seçin.']])(
+    'the empty reader says how many are ticked, without keys; unticked it is as before; an open message stays (P26.18, %s)', async (language, three, two, one, none) => {
+      const app = await start(1440, false, language);
+      const says = () => [app.el.querySelector('.mail-detail .pane-empty h2')?.textContent, app.el.querySelector('.mail-detail .pane-empty p')?.textContent];
+      expect(says()).toEqual([two, undefined]);
+      await app.press('[data-select="m-c"]');
+      expect(says()).toEqual([three, undefined]);
+      await app.press('[data-select="m-c"]');
+      await app.press('[data-select="m-b"]');
+      expect(says()).toEqual([one, undefined]);
+      await app.press('[data-select="m-a"]');
+      expect(says()).toEqual([none, expect.stringContaining('J')]);
+      await app.press('.inbox-row[data-message-id="m-c"]');
+      for (const id of ['m-a', 'm-b', 'm-c']) await app.press(`[data-select="${id}"]`);
+      expect(app.el.querySelector('.reader-message[data-message-id="m-c"]')).not.toBeNull();
+      expect(app.el.querySelector('.mail-detail .pane-empty')).toBeNull();
+      await app.settle();
+    }, TIMEOUT);
 
   it('ticked and open are told apart', async () => {
     const app = await start(1440);

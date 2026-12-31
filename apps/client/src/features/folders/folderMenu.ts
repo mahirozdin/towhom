@@ -36,10 +36,10 @@ export function folderMenu(t: Translate, folder: UserFolderView, last: number, c
   const { pause, changes } = c;
   return [
     { key: 'filter', label: t(folder.filtered ? 'folders.filter.edit' : 'folders.filter.add'), icon: funnel, onSelect: () => c.filter(folder) },
-    ...(pause && folder.filtered ? [{ key: 'pause', label: t(folder.pausedAt === null ? 'folders.filter.pause' : 'folders.filter.resume'), icon: circlePause, onSelect: () => pause(folder) }] : []),
+    ...(pause && folder.filtered ? [{ key: 'pause', label: t(folder.pausedAt === null ? 'folders.filter.pause' : 'folders.filter.resume'), hint: t(folder.pausedAt === null ? 'folders.filter.pause.hint' : 'folders.filter.resume.hint'), icon: circlePause, onSelect: () => pause(folder) }] : []),
     { key: 'rename', label: t('folders.rename'), icon: pencil, onSelect: () => c.rename(folder) },
     { key: 'look', label: t('folders.look'), icon: palette, onSelect: () => c.look(folder) },
-    ...(changes ? [{ key: 'changes', label: t('folders.changes'), icon: history, onSelect: () => changes(folder) }] : []),
+    ...(changes ? [{ key: 'changes', label: t('folders.changes'), hint: t('folders.changes.hint'), icon: history, onSelect: () => changes(folder) }] : []),
     ...order(t, at, last, (to) => c.move(folder, to)),
     'separator',
     { key: 'delete', label: t('folders.delete'), hint: t('folders.delete.hint'), icon: trash2, danger: true, onSelect: () => c.remove(folder) },
