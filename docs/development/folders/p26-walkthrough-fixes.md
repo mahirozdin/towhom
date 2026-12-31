@@ -1,10 +1,10 @@
 # P26 — Fixes from the first walkthrough: task specifications
 
-> Last updated: 2026-12-31 — P26.12
+> Last updated: 2026-12-31 — P26.13
 > Source: walk through the finished P24–P26 on 2026-12-31 (desktop, phone width, second device, offline), code reading at `9a1a4070`; [folders](../../product/folders.md), [ADR-0037](../../adr/0037-user-folders-and-filters.md) · Owner of: the task specifications P26.12–P26.21 and the measures they change
 
 The walk found no blocker, but words that were not true, a typed value that was lost and a letter that archived a message. These ten tasks close that.
-Behaviour and texts are in [folders](../../product/folders.md), which already says what these tasks build; this file does not repeat its text tables. **Built so far: P26.12.**
+Behaviour and texts are in [folders](../../product/folders.md), which already says what these tasks build; this file does not repeat its text tables. **Built so far: P26.12, P26.13.**
 
 ## How to read a task
 

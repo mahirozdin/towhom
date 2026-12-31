@@ -2,7 +2,7 @@
 // The conditions of a filter (P25.08; docs/product/folders.md "The filter"): values beside each other are "or", rows under each other
 // "and", cards under each other "or else", and "Except" stands at the end. No sign, no bracket and no order. Every row and every
 // card has a button that removes it, on a phone too. Where both devices changed one condition the question stands in its place.
-import { type ReactNode, useEffect, useId, useRef, useState } from 'react';
+import { type ReactNode, use, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { newDraftId } from '../../composer/draftId';
 import { IconButton } from '../../design/controls/IconButton';
 import { Menu, type MenuEntry } from '../../design/controls/Menu';
@@ -14,7 +14,7 @@ import type { MergeConflict } from '../../store/folderOperations';
 import { isPublicMailDomain } from '../../store/mailDomains';
 import { type DraftAction, type DraftCard, type DraftProblem, type DraftRow, type FilterDraft, type FilterField, type Taken, fieldsFor, isBlank, takeText } from './filterDraft';
 import { Parts, entryParts, fillParts } from './FilterSentence';
-import { ValueChip, ValueInput, useTime } from './ValueInput';
+import { TypedContext, ValueChip, ValueInput, useTime } from './ValueInput';
 
 export interface FilterAccount {
   readonly accountId: string;
@@ -29,9 +29,12 @@ export interface FilterCardsProps {
   accounts: readonly FilterAccount[];
   problem: DraftProblem | null;
   conflicts: readonly MergeConflict[];
-  onAnswer(conflict: MergeConflict, mine: boolean): void;
+  /** False: a text that is no value yet stands in the way, and has the focus. */
+  onAnswer(conflict: MergeConflict, mine: boolean): boolean;
 }
 
+/** Where the text of a size field stands among the typed ones: never where a field of values looks for its own. */
+export const sizeKey = (row: string) => `${row}/size`;
 const FIELD_ICON: Readonly<Record<FilterField, IconShape>> = { from: atSign, to_cc: mail, subject: type, has_attachment: paperclip, size: weight, account: inbox };
 const MEGABYTE = 1_000_000;
 /** The size that was typed, with a point or a comma; null when it is none. */
@@ -86,7 +89,11 @@ function SizeValue({ row, errorId, error, change }: { row: DraftRow; errorId: st
   const t = useT();
   const locale = useLocale();
   const written = () => (row.bytes === null ? '' : new Intl.NumberFormat(locale, { maximumFractionDigits: 6, useGrouping: false }).format(row.bytes / MEGABYTE));
-  const [typed, setTyped] = useState(written);
+  const held = use(TypedContext);
+  const [typed, setTyped] = useState(() => held?.get(sizeKey(row.key))?.typed ?? written());
+  useLayoutEffect(() => {
+    held?.set(sizeKey(row.key), { typed, adding: false, take: () => ({ senders: [], texts: [], left: '', why: null }) });
+  }, [held, row.key, typed]);
   if (bytesOf(typed) !== row.bytes) setTyped(written()); // another filter took the place of this one
   return (
     <span className="size-value">
@@ -229,8 +236,7 @@ export function FilterCards(props: FilterCardsProps) {
   const blank = isBlank(draft);
   const isPlaced = (c: MergeConflict) => draft.cards.some((x) => c.key === `card:${x.key}`) || draft.except.some((r) => c.key === `except_row:${r.key}`);
   const answer = (c: MergeConflict, mine: boolean) => {
-    next.current = ['.filter-question button', '[data-action="add-card"]', '.filter-field'];
-    props.onAnswer(c, mine);
+    if (props.onAnswer(c, mine)) next.current = ['.filter-question button', '[data-action="add-card"]', '.filter-field'];
   };
   return (
     <div ref={root} className="filter-cards">

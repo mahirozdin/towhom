@@ -60,6 +60,22 @@ async function start(o: SignInOptions & { has?: FolderOp[]; mails?: Mail[]; also
       await a.key('Enter');
     },
     values: (row = '.filter-card:not(.filter-except)') => [...b.el.querySelectorAll(`${row} .value-text > span`)].map((x) => x.textContent),
+    /** A press with the mouse: the button takes the focus, unless the press is held back. */
+    async mouse(s: string) {
+      await act(async () => {
+        if (q(s)?.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }))) q(s)?.focus();
+      });
+      await act(async () => q(s)?.click());
+      await b.settle();
+    },
+    /** Types into the field of a row, without Enter; the focus stays there. */
+    async write(row: string, text: string) {
+      if (!q(`${row} .value-input`)) await b.press(`${row} [data-action="add-value"]`);
+      await act(async () => { q(`${row} .value-input`)?.focus(); });
+      await b.type(`${row} .value-input`, text);
+    },
+    /** What a row says is wrong, and what stands in its field. */
+    wrong: (row: string) => [q(`${row} .field-error`)?.textContent, q<HTMLInputElement>(`${row} .value-input`)?.value],
     button: () => q('[data-action="folder-save"]')?.textContent,
     async counted(text: string) { await a.sees(`the button is "${a.button()}", not "${text}"`, () => a.button() === text); },
     save: () => b.press('[data-action="folder-save"]'),
@@ -343,6 +359,182 @@ describe('a folder that is there', () => {
     await a.gone('.folder-editor');
     await a.gone('[data-user-folder="F"]');
     expect(document.activeElement?.getAttribute('data-action')).toBe('folder-new'); // its row went, and the editor with it
+  }, TIMEOUT);
+});
+
+// docs/development/folders/p26-walkthrough-fixes.md "P26.13", rows 1 to 8, 10 and 11
+describe('P26.13: a typed value is never dropped', () => {
+  const EXCEPT = '.filter-except [data-field="from"]';
+  const WRONG = 'Enter an address or a domain, such as firma.example.';
+  const D = 'Dogan@ornek';
+  async function fresh() {
+    const a = await start({ mails: [mail('m1', 1)] });
+    await a.press('[data-action="folder-new"]');
+    await a.shown('.folder-editor');
+    await a.type('#folder-name', 'Yanlış');
+    return a;
+  }
+  const refused = async (a: Awaited<ReturnType<typeof start>>) => {
+    await a.settle();
+    expect([a.q('.folder-editor') !== null, a.wrong(LIST), document.activeElement === a.q(`${LIST} .value-input`)]).toEqual([true, [WRONG, D], true]);
+    expect(a.server.requests).toEqual([]);
+  };
+
+  it('1: a new folder with a wrong sender, Create by mouse: the editor stays with the reason, nothing is sent', async () => {
+    const a = await fresh();
+    await a.write(LIST, D);
+    await a.mouse('[data-action="folder-save"]');
+    await refused(a);
+    await a.mouse('[data-action="folder-save"]'); // not on the second press either
+    await refused(a);
+  }, TIMEOUT);
+
+  it.each(['Enter', 'Tab'])('2: %s in the field first: the same', async (key) => {
+    const a = await fresh();
+    await a.write(LIST, D);
+    if (key === 'Enter') await a.key('Enter');
+    else await act(async () => { a.q('[data-action="folder-save"]')?.focus(); });
+    expect(a.wrong(LIST)).toEqual([WRONG, D]);
+    await a.mouse('[data-action="folder-save"]');
+    await refused(a);
+  }, TIMEOUT);
+
+  it('2: Enter in the name: the same', async () => {
+    const a = await fresh();
+    await a.write(LIST, D);
+    await a.submit('#folder-name');
+    await refused(a);
+  }, TIMEOUT);
+
+  it('3: an existing folder in the dialog: the same with Save', async () => {
+    const a = await start({ has: [create('F', 'Firma', filterOf(S))] });
+    await a.edit('F');
+    await a.write(LIST, D);
+    await a.mouse('[data-action="folder-save"]');
+    await refused(a);
+  }, TIMEOUT);
+
+  it('4: two wrong values: both reasons, the focus in the first', async () => {
+    const a = await start({ has: [create('F', 'Firma', filterOf(S))] });
+    await a.edit('F');
+    await a.press('[data-action="add-except"]');
+    await a.press('[data-menu-item="from"]');
+    await a.write(LIST, D);
+    await a.write(EXCEPT, 'yanlis@');
+    await a.mouse('[data-action="folder-save"]');
+    await refused(a);
+    expect(a.wrong(EXCEPT)).toEqual([WRONG, 'yanlis@']);
+  }, TIMEOUT);
+
+  it('5: a value typed without Enter is in the filter', async () => {
+    const a = await fresh();
+    await a.write(LIST, 'firma.example');
+    await a.mouse('[data-action="folder-save"]');
+    await a.gone('.folder-editor');
+    await a.sees('sent', () => a.server.requests.length === 1);
+    expect(a.server.requests[0]?.body).toMatchObject({ name: 'Yanlış', definition: domains('firma.example') });
+  }, TIMEOUT);
+
+  it('6: of two values the wrong one stays in the field with the reason, and nothing is saved', async () => {
+    const a = await start({ has: [create('F', 'Firma', filterOf(S))] });
+    await a.edit('F');
+    await a.write(LIST, 'a@firma.example, yanlis@');
+    await a.mouse('[data-action="folder-save"]');
+    expect([a.values(), a.wrong(LIST)]).toEqual([[S, 'a@firma.example'], [WRONG, 'yanlis@']]);
+    await a.settle();
+    expect([a.q('.folder-editor') !== null, a.server.requests]).toEqual([true, []]);
+  }, TIMEOUT);
+
+  it.each(['folder-cancel', 'folder-close', 'Escape'])('7: only a wrong text was typed, then %s: the question, and "Keep editing" goes back with the text', async (how) => {
+    const a = await start({ has: [create('F', 'Firma', filterOf(S))] });
+    await a.edit('F');
+    await a.write(LIST, D);
+    if (how === 'Escape') await a.key('Escape');
+    else await a.mouse(`[data-action="${how}"]`);
+    expect(a.q('[role="alertdialog"] h2')?.textContent).toBe('Close without saving?');
+    await a.press('[data-action="folder-keep"]');
+    expect([a.q('[role="alertdialog"]'), a.q<HTMLInputElement>(`${LIST} .value-input`)?.value, a.q('.folder-editor')?.contains(document.activeElement)]).toEqual([null, D, true]);
+    expect(a.server.requests).toEqual([]);
+  }, TIMEOUT);
+
+  it('7: a size that is none asks too; a text that was taken away again does not', async () => {
+    const a = await start({ has: [create('F', 'Firma', filterOf(S))] });
+    await a.edit('F');
+    await a.press('[data-action="add-card"]');
+    await a.press('[data-menu-item="size"]');
+    await a.type('[data-field="size"] .value-input', '5 elma');
+    await a.press('[data-action="folder-cancel"]');
+    await a.shown('[role="alertdialog"]');
+    await a.press('[data-action="folder-keep"]');
+    await a.type('[data-field="size"] .value-input', '');
+    await a.write(LIST, D);
+    await a.type(`${LIST} .value-input`, ' ');
+    await a.press('[data-action="folder-cancel"]');
+    expect(a.q('.folder-editor, [role="alertdialog"]')).toBeNull();
+  }, TIMEOUT);
+
+  it('8: a wrong text in a row that was removed or asks for something else now does not stop Save', async () => {
+    const a = await start({ has: [create('F', 'Firma', filterOf(S))] });
+    await a.edit('F');
+    await a.press('[data-action="add-except"]');
+    await a.press('[data-menu-item="from"]');
+    await a.write(EXCEPT, D);
+    await a.press('.filter-except [data-action="remove-row"]');
+    await a.press('[data-action="add-except"]');
+    await a.press('[data-menu-item="from"]');
+    await a.write(EXCEPT, D);
+    await a.press('.filter-except [data-action="filter-field"]');
+    await a.press('.filter-except [data-menu-item="has_attachment"]');
+    await a.mouse('[data-action="folder-save"]');
+    await a.gone('.folder-editor');
+    await a.sees('sent', () => a.filters().length === 1);
+    expect(JSON.parse(a.server.folder('F')?.definition ?? '')).toMatchObject({ senders: [{ value: S }], except: { senders: [], rows: [{ field: 'has_attachment' }] } });
+  }, TIMEOUT);
+
+  it('"Don\'t let in" and the answer to a question leave a wrong text where it is', async () => {
+    const card = (...any: string[]) => JSON.stringify({ version: 1, senders: [], cards: [{ id: '0193d3c2-7a10-7000-8000-00000000c001', rows: [{ field: 'subject', any }] }], except: { senders: [], rows: [] } });
+    const a = await start({ has: [create('F', 'Firma', card('konu'))], mails: [mail('m1', 1)] });
+    await a.edit('F');
+    await a.press('[data-action="add-card"]');
+    await a.press('[data-menu-item="from"]');
+    await a.write(LIST, D);
+    await a.shown('[data-action="refuse-sender"]');
+    await a.mouse('[data-action="refuse-sender"]');
+    expect([a.values(EXCEPT), a.wrong(LIST)]).toEqual([[S], [WRONG, D]]);
+    // both devices change the subject; the wrong text is typed while the question stands
+    await a.press(`${LIST} [data-action="filter-field"]`);
+    await a.press(`${LIST} [data-menu-item="from"]`);
+    await a.type(`${LIST} .value-input`, M);
+    await a.value('[data-field="subject"]', 'makbuz');
+    a.server.other({ kind: 'filter', folder: 'F', base: card('konu'), definition: card('konu', 'dekont') });
+    await a.save();
+    await a.shown('.filter-question');
+    await a.write(LIST, D);
+    await a.mouse('[data-action="use-mine"]');
+    expect([a.q('.filter-question') !== null, a.wrong(LIST), document.activeElement === a.q(`${LIST} .value-input`)]).toEqual([true, [WRONG, D], true]);
+    await a.type(`${LIST} .value-input`, B);
+    await a.mouse('[data-action="use-mine"]');
+    expect([a.q('.filter-question'), a.values(LIST), document.activeElement === document.body]).toEqual([null, [M, B], false]);
+  }, TIMEOUT);
+
+  it('10, 11: "Edit filter" starts in the filter: on "+ or", in the empty field without a filter, on the title when it cannot be edited here', async () => {
+    const newer = JSON.stringify({ version: 1, senders: [{ kind: 'address', value: S }], cards: [{ id: '0193d3c2-7a10-7000-8000-00000000c001', rows: [{ field: 'newsletter', is: true }] }], except: { senders: [], rows: [] } });
+    const size = JSON.stringify({ version: 1, senders: [], cards: [{ id: '0193d3c2-7a10-7000-8000-00000000c001', rows: [{ field: 'size', larger_than: 5_000_000 }] }], except: { senders: [], rows: [] } });
+    const a = await start({ has: [create('F', 'Firma', filterOf(S)), create('G', 'Boş'), create('H', 'Büyük', size)] });
+    await a.edit('F');
+    expect(document.activeElement).toBe(a.q(`${LIST} [data-action="add-value"]`));
+    await a.key('Escape');
+    await a.edit('G');
+    expect(document.activeElement).toBe(a.q(`${LIST} .value-input`));
+    await a.key('Escape');
+    await a.edit('H'); // no "+ or" here, and a field that has its value is not to be typed into
+    expect(document.activeElement).toBe(a.q('[data-field="size"]')?.closest('.filter-card')?.querySelector('.filter-add'));
+    await a.key('Escape');
+    a.server.state = { ...a.server.state, list: [{ folder_id: 'F', name: 'Firma', icon: 'folder', color: 0, definition: newer, position: 1, notify: false, revision: 9 }] };
+    await a.online();
+    await a.gone('[data-user-folder="G"]');
+    await a.edit('F');
+    expect(document.activeElement).toBe(a.q('.folder-editor h2'));
   }, TIMEOUT);
 });
 

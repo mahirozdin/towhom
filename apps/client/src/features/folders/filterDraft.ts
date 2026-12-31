@@ -445,7 +445,8 @@ export function changeDraft(d: FilterDraft, a: DraftAction): FilterDraft {
       const left = !a.listed ? d : {
         ...d, cards: d.cards.map((c) => (isList(c) ? { ...c, rows: c.rows.map((r) => ({ ...r, senders: r.senders.filter((s) => !sameSender(s, a.sender)), held: (r.held ?? []).filter((s) => !sameSender(s, a.sender)) })) } : c)),
       };
-      const kept = left.cards.map((c) => (isList(c) ? { ...c, rows: c.rows.filter(isFilled) } : c)).filter((c) => c.rows.length > 0);
+      const open = new Set(d.cards.flatMap((c) => c.rows).filter((r) => !isFilled(r)).map((r) => r.key)); // begun by the user, perhaps with a text in it
+      const kept = left.cards.map((c) => (isList(c) ? { ...c, rows: c.rows.filter((r) => isFilled(r) || open.has(r.key)) } : c)).filter((c) => c.rows.length > 0);
       const next: FilterDraft = { ...left, cards: kept.length > 0 ? kept : [blank()] };
       // whom the filter can still let in, by a domain or by another condition, has to stand under "Except"
       if (!takesSender(definitionOf({ ...next, earlier: true }, ''), a.sender)) return next;

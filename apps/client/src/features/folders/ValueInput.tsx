@@ -2,7 +2,8 @@
 // The values of one condition (P25.08): each stands with its own remove button, and a field takes more of them. Enter, a comma, a
 // paste or leaving the field turns text into values; Backspace in the empty field takes the last one away. What cannot be a value
 // stays in the field with the reason. The recipients of a message work the same way (composer/RecipientField.tsx).
-import { Fragment, createContext, use, useEffect, useRef, useState } from 'react';
+import { Fragment, createContext, use, useLayoutEffect, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { sanitizePlainPaste } from '../../composer/paste';
 import { Icon } from '../../design/Icon';
 import { x as cross } from '../../design/icons/entry';
@@ -14,9 +15,26 @@ import { dateOf } from './FilterSentence';
 
 const EXAMPLE = 'firma.example';
 
-/** What stands in the open fields, by row: the editor can change its frame without losing it (P25.09). */
-export type TypedFields = Map<string, { readonly typed: string; readonly adding: boolean }>;
+export interface TypedField {
+  readonly typed: string;
+  readonly adding: boolean;
+  /** Turns the text into values, as Enter does; only while the field is on the screen. */
+  take(): Taken;
+}
+/**
+ * What stands in the open fields, by row: the editor can change its frame without losing it (P25.09), and Save takes it (P26.13). The
+ * field of a row that was removed or asks for something else now leaves its text here: only rows of the draft count.
+ */
+export type TypedFields = Map<string, TypedField>;
 export const TypedContext = createContext<TypedFields | null>(null);
+
+/** Brings a field and the reason why it was refused into view: the reason first, because the field counts where not both have room. */
+export function showRefusal(field: Element): void {
+  const at = field.closest('.filter-question') ?? field;
+  const reason = field.closest('.filter-row, .field')?.querySelector('.field-error');
+  reason?.scrollIntoView?.({ block: 'nearest' });
+  at.scrollIntoView?.({ block: 'nearest' });
+}
 
 /** When the entry counts, or null for always. */
 export function useTime(): (w: Window) => string | null {
@@ -61,9 +79,6 @@ export function ValueInput({ row, except, added, after, error, errorId, onText, 
   const [typed, setTyped] = useState(() => held?.get(row.key)?.typed ?? '');
   const [why, setWhy] = useState<Taken['why']>(null);
   const [adding, setAdding] = useState(() => held?.get(row.key)?.adding ?? false);
-  useEffect(() => {
-    held?.set(row.key, { typed, adding });
-  }, [held, row.key, typed, adding]);
   const isSenders = row.field === 'from' || row.field === 'to_cc';
   const values = isSenders ? row.senders.map((s) => ({ key: `${s.value} ${s.after} ${s.before}`, text: s.value, time: timeOf(s) })) : row.texts.map((text) => ({ key: text, text, time: null }));
   const open = adding || values.length === 0 || typed !== '';
@@ -73,6 +88,18 @@ export function ValueInput({ row, except, added, after, error, errorId, onText, 
     setWhy(taken.why);
     return taken;
   };
+  /** Takes it while the user is in the field: a reason is in view at once. */
+  const takeHere = (text: string) => {
+    flushSync(() => take(text));
+    if (input.current?.matches('[aria-invalid="true"]')) showRefusal(input.current);
+  };
+  useLayoutEffect(() => {
+    held?.set(row.key, { typed, adding, take() {
+      const taken = take(typed);
+      if (taken.left === '' && document.activeElement !== input.current) setAdding(false);
+      return taken;
+    } });
+  });
   const remove = (index: number) => {
     onRemove(index);
     setAdding(true); // the field takes the focus of the button that goes
@@ -108,11 +135,11 @@ export function ValueInput({ row, except, added, after, error, errorId, onText, 
             const pasted = sanitizePlainPaste(e.clipboardData.getData('text/plain'));
             if (!/[,;\n]|\S\s+\S+@/.test(pasted.trim()) && !/[<@/]/.test(pasted)) return; // a word is typed on
             e.preventDefault();
-            take(at.value.slice(0, at.selectionStart ?? 0) + pasted + at.value.slice(at.selectionEnd ?? 0));
+            takeHere(at.value.slice(0, at.selectionStart ?? 0) + pasted + at.value.slice(at.selectionEnd ?? 0));
           }}
           onKeyDown={(e) => {
             if (e.nativeEvent.isComposing || e.ctrlKey || e.metaKey || e.altKey) return;
-            if (e.key === 'Enter') take(typed); // never saves: the next value follows
+            if (e.key === 'Enter') takeHere(typed); // never saves: the next value follows
             else if (e.key === 'Backspace' && e.currentTarget.value === '' && values.length > 0) onRemove(values.length - 1);
             else return;
             e.preventDefault();
@@ -122,7 +149,7 @@ export function ValueInput({ row, except, added, after, error, errorId, onText, 
             setWhy(null);
             // a name in front of an address may have a comma: `"Yılmaz, Ayşe" <…`
             const ends = isSenders ? /[,;]\s*$/.test(text) && (text.match(/"/g)?.length ?? 0) % 2 === 0 : text.includes(',');
-            if (ends && !(e.nativeEvent as InputEvent).isComposing) take(text.replace(/[,;]\s*$/, ''));
+            if (ends && !(e.nativeEvent as InputEvent).isComposing) takeHere(text.replace(/[,;]\s*$/, ''));
             else setTyped(text);
           }} />
       ) : (

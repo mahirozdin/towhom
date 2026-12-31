@@ -445,3 +445,74 @@ test('the page asks the browser to shrink it for the on-screen keyboard', async 
   await page.goto('/');
   await expect(page.locator('meta[name="viewport"]')).toHaveAttribute('content', /interactive-widget=resizes-content/);
 });
+
+// P26.13: the editor of a filter on a phone. A refused value and its reason stand whole between the head and the foot, also over a
+// keyboard that is laid over the page; an existing folder opens at its filter, on what opens no keyboard.
+for (const [locale, name] of LANGUAGES) {
+  for (const [width, height, textScale, keyboard] of [[390, 844, 1, 0], [390, 844, 1, 344], [390, 844, 2, 0], [390, 844, 2, 344], [360, 640, 1, 0], [360, 640, 1, 260], [360, 640, 2, 0], [360, 640, 2, 260]] as const) {
+    test.describe(`the editor of a filter at ${width} × ${height} px, ${name}, text size ${textScale}, keyboard ${keyboard} px`, () => {
+      test.use({ hasTouch: true, isMobile: true, viewport: { width, height }, locale, timezoneId: TIME_ZONE, reducedMotion: 'reduce' });
+
+      test('a refused value and its reason are in view; the folder opens at its filter (P26.13)', async ({ page }) => {
+        await openDesign(page, new DesignBackend(BOXES()).withFolders(FOLDERS()), textScale === 1 ? {} : { v: 1, textScale });
+        const open = async (id: string) => {
+          await page.locator('.list-bar [data-action="boxes"]').tap();
+          await page.locator(`[data-user-folder="${id}"]`).tap();
+          await page.locator('[data-action="filter-line"], [data-action="add-filter"]').first().tap();
+          await expect(page.locator('.folder-editor')).toBeVisible();
+        };
+        /** How far each stands inside the part between head and foot; negative: cut. */
+        const room = (selectors: string[]) => page.evaluate((all) => {
+          const at = (s: string) => document.querySelector(`.folder-editor ${s}`)?.getBoundingClientRect() ?? new DOMRect(0, -9999);
+          const [top, bottom] = [document.querySelector('.folder-editor > h2')?.getBoundingClientRect().bottom ?? 0, at('.dialog-actions').top];
+          return all.map((s) => [s, Math.floor(at(s).top - top + 0.5), Math.floor(bottom - at(s).bottom + 0.5)] as const).filter(([, a, b]) => a < 0 || b < 0);
+        }, selectors);
+        /** Also once the numbers of the preview are there: they can make the foot higher. */
+        const inView = async (when: string) => {
+          await expect(page.locator('.folder-editor .preview-row').first()).toBeAttached();
+          await expect.poll(() => room(['.value-input', '.filter-wrong']), { message: when }).toEqual([]);
+          await page.waitForTimeout(400);
+          expect(await room(['.value-input', '.filter-wrong']), when).toEqual([]);
+        };
+        await open('uf-4'); // without a filter
+        await expect(page.locator('.value-input')).toBeFocused();
+        expect(await room(['.folder-editor-heading', '.value-input'])).toEqual([]);
+        await page.locator('[data-action="folder-close"]').tap();
+        await open('uf-1');
+        await expect(page.locator('[data-action="add-value"]')).toBeFocused();
+        expect(await room(['.folder-editor-heading'])).toEqual([]);
+
+        await page.locator('[data-action="add-value"]').tap();
+        const field = page.locator('.value-input');
+        await expect(field).toBeFocused();
+        const lay = (px: number) => page.evaluate((left) => { // what Safari on iOS reports
+          const seen = visualViewport as VisualViewport;
+          Object.defineProperty(seen, 'height', { configurable: true, value: left });
+          seen.dispatchEvent(new Event('resize'));
+        }, height - px);
+        await lay(keyboard);
+        const foot = () => page.locator('.folder-editor > .dialog-actions').evaluate((x) => Math.round(x.getBoundingClientRect().bottom));
+        await expect.poll(foot).toBe(height - keyboard);
+        await field.fill('Dogan@ornek');
+        const scroll = page.locator('.folder-editor-scroll');
+        await scroll.evaluate((x) => { x.scrollTop = 0; });
+        await page.keyboard.press('Enter');
+        await expect(page.locator('.filter-wrong')).toBeVisible();
+        await inView('Enter');
+        await scroll.evaluate((x) => { x.scrollTop = x.scrollHeight; });
+        await page.locator('[data-action="folder-save"]').tap();
+        await expect(field).toBeFocused();
+        await inView('Save');
+        // the keyboard goes and comes back while the reason stands there
+        await lay(0);
+        await expect.poll(foot).toBe(height);
+        await lay(keyboard);
+        await expect.poll(foot).toBe(height - keyboard);
+        await inView('the keyboard came');
+        expect(await small(page, '.folder-editor .filter-cards')).toEqual([]);
+        expect(await sideways(page)).toBeLessThanOrEqual(0);
+        await good(page);
+      });
+    });
+  }
+}

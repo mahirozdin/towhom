@@ -39,7 +39,7 @@
 | P23 | IN_PROGRESS | Live MVP: live acceptance | P23.08 |
 | P24 | IN_PROGRESS | Folders: shared boxes, sidebar | P24.12, P24.13, P24.14 |
 | P25 | IN_PROGRESS | Folders: folders and filters | P25.14, P25.15 |
-| P26 | IN_PROGRESS | Folders: Primary, strip, moving | P26.13, P26.14, P26.15 |
+| P26 | IN_PROGRESS | Folders: Primary, strip, moving | P26.14, P26.15, P26.16 |
 | P27 | NOT_STARTED | Folders: extras, Gmail tabs | P27.01 (⏸M25) |
 
 ## Sıradaki iş
@@ -766,7 +766,7 @@ Full specification per task: [p26-primary-strip-drag.md](docs/development/folder
 - [x] **P26.10 — Bilinen sorun: a message of two chosen senders counts twice against the move limit.** `apps/client/src/store/senderMail.ts:107`: A and B with 997 hand-moved messages and one from both make 999 removals, refused as `too_many_messages`. Give each message to one release list only (`releasable`, `countSender`): the server adds the lengths. Seen on the functions only when the shared message is the last that fits: 1,001. Kaynak: P26 faz review.
 - [x] **P26.11 — A late folder list must not hide mail from Primary after support is off.** `apps/client/src/store/localStore.ts:1266`: with an empty table the off state is not saved, so a late pinned folder takes mail nobody can open. Kaynak: P26 faz review.
 - [x] ⛓P26.11 **P26.12 — Typing after "+" never acts on mail.** The name field has the focus at once, proven on the built app; "New folder" in the palette. [Spec](docs/development/folders/p26-walkthrough-fixes.md#p2612--typing-after--never-acts-on-mail).
-- [ ] ⛓P26.12 **P26.13 — The editor never drops a typed value.** A wrong value stops Save in every frame, with its reason in view on a phone; "Edit" goes to the filter. [Spec](docs/development/folders/p26-walkthrough-fixes.md#p2613--the-editor-never-drops-a-typed-value).
+- [x] ⛓P26.12 **P26.13 — The editor never drops a typed value.** A wrong value stops Save in every frame, with its reason in view on a phone; "Edit" goes to the filter. [Spec](docs/development/folders/p26-walkthrough-fixes.md#p2613--the-editor-never-drops-a-typed-value).
 - [ ] ⛓P26.13 **P26.14 — Dragging names the real target.** Card and row for every kind of target, no scrolling over a visible one, contrast 4.5:1. [Spec](docs/development/folders/p26-walkthrough-fixes.md#p2614--dragging-names-the-real-target).
 - [ ] ⛓P26.14 **P26.15 — The panel says where the mail is.** Words before and after a lasting move into an unpinned folder; the main button is never cut. [Spec](docs/development/folders/p26-walkthrough-fixes.md#p2615--the-panel-says-where-the-mail-is).
 - [ ] ⛓P26.15 **P26.16 — The filter line and the names in a row.** Begins with the field, shortened by whole values, always says that more follows. [Spec](docs/development/folders/p26-walkthrough-fixes.md#p2616--the-filter-line-and-the-names-in-a-row).

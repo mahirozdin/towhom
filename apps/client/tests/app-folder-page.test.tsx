@@ -187,6 +187,36 @@ describe('the filter on the page', () => {
     expect([a.q('[role="alertdialog"]'), a.q('.workspace')?.dataset['selection']]).toEqual([null, 'user-folder:G']);
   }, TIMEOUT);
 
+  it('P26.13, 7: only a wrong text was typed: Cancel, Escape and another folder ask, and "Keep editing" goes back with it; Save in place and widened keeps it', async () => {
+    const a = await start({ has: [create('F', 'Firma', filterOf(S)), create('G')] });
+    await a.open('F');
+    await a.edit();
+    await a.press(`${LIST} [data-action="add-value"]`);
+    await a.type(`${LIST} .value-input`, 'Dogan@ornek');
+    const field = () => a.q<HTMLInputElement>(`${LIST} .value-input`);
+    for (const leave of [() => a.press('[data-action="folder-cancel"]'), () => a.key('Escape'), () => a.press('[data-user-folder="G"]')]) {
+      await act(async () => field()?.focus());
+      await leave();
+      await a.shown('[role="alertdialog"]');
+      await a.press('[data-action="folder-keep"]');
+      await a.shown('.filter-place');
+      expect([a.q('.workspace')?.dataset['selection'], field()?.value, a.at() === field()]).toEqual(['user-folder:F', 'Dogan@ornek', true]);
+    }
+    for (const frame of ['.filter-place', '.dialog.folder-editor']) {
+      await act(async () => a.q('[data-action="folder-save"]')?.focus());
+      await a.press('[data-action="folder-save"]');
+      await a.settle();
+      expect([a.q(frame) !== null, a.q(`${LIST} .field-error`)?.textContent, a.at() === field()], frame).toEqual([true, 'Enter an address or a domain, such as firma.example.', true]);
+      if (frame === '.filter-place') await a.press('[data-action="filter-frame"]');
+    }
+    expect(a.server.requests).toEqual([]);
+    // the folder goes on another device: the text is an unsaved change there too
+    a.server.other({ kind: 'delete', folder: 'F' });
+    await a.online();
+    await a.shown('.folder-editor .notice');
+    expect(field()?.value).toBe('Dogan@ornek');
+  }, TIMEOUT);
+
   it('3: without a filter: the list of what was put there by hand, and "Add filter" in the line', async () => {
     const a = await start({ has: [create('F', 'Firma')], mails: [mail('m1', 1), mail('m2', 2), mail('m3', 3), mail('m4', 4)] });
     await a.does(operation(place('F', 'm1', 'm2', 'm3')));
@@ -310,6 +340,7 @@ describe('states', () => {
     await a.press('[data-action="filter-line"]');
     await a.shown('.dialog.folder-editor');
     expect(a.q('.filter-place, [data-action="filter-frame"]')).toBeNull();
+    expect(a.at()?.dataset['action']).toBe('add-value'); // the filter, not the name, and no keyboard over it (P26.13)
     await a.key('Escape');
     expect(a.at()?.dataset['action']).toBe('filter-line');
   }, TIMEOUT);

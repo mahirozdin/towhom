@@ -26,7 +26,7 @@ import { type MergeConflict, edit, mergeDefinition } from '../../store/folderOpe
 import type { MailStoreCaller } from '../../store/mailbox';
 import { type FolderOp, type FolderRefusal, type QueuedFolderOp, type UserFolderView, mergedFilter, readFilter } from '../../store/userFolders';
 import type { FolderOffer, SavedFilter, UserFolderSource } from '../../sync/userFolders';
-import { FilterCards, type FilterAccount } from './FilterCards';
+import { FilterCards, type FilterAccount, sizeKey } from './FilterCards';
 import { FilterSentence } from './FilterSentence';
 import { type DraftProblem, type FilterDraft, NO_FILTER, changeDraft, definitionOf, draftOf, isBlank, isChanged, previewable, problemOf, redraft, typedWord } from './filterDraft';
 import { folderShape } from './folderLook';
@@ -39,7 +39,7 @@ import type { Caret } from './lazyPart';
 import { nameProblem, refusalText } from './refusals';
 import { suggestDomain } from './suggest';
 import type { PinWish } from './usePins';
-import { TypedContext, type TypedFields } from './ValueInput';
+import { TypedContext, type TypedFields, showRefusal } from './ValueInput';
 
 // Before the editor renders: this module is loaded right before it (P22.01).
 installStyles('folders', foldersCss);
@@ -109,6 +109,26 @@ function start(now: string | undefined, edits: readonly { readonly base: string;
     for (const c of m.conflicts) conflicts.set(c.key, c);
   }
   return { draft: draftOf(definition, base), conflicts: [...conflicts.values()] };
+}
+
+/** The rows with a field for values in their order, and the text that still stands in each. A size is its text, unless that is none. */
+const textsOf = (d: FilterDraft, typed: TypedFields) => [...d.cards.flatMap((c) => c.rows), ...d.except].map((r) => ({
+  key: r.key, isSize: r.field === 'size',
+  text: (r.field === 'size' ? (r.bytes === null ? typed.get(sizeKey(r.key)) : undefined) : r.field === 'has_attachment' || r.field === 'account' ? undefined : typed.get(r.key))?.typed.trim() ?? '',
+})).filter((x) => x.text !== '');
+
+/** Where the filter of a folder begins: at a question, else in an empty field, else at the first "+ or", which opens no keyboard. */
+function entryOf(root: ParentNode): HTMLElement | null {
+  const empty = [...root.querySelectorAll<HTMLInputElement>('.value-input')].find((x) => x.value === '');
+  return root.querySelector<HTMLElement>('.filter-question button') ?? empty ?? root.querySelector<HTMLElement>('[data-action="add-value"], [data-action="add-account-value"]') ?? root.querySelector<HTMLElement>('.filter-add');
+}
+
+const fieldOf = (root: ParentNode, row: string | null) => (row === null ? null : root.querySelector<HTMLElement>(`[data-value-input="${row}"]`));
+/** The heading of the filter is in view, also over a long one, and what asks for an answer or a value. */
+function showStart(root: ParentNode | null): void {
+  root?.querySelector('.folder-editor-heading')?.scrollIntoView?.({ block: 'nearest' });
+  const entry = root && entryOf(root);
+  if (entry?.matches('.value-input, .filter-question button')) showRefusal(entry);
 }
 
 type Failure = { readonly kind: 'refused'; readonly code: FolderRefusal } | { readonly kind: 'busy'; readonly id: string } | { readonly kind: 'conflict' | 'full' | 'big' };
@@ -200,7 +220,11 @@ export function FilterEditor({ store, source, folder, opened, typed: early, kept
 
   const words = (key: string) => accounts.find((a) => a.accountId === key)?.address;
   const changed = editable && (isChanged(draft, since) || conflicts.length > 0);
-  const dirty = changed || pin !== null || (opened ? fields.name !== opened.name || fields.icon !== opened.icon || fields.color !== opened.color : fields.name !== '');
+  const [typed] = useState<TypedFields>(() => new Map());
+  const textsIn = (d: FilterDraft) => (editable ? textsOf(d, typed) : []); // the rows of a newer filter are not known here
+  const edited = changed || pin !== null || (opened ? fields.name !== opened.name || fields.icon !== opened.icon || fields.color !== opened.color : fields.name !== '');
+  // what is typed draws only its field: `leave` looks again
+  const dirty = edited || textsIn(draft).length > 0;
   const change1 = (a: Parameters<typeof dispatch>[0]) => {
     setProblem(null);
     setFailure(null);
@@ -208,7 +232,7 @@ export function FilterEditor({ store, source, folder, opened, typed: early, kept
     dispatch(a);
   };
   const leave = () => {
-    if (!dirty) return onClose();
+    if (!edited && textsIn(draft).length === 0) return onClose();
     // the field goes when it loses the focus, and the question gives the focus back to what had it
     if (document.activeElement?.matches('.value-input')) closer.current?.focus();
     setLeaving(true);
@@ -224,7 +248,6 @@ export function FilterEditor({ store, source, folder, opened, typed: early, kept
     if (leftClean) closed.current();
   }, [leftClean]);
   useBack(at === 'place' && slot !== null, leave);
-  const [typed] = useState<TypedFields>(() => new Map());
   /** The field that had the focus last, by its row. */
   const lastField = useRef<string | null>(null);
   const here = at === 'dialog' || (at === 'place' && slot !== null);
@@ -237,17 +260,25 @@ export function FilterEditor({ store, source, folder, opened, typed: early, kept
     }
     const before = stood.current;
     stood.current = at;
-    if (at === 'dialog' && (before === 'dialog' || before === null)) return; // a dialog takes its focus itself
+    if (at === 'dialog' && (before === 'dialog' || before === null)) { // a dialog takes its focus itself (`startIn`)
+      if (before !== null && !isNew && editable) showStart(panel.current);
+      return;
+    }
     if (before === at && started.current) return;
     started.current = true;
-    const find = (s: string) => panel.current?.querySelector<HTMLElement>(s);
     // after the dialog put the focus on its first field
     queueMicrotask(() => {
-      const field = lastField.current === null ? null : find(`[data-value-input="${lastField.current}"]`);
+      const root = panel.current;
+      if (!root) return;
+      const field = fieldOf(root, lastField.current);
       if (field instanceof HTMLInputElement) field.setSelectionRange(field.value.length, field.value.length);
-      (field ?? (before === null || before === at ? find('.filter-question button, .value-input, .filter-add') : null) ?? find('[data-action="filter-frame"]'))?.focus();
+      const entry = field === null && (before === null || before === at) ? entryOf(root) : null;
+      (field ?? entry ?? root.querySelector<HTMLElement>('[data-action="filter-frame"]'))?.focus({ preventScroll: entry !== null });
+      if (entry) showStart(root);
     });
-  }, [at, here]);
+  }, [at, here, isNew, editable]);
+  /** An existing folder opens at its filter, not at its name (P26.13); one whose filter cannot be edited here at the title. */
+  const startIn = (dialog: HTMLElement) => (!editable || stood.current === 'place' ? null : fieldOf(dialog, lastField.current) ?? entryOf(dialog));
   const appearance = useSyncExternalStore(subscribeAppearance, currentAppearance, currentAppearance);
   const row = useMemo(() => (appearance ? rowHeight() : 0), [appearance]);
   const stay = () => {
@@ -260,10 +291,23 @@ export function FilterEditor({ store, source, folder, opened, typed: early, kept
       setSaving(false);
       say();
     });
-    const wrong = panel.current?.querySelector<HTMLElement>('[aria-invalid="true"], .filter-question button');
-    (wrong ?? panel.current?.querySelector<HTMLElement>('.filter-failure button'))?.focus();
-    wrong?.scrollIntoView?.({ block: 'nearest' });
+    const find = (s: string) => panel.current?.querySelector<HTMLElement>(s);
+    // a condition on accounts has no field: its button, or what else its row has
+    const row = find('.filter-wrong')?.closest('.filter-row');
+    const wrong = find('[aria-invalid="true"], .filter-question button') ?? row?.querySelector<HTMLElement>('[data-value-input], .value-remove');
+    (wrong ?? find('.filter-failure button'))?.focus();
+    if (wrong) showRefusal(wrong);
   };
+  useEffect(() => { // the keyboard comes after the refusal, and the foot grows with its numbers: both take room from what is read
+    const root = panel.current;
+    if (!root || typeof ResizeObserver !== 'function') return undefined;
+    const watch = new ResizeObserver(() => {
+      const at = document.activeElement;
+      if (at?.matches('[aria-invalid="true"]') && root.contains(at)) showRefusal(at);
+    });
+    watch.observe(root);
+    return () => watch.disconnect();
+  }, [at, here]);
   /** Both sides changed a condition: what the folder has now, with the questions. */
   const ask = async (mine: { readonly base: string; readonly definition: string }, waiting: readonly string[]) => {
     const now = (await source.list()).find((f) => f.folderId === opened?.folderId);
@@ -326,9 +370,20 @@ export function FilterEditor({ store, source, folder, opened, typed: early, kept
     await ended(await source.save({ kind: 'filter', folder: opened.folderId, base: baseText, definition: mine }, answers), mine);
   };
   const latest = useRef(draft);
-  useEffect(() => {
+  useLayoutEffect(() => {
     latest.current = draft;
   });
+  /** Turns what the open fields still hold into values. False: one of them cannot be one; each has its reason, the first has the focus. */
+  const takeTyped = (): boolean => {
+    for (const { key, isSize } of textsIn(latest.current)) if (!isSize) flushSync(() => void typed.get(key)?.take());
+    const left = textsIn(latest.current).find((x) => !x.isSize);
+    const field = left && panel.current && fieldOf(panel.current, left.key);
+    if (!field) return true;
+    flushSync(() => setFailure(null));
+    field.focus();
+    showRefusal(field);
+    return false;
+  };
   const guarded = (run: () => Promise<unknown>) => {
     if (busy.current) return; // a second press of Enter saves nothing twice
     busy.current = true;
@@ -336,25 +391,23 @@ export function FilterEditor({ store, source, folder, opened, typed: early, kept
     setFailure(null);
     run().catch(() => refuse(() => setFailure({ kind: 'refused', code: 'unavailable' })));
   };
+  const saveAll = () => {
+    if (!busy.current && takeTyped()) guarded(() => save(latest.current));
+  };
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    // what is still typed is a value too; one that cannot be one keeps the focus and its reason
-    const at = document.activeElement;
-    if (at instanceof HTMLInputElement && at.matches('.value-input') && at.value !== '') {
-      flushSync(() => at.blur());
-      const wrong = panel.current?.querySelector<HTMLElement>('.value-input[aria-invalid="true"]');
-      if (wrong) return wrong.focus();
-    }
-    guarded(() => save(latest.current));
+    saveAll();
   };
   /** A press on a button leaves the focus in the field until the click: what is typed must not move the button away. */
   const holdFocus = (e: MouseEvent) => {
     if (document.activeElement instanceof HTMLElement && document.activeElement.matches('.value-input') && e.target instanceof Element && e.target.closest('button') !== null) e.preventDefault();
   };
-  const answer = (c: MergeConflict, mine: boolean) => {
+  const answer = (c: MergeConflict, mine: boolean): boolean => {
+    if (mine && !takeTyped()) return false; // the conditions are made anew: a text that is no value would go
     setFailure(null);
     setConflicts((all) => all.filter((o) => o !== c));
-    if (mine) dispatch({ type: 'replace', draft: redraft(draft, edit(definitionOf({ ...draft, earlier: true }, since), c.theirs, c.mine)) });
+    if (mine) dispatch({ type: 'replace', draft: redraft(latest.current, edit(definitionOf({ ...latest.current, earlier: true }, since), c.theirs, c.mine)) });
+    return true;
   };
   const pause = () => {
     if (!folder) return;
@@ -414,7 +467,7 @@ export function FilterEditor({ store, source, folder, opened, typed: early, kept
   const trouble = said === null || failure === null ? null : (
     <div className="filter-failure">
       <FieldError id={`${id}-failure`}>{said}</FieldError>
-      {failure.kind === 'busy' ? <button type="button" className="btn btn-secondary" data-action="folder-again" onClick={() => guarded(async () => ended(await source.retry(failure.id), text))}>{t('folders.wrong.again')}</button> : null}
+      {failure.kind === 'busy' ? <button type="button" className="btn btn-secondary" data-action="folder-again" onClick={() => (textsIn(draft).length > 0 ? saveAll() : guarded(async () => ended(await source.retry(failure.id), text)))}>{t('folders.wrong.again')}</button> : null}
     </div>
   );
   const refuseSender = editable && offered.includes('from') ? (sender: Sender, listed: boolean) => change1({ type: 'refuse', sender, listed, id: newDraftId() }) : null;
@@ -445,7 +498,7 @@ export function FilterEditor({ store, source, folder, opened, typed: early, kept
   );
   return (
     <TypedContext value={typed}>
-      {at === 'place' && slot !== null ? createPortal(place, slot) : at !== 'dialog' ? null : <Dialog title={t(isNew ? 'folders.new' : 'folders.edit')} className="folder-editor" described={false} busy={saving} onClose={leave} actions={(
+      {at === 'place' && slot !== null ? createPortal(place, slot) : at !== 'dialog' ? null : <Dialog title={t(isNew ? 'folders.new' : 'folders.edit')} className="folder-editor" described={false} busy={saving} onClose={leave} start={isNew ? undefined : startIn} actions={(
         <>
           {phone ? count : more ?? <p className="filter-hint folder-editor-lives">{t('folders.lives')}</p>}
           {phone ? null : <button type="button" className="btn btn-secondary" data-action="folder-cancel" disabled={saving} onClick={leave}>{t('folders.form.cancel')}</button>}

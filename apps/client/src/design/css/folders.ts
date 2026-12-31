@@ -8,6 +8,10 @@ export const foldersCss = `
 .folder-editor-close { inline-size: 2.5rem; block-size: 2.5rem; }
 .folder-editor > .dialog-body > .tooltip-anchor { position: absolute; z-index: 2; inset-block-start: 0.75rem; inset-inline-end: 0.75rem; }
 .folder-editor-scroll { position: relative; display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; min-block-size: 0; overflow: auto; overscroll-behavior: contain; }
+/* the keyboard of iOS lies over the page: the foot stands on it. What is scrolled to is whole, with its focus ring, also over a failure that sticks to the foot */
+.dialog-backdrop:has(> .folder-editor) { inset-block-end: var(--keyboard, 0px); }
+:is(.folder-editor-scroll, .folder-editor-filter) { scroll-padding-block: 0.5rem; }
+.folder-editor-scroll:has(> .filter-failure) { scroll-padding-block-end: 4.5rem; }
 .folder-editor-filter { display: grid; align-content: start; gap: 1rem; min-inline-size: 0; padding: 0 1.5rem 1.5rem; }
 .folder-editor-preview { min-inline-size: 0; padding: 1rem 1.25rem 1.5rem; background: var(--color-surface); }
 .folder-editor-preview > h3 { padding-block-end: 0.5rem; font-weight: var(--font-weight-semibold); }
@@ -104,7 +108,7 @@ export const foldersCss = `
 [data-change="out"] > :is(.preview-from, .preview-subject) { color: var(--color-text-muted); }
 .btn.preview-refuse { position: absolute; inset-block-start: 0.5rem; inset-inline-end: 0.5rem; min-block-size: 2rem; padding: 0 0.5rem; font-size: var(--font-size-sm); opacity: 0; }
 .preview-row:is(:hover, :focus-within) > .preview-refuse { opacity: 1; }
-.filter-place { display: grid; flex: 1; grid-template: auto minmax(20rem, 1fr) / minmax(0, 1fr); min-inline-size: 0; overflow: auto; overscroll-behavior: contain; }
+.filter-place { display: grid; flex: 1; grid-template: auto minmax(20rem, 1fr) / minmax(0, 1fr); min-inline-size: 0; overflow: auto; overscroll-behavior: contain; scroll-padding-block: 0.5rem 4.75rem; }
 .filter-place-form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.75rem; margin: 0 0.75rem 0.5rem; padding: 0.875rem 0.875rem 0; border-radius: 0.75rem; background: var(--color-surface); }
 .filter-place .filter-row { grid-template-columns: 5.75rem minmax(0, 1fr) auto; }
 .filter-place .filter-field { inline-size: 5.75rem; font-size: var(--font-size-sm); }
@@ -187,5 +191,8 @@ export const foldersCss = `
   .preview-mark { border-color: var(--color-bg); }
   .filter-choice > .btn { min-block-size: 2.75rem; }
   .filter-failure { padding-inline: 1rem; }
+  /* the keyboard leaves little: a value and why it was refused have it, the button still says the numbers */
+  :root[data-room] .folder-editor > .dialog-actions > .preview-count { display: none; }
 }
+@media (max-width: 39.9375rem) and (max-height: 28rem) { .folder-editor > .dialog-actions > .preview-count { display: none; } }
 `;
