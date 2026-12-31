@@ -177,7 +177,7 @@ describe('command palette (UX-06)', () => {
     expect(r.palette()).toBeNull();
     expect(r.el.querySelector('.workspace')?.getAttribute('data-filter')).toBe('acc-b');
     await r.press('k', { ctrlKey: true });
-    await r.type(r.el.querySelector<HTMLInputElement>('.command-palette input') as HTMLInputElement, 'tum posta');
+    await r.type(r.el.querySelector<HTMLInputElement>('.command-palette input') as HTMLInputElement, 'tum hesap');
     expect(r.options()).toEqual(['filter.allAccounts']);
     await r.press('Enter', {}, r.el.querySelector('.command-palette input') as Element);
     expect(r.el.querySelector('.workspace')?.getAttribute('data-filter')).toBe('all');

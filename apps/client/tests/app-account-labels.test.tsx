@@ -69,13 +69,13 @@ describe('mailboxes are named by address (P21.12a)', () => {
     const app = await openApp(world().net);
     await ready(app);
     expect(names(app)).toEqual(both);
-    expect(texts(app, '#workspace-account-filter option')).toEqual(['All mailboxes', ...both]);
+    expect(texts(app, '#workspace-account-filter option')).toEqual(['All accounts', ...both]);
     // a row has room for what stands before the @; the whole address is its title (P22.03)
     const inRow = app.el.querySelector('.inbox-row[data-message-id="m-1"] .inbox-account');
     expect([inRow?.textContent, inRow?.getAttribute('title')]).toEqual(['birinci', OWN[ACC]]);
     await app.openSearch();
     await app.press('[data-action="search-filters"]');
-    expect(texts(app, 'select[name="accountId"] option')).toEqual(['All mailboxes', ...both]);
+    expect(texts(app, 'select[name="accountId"] option')).toEqual(['All accounts', ...both]);
     await app.openSettings();
     await app.until(() => app.el.querySelector('#settings-mailboxes li') !== null);
     await app.settle();

@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-31 — P26.18, P26.17, P26.16, P26.15, P26.14, P26.13, P26.12, P24.09, P26.09, P26.08, P26.07, P26.06, P26.04, P26.03, P26.02, P25.09, P25.08, P25.07, P24.08, P24.07, P24.06, P24.05, P24.04, P24.02, P24.00, P22.47, P22.46, P22.44, P22.43, P22.41, P22.40, P22.38, P23.06, P22.37, P22.36, P22.35, P22.34, P22.33, P22.32, P22.31, P22.30, P22.22, P20.26, P22.21, P22.20, P22.19, P22.18, P22.17, P22.16, P22.15, P22.13, P22.12, P22.10, P20.25, P22.08, P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
+> Last updated: 2026-12-31 — P26.20, P26.18, P26.17, P26.16, P26.15, P26.14, P26.13, P26.12, P24.09, P26.09, P26.08, P26.07, P26.06, P26.04, P26.03, P26.02, P25.09, P25.08, P25.07, P24.08, P24.07, P24.06, P24.05, P24.04, P24.02, P24.00, P22.47, P22.46, P22.44, P22.43, P22.41, P22.40, P22.38, P23.06, P22.37, P22.36, P22.35, P22.34, P22.33, P22.32, P22.31, P22.30, P22.22, P20.26, P22.21, P22.20, P22.19, P22.18, P22.17, P22.16, P22.15, P22.13, P22.12, P22.10, P20.25, P22.08, P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -525,7 +525,7 @@ The "…" of a row (on hover, on focus, always without a hover and on a phone) h
 its notice has Undo (`Z` too). A name that cannot be one is refused in the dialog; what the server refuses later is taken back with a notice that says why. While mail is still being read or
 tested, the number says "at least" in the tooltip and to screen readers, and an empty folder says how far the scan is instead of being called empty. When another device deletes the open
 folder, the start view opens. The list works like All Inbox; archive keeps a row in it, Spam and Trash take it out. Meaning and texts: [folders](folders.md); code: `apps/client/src/features/folders/`; tests:
-`apps/client/tests/{app-folder-sidebar,folder-list-ui,folder-suggest}.test.ts*`. **The filter editor** (P25.08) is a dialog of two columns: name, look, suggestions from the name (a company whose mail is here, the subject, or no filter), the filter as one
+`apps/client/tests/{app-folder-sidebar,folder-list-ui,folder-suggest}.test.ts*`. **The filter editor** (P25.08) is a dialog of two columns: name, look, suggestions from the name (a company whose mail is here, compared without accents, P26.20; the subject; or no filter), the filter as one
 sentence and as cards; beside it the number of messages after saving and now, what comes in and goes out with the reason in words and a sign, and "Don't let in" for a sender. Under 960 px it is one column, on a phone the whole screen with the count over one
 button; every condition has its own bin, all in one column, and a group "Remove this group" as a text at its lower end. A value goes on in the next line only after "@", "." or "-", and "or" stays beside the value after it (P26.17). Nothing is written before Save, whose button says how many come in and go out ("at least" until all mail was seen). A value in the filter and under "Except" is refused at both. Save first takes what the open fields still hold; what cannot be a value stops it in every
 frame: each such field has its reason, the first one the focus, and both lie between head and foot, also over the keyboard of a phone (P26.13). `Esc` with changes asks, a text that is no value yet counts as one. A new folder opens in its name, an existing one at its filter: at a
@@ -545,7 +545,7 @@ inbox, Sent, Drafts, Spam and Trash); their rows are always there, their counts 
 (`apps/client/tests/app-shared-boxes.test.tsx`). Starred holds flagged mail of
 every folder except Spam and Trash, Sent what is in a folder of that role; a row leaves them when its message no longer
 belongs there: archive keeps it in Starred, and in Sent only on Gmail (P24.05, `leavesShown`, `apps/client/tests/{app-tree,app-starred,app-list-head}.test.tsx`). The list
-head has the title (the `h1`), the account filter in a list over several mailboxes (in a row of provider folders with the mailboxes that have it; one that has none does not narrow it), and New message while the sidebar's own
+head has the title (the `h1`), the account filter ("All accounts" / "Tüm hesaplar", the same words as in search, attachments, the palette and Settings, P26.20) in a list over several mailboxes (in a row of provider folders with the mailboxes that have it; one that has none does not narrow it), and New message while the sidebar's own
 button is out of sight. All Inbox =
 every provider-inbox message of the active mailboxes, any decision; a folder lists what the provider holds there, and
 folder unread/total counts follow pending (optimistic) actions. The list header names the kind of list and, for provider folders,

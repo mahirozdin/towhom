@@ -296,6 +296,11 @@ describe('the order of the pins', () => {
     await a.shown('.strip-menu .menu');
     return [...a.el.querySelectorAll<HTMLElement>('.strip-menu [data-menu-item]')].map((x) => x.dataset['label']);
   };
+  it('P26.20, 8: in Turkish a pin goes along the strip, which lies on its side', async () => {
+    const a = await start({ has: [pinned('A'), pinned('B'), pinned('C')], language: 'tr-TR' });
+    await a.strips('A', 'B', 'C');
+    expect(await open(a, 'B')).toEqual(['Başa doğru taşı', 'Sona doğru taşı', 'B klasörünün sabitlemesini kaldır']);
+  }, TIMEOUT);
   it('10: "Move earlier" and "Move later" where there is somewhere to go; the order stays', async () => {
     const a = await start({ has: [pinned('A'), pinned('B'), pinned('C')] });
     await a.strips('A', 'B', 'C');

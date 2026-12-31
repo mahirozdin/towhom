@@ -104,7 +104,7 @@ test.describe('the Turkish list heading (recheck-10)', () => {
         return text.getBoundingClientRect().width - x.getBoundingClientRect().width;
       })).toBeLessThanOrEqual(0.05);
       await expect(page.locator('.unified-filter .icon')).toBeVisible();
-      await expect(page.getByRole('combobox', { name: 'Posta kutusu' })).toBeVisible();
+      await expect(page.getByRole('combobox', { name: 'Hesap' })).toBeVisible();
       expect(await sideways(page)).toBeLessThanOrEqual(0);
     });
   }

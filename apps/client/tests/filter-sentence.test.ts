@@ -49,7 +49,7 @@ describe('2: the example of the product document', () => {
   it('the sentence', () => {
     expect(say(built())).toEqual([
       'From bulutbayi.example or limanenerji.example and subject contains "fatura" or "makbuz"; or else from muhasebe@firma.example; except subject contains "güvenlik uyarısı".',
-      'bulutbayi.example veya limanenerji.example adresinden gelen ve konusunda "fatura" veya "makbuz" geçen; ya da muhasebe@firma.example adresinden gelen iletiler; konusunda "güvenlik uyarısı" geçen iletiler hariç.',
+      'Göndereni bulutbayi.example veya limanenerji.example olan ve konusunda "fatura" veya "makbuz" geçen; ya da göndereni muhasebe@firma.example olan iletiler; konusunda "güvenlik uyarısı" geçen iletiler hariç.',
     ]);
   });
 });
@@ -57,15 +57,16 @@ describe('2: the example of the product document', () => {
 describe('the sentence', () => {
   it.each<[string, FolderDefinition, string, string]>([
     ['no filter', EMPTY_DEFINITION, 'No filter. Only messages you move here stay in this folder.', 'Filtre yok. Klasörde yalnız taşıdığınız iletiler durur.'],
-    ['a value begins with its own letter', filter({ senders: [address('ibrahim@firma.example')] }), 'From ibrahim@firma.example.', 'ibrahim@firma.example adresinden gelen iletiler.'],
-    ['only new mail', filter({ senders: [{ ...domain('firma.example'), after: '2026-12-29T12:00:00Z' }] }), 'From firma.example since Dec 29, 2026.', '29 Ara 2026 tarihinden beri firma.example adresinden gelen iletiler.'],
+    ['a value begins with its own letter', filter({ senders: [address('ibrahim@firma.example')] }), 'From ibrahim@firma.example.', 'Göndereni ibrahim@firma.example olan iletiler.'],
+    ['only new mail', filter({ senders: [{ ...domain('firma.example'), after: '2026-12-29T12:00:00Z' }] }), 'From firma.example since Dec 29, 2026.', '29 Ara 2026 tarihinden beri göndereni firma.example olan iletiler.'],
     ['ended', filter({ senders: [address('a@firma.example'), { ...address('b@firma.example'), before: '2026-12-29T12:00:00Z' }] }),
-      'From a@firma.example; or else from b@firma.example until Dec 29, 2026.', 'a@firma.example adresinden gelen; ya da 29 Ara 2026 tarihine kadar b@firma.example adresinden gelen iletiler.'],
+      'From a@firma.example; or else from b@firma.example until Dec 29, 2026.', 'Göndereni a@firma.example olan; ya da 29 Ara 2026 tarihine kadar göndereni b@firma.example olan iletiler.'],
     ['the other fields', filter({ cards: [{ id: id(9), rows: [{ field: 'to_cc', any: [address('ben+shop@firma.example')] }, { field: 'has_attachment', is: true }, { field: 'size', larger_than: 5_000_000 }, { field: 'account', any: [id(1), id(2)] }] }] }),
       'To or cc ben+shop@firma.example and has an attachment and larger than 5 MB and in the account deniz@kuzey.example or an account you no longer have.',
-      'ben+shop@firma.example adresine gönderilen ve eki olan ve boyutu 5 MB üstünde olan ve deniz@kuzey.example veya artık sizde olmayan bir hesap hesabına gelen iletiler.'],
+      'Alıcısı ben+shop@firma.example olan ve eki olan ve boyutu 5 MB üstünde olan ve deniz@kuzey.example veya artık sizde olmayan bir hesap hesabına gelen iletiler.'],
+    ['P26.20, 5: an address and a domain in one condition', filter({ senders: [address('a@firma.example'), domain('liman.example')] }), 'From a@firma.example or liman.example.', 'Göndereni a@firma.example veya liman.example olan iletiler.'],
     ['many senders are counted', filter({ senders: Array.from({ length: 500 }, (_, i) => address(`k${i}@firma.example`)) }),
-      'From k0@firma.example, k1@firma.example, k2@firma.example, k3@firma.example or 496 more.', 'k0@firma.example, k1@firma.example, k2@firma.example, k3@firma.example veya 496 tane daha adresinden gelen iletiler.'],
+      'From k0@firma.example, k1@firma.example, k2@firma.example, k3@firma.example or 496 more.', 'Göndereni k0@firma.example, k1@firma.example, k2@firma.example, k3@firma.example veya 496 tane daha olan iletiler.'],
   ])('%s', (_, d, en, tr) => expect(say(d)).toEqual([en, tr]));
 
   it('a value is a part of its own, whatever it holds', () => {

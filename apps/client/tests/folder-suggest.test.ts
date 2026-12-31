@@ -34,6 +34,26 @@ describe('the suggestion from the name of a folder', () => {
     expect(suggestDomain('Firma', await senders({ 'a@firma.org': 1, 'a@firma.example': 2 }))).toMatchObject({ domain: 'firma.example', count: 2 });
   });
 
+  it('P26.20, 1 and 2: the name counts without accents and with every Turkish i as one, composed or not', async () => {
+    const from = await senders({ 'a@kitapcim.example': 3, 'b@isik.example': 2, 'c@gundem.example': 1 });
+    for (const name of ['Kitapçım', 'KİTAPÇIM', 'kitapcim', 'Kitap çım']) expect(suggestDomain(name, from), name).toEqual({ domain: 'kitapcim.example', count: 3 });
+    for (const name of ['Işık', 'IŞIK', 'ışık']) expect(suggestDomain(name, from), name).toEqual({ domain: 'isik.example', count: 2 });
+    for (const name of ['Gündem'.normalize('NFC'), 'Gündem'.normalize('NFD')]) expect(suggestDomain(name, from), name).toEqual({ domain: 'gundem.example', count: 1 });
+  });
+
+  it('P26.20, 3: an international domain counts by its exact name and without accents; the one with more mail wins', async () => {
+    const own = new URL('http://çınar.example').hostname;
+    const from = await senders({ [`a@${own}`]: 2 });
+    for (const name of ['Çınar', 'cinar']) expect(suggestDomain(name, from), name).toEqual({ domain: own, count: 2 });
+    expect(suggestDomain('Çınar', await senders({ [`a@${own}`]: 1, 'b@cinar.example': 2 }))?.domain).toBe('cinar.example');
+    expect(suggestDomain('Çınar', await senders({ [`a@${own}`]: 2, 'b@cinar.example': 1 }))?.domain).toBe(own);
+  });
+
+  it('P26.20, 4: a prefix, a public service, an empty name and accents alone give nothing', async () => {
+    const from = await senders({ 'a@kitapcim.example': 3, 'b@gmail.com': 2 });
+    for (const name of ['Kitap', 'Gmail', '', '\u0301\u0327', '´']) expect(suggestDomain(name, from), name).toBeNull();
+  });
+
   it('5: what a folder cannot hold is not counted', async () => {
     expect(await senders({ 'a@firma.example': 2 }, 'spam')).toEqual([]);
   });

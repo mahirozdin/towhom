@@ -307,7 +307,7 @@ describe('palette matching', () => {
   it('lists everything for an empty query and ranks label prefixes first', () => {
     expect(keys('   ')).toEqual(['compose', 'archive', 'imp', 'review', 'acc']);
     expect(keys('git')).toEqual(['imp', 'review']);
-    const ranked = filterCommands([cmd('a', 'Show all mailboxes'), cmd('b', 'Mailbox health')], 'mailbox').map((c) => c.key);
+    const ranked = filterCommands([cmd('a', 'Show all accounts'), cmd('b', 'Account health')], 'account').map((c) => c.key);
     expect(ranked).toEqual(['b', 'a']);
   });
 });

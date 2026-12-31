@@ -62,7 +62,7 @@ describe('the list head (P22.03b)', () => {
   it('the filter narrows a list over several mailboxes and stands in no other', async () => {
     const app = await start(1440);
     expect(app.has(FILTER)).toBe(true);
-    expect(app.el.querySelector(`${HEAD} label`)?.textContent).toContain('Mailbox');
+    expect(app.el.querySelector(`${HEAD} label`)?.textContent).toContain('Account');
     await act(async () => {
       const select = app.el.querySelector(FILTER) as HTMLSelectElement;
       select.value = ACC2;

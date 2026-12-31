@@ -65,7 +65,7 @@ export const SCENARIOS: Scenario[] = [
       await expect(page.locator('.why-panel')).toHaveCount(0);
 
       // account filter: the disabled mailbox is not offered; one mailbox narrows list and counter
-      await expect(page.locator('#unified-account-filter option')).toHaveText(['All mailboxes', 'gmail', 'fastmail']);
+      await expect(page.locator('#unified-account-filter option')).toHaveText(['All accounts', 'gmail', 'fastmail']);
       await page.locator('#unified-account-filter').selectOption('acc-a');
       await expect(unified).toHaveAttribute('data-filter', 'acc-a');
       await expect.poll(() => rowIds(page)).toEqual(['a1', 'a2']);

@@ -465,7 +465,7 @@ describe('the list of changes', () => {
     const a = await start({ has: [create('F', 'Firma', filterOf(S)), { kind: 'filter', folder: 'F', base: filterOf(S), definition: JSON.stringify({ version: 1, senders: [], cards: [{ id: '0193d3c2-7a10-7000-8000-00000000c001', rows: [{ field: 'subject', any: ['fatura'] }] }], except: { senders: [{ kind: 'address', value: M }], rows: [] } }) }], language: 'tr-TR' });
     await a.sees('Turkish', () => a.q('[data-section="folders"] h2')?.textContent === 'Klasörler');
     await a.open('F');
-    expect(a.line()).toBe(`Konusunda "fatura" geçen iletiler; ${M} adresinden gelen iletiler hariç. Düzenle`);
+    expect(a.line()).toBe(`Konusunda "fatura" geçen iletiler; göndereni ${M} olan iletiler hariç. Düzenle`);
     a.net.routes?.unshift({ method: 'GET', path: '/v1/folder-operations', answer: () => new Response('{"error":{"code":"internal","message":"x","retryable":false,"request_id":"r"}}', { status: 500 }) });
     await a.menu('changes');
     await a.shown('.folder-changes .notice');

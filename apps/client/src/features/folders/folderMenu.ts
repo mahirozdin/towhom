@@ -26,9 +26,9 @@ export interface FolderCommands {
 }
 
 /** "Move earlier" and "Move later", where there is somewhere to go. */
-const order = (t: Translate, at: number, last: number, to: (place: number) => void): MenuItem[] => [
-  ...(at > 1 ? [{ key: 'earlier', label: t('folders.earlier'), icon: chevronUp, onSelect: () => to(at - 1) }] : []),
-  ...(at < last ? [{ key: 'later', label: t('folders.later'), icon: chevronDown, onSelect: () => to(at + 1) }] : []),
+const order = (words: { earlier: string; later: string }, at: number, last: number, to: (place: number) => void): MenuItem[] => [
+  ...(at > 1 ? [{ key: 'earlier', label: words.earlier, icon: chevronUp, onSelect: () => to(at - 1) }] : []),
+  ...(at < last ? [{ key: 'later', label: words.later, icon: chevronDown, onSelect: () => to(at + 1) }] : []),
 ];
 
 export function folderMenu(t: Translate, folder: UserFolderView, last: number, c: FolderCommands): MenuEntry[] {
@@ -40,16 +40,16 @@ export function folderMenu(t: Translate, folder: UserFolderView, last: number, c
     { key: 'rename', label: t('folders.rename'), icon: pencil, onSelect: () => c.rename(folder) },
     { key: 'look', label: t('folders.look'), icon: palette, onSelect: () => c.look(folder) },
     ...(changes ? [{ key: 'changes', label: t('folders.changes'), hint: t('folders.changes.hint'), icon: history, onSelect: () => changes(folder) }] : []),
-    ...order(t, at, last, (to) => c.move(folder, to)),
+    ...order({ earlier: t('folders.earlier'), later: t('folders.later') }, at, last, (to) => c.move(folder, to)),
     'separator',
     { key: 'delete', label: t('folders.delete'), hint: t('folders.delete.hint'), icon: trash2, danger: true, onSelect: () => c.remove(folder) },
   ];
 }
 
-/** The menu of a pinned folder in the strip (P26.04): the order there is its own, not that of the sidebar. */
+/** The menu of a pinned folder in the strip (P26.04): the order there is its own, not that of the sidebar, and runs along the line, not down. */
 export function stripMenu(t: Translate, folder: UserFolderView, last: number, c: Pick<FolderCommands, 'pin' | 'movePin'>): MenuEntry[] {
   return [
-    ...order(t, folder.pinPosition ?? 1, last, (to) => c.movePin(folder, to)),
+    ...order({ earlier: t('folders.strip.earlier'), later: t('folders.strip.later') }, folder.pinPosition ?? 1, last, (to) => c.movePin(folder, to)),
     { key: 'unpin', label: t('folders.unpin', { folder: folder.name }), icon: pin, onSelect: () => c.pin(folder) },
   ];
 }

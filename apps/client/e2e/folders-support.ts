@@ -817,7 +817,7 @@ export const SCENARIOS: Scenario[] = [
       const errors = await open(page, url(`?folders=ask&actions=1&commands=1&locale=${locale}${locale === 'tr' ? '&theme=dark' : ''}`));
       const words = locale === 'en'
         ? { command: 'permanent', line: 'fatura@posta.limanenerji.example · 47 messages, this one included', domain: 'limanenerji.example and its subdomains · 47 messages', add: 'Add to filter and move 47 messages', done: '47 messages moved. Mail from fatura@posta.limanenerji.example now goes to Faturalar.', two: 'Add to filter and move 3 messages' }
-        : { command: 'kalıcı', line: 'fatura@posta.limanenerji.example · bu ileti dahil 47 ileti', domain: 'limanenerji.example ve alt adresleri · 47 ileti', add: 'Filtreye ekle ve 47 iletiyi taşı', done: '47 ileti taşındı. fatura@posta.limanenerji.example adresinden gelenler artık Faturalar klasörüne düşer.', two: 'Filtreye ekle ve 3 iletiyi taşı' };
+        : { command: 'kalıcı', line: 'fatura@posta.limanenerji.example · bu ileti dahil 47 ileti', domain: 'limanenerji.example ve alt alan adları · 47 ileti', add: 'Filtreye ekle ve 47 iletiyi taşı', done: '47 ileti taşındı. fatura@posta.limanenerji.example adresinden gelenler artık Faturalar klasörüne düşer.', two: 'Filtreye ekle ve 3 iletiyi taşı' };
       const button = page.locator('[data-action="move-apply"]');
       const radio = (value: string) => page.locator(`.move-option input[value="${value}"]`);
       const look = (selector: string) => page.locator(selector).first().evaluate((el) => [getComputedStyle(el).backgroundColor, getComputedStyle(el).cursor]);

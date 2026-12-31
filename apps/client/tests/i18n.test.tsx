@@ -19,6 +19,20 @@ describe('i18n catalogues (P4.08)', () => {
   });
 });
 
+describe('one word per thing (P26.20)', () => {
+  it('no text calls a domain an address, or has an old word for sorting or for all accounts', () => {
+    const old = { tr: /\{domain\} adres|alt adres|otomatik sıralama|tüm posta kutuları(?!nız)|bütün hesaplar(?!ın)/i, en: /all mailboxes/i };
+    for (const locale of LOCALES) {
+      expect(Object.entries(catalogues[locale]).filter(([, text]) => old[locale].test(text)), locale).toEqual([]);
+    }
+  });
+
+  it.each([['en', 'All accounts', 'Account', 'Show all accounts'], ['tr', 'Tüm hesaplar', 'Hesap', 'Tüm hesapları göster']] as const)('all accounts are called the same everywhere (%s)', (locale, all, one, show) => {
+    expect([translate(locale, 'mail.unified.allAccounts'), translate(locale, 'settings.allAccounts')]).toEqual([all, all]);
+    expect([translate(locale, 'mail.unified.accountFilter'), translate(locale, 'commands.cmd.allAccounts')]).toEqual([one, show]);
+  });
+});
+
 describe('translate (P4.08)', () => {
   it('returns the Turkish text with Turkish characters intact', () => {
     expect(translate('tr', 'app.backend.ok')).toBe('Sunucuya bağlanıldı');

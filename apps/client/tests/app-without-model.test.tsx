@@ -42,7 +42,7 @@ const text = (app: MountedApp) => app.el.textContent ?? '';
 const title = (app: MountedApp) => app.el.querySelector('#workspace-list-title')?.textContent;
 const views = (app: MountedApp) => [...app.el.querySelectorAll('.tree-item[data-kind="view"]')].map((x) => x.getAttribute('data-view'));
 /** Any word about sorting is a promise too, except in the sentence that says sorting is off. */
-const SORTING_OFF = /Automatic sorting is off on this server|Bu sunucuda otomatik sıralama kapalı/g;
+const SORTING_OFF = /Automatic sorting is off on this server|Bu sunucuda otomatik ayırma kapalı/g;
 const SORTING = /[^.]*(?:\bsort(?:s|ed|ing)?\b|sırala|ayırma)[^.]*/gi;
 const promised = (app: MountedApp, words = PROMISES) => [
   ...words.filter((w) => text(app).includes(w)), ...(text(app).replace(SORTING_OFF, '').match(SORTING) ?? []),
@@ -249,7 +249,7 @@ describe('a server without a decision model and without AI (P21.11, ADR-0030)', 
     expect(title(app)).toBe('Birincil');
     expect(promised(app, PROMISES_TR)).toEqual([]);
     const said = await allSettings(app);
-    expect(said).toContain("Bu sunucuda otomatik sıralama kapalı. Yeni iletiler Birincil'de ve klasörlerinizde.");
+    expect(said).toContain("Bu sunucuda otomatik ayırma kapalı. Yeni iletiler Birincil'de ve klasörlerinizde.");
     expect(said).toContain('Bu sunucu yapay zekâ sunmuyor.');
     expect(promised(app, PROMISES_TR)).toEqual([]);
   }, TIMEOUT);

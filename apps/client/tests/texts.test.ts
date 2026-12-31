@@ -61,7 +61,7 @@ describe('one name for one thing in Turkish', () => {
   const texts = Object.values(catalogues.tr).join('\n');
 
   it('names Spam, Trash and Sent as the list of folders does', () => {
-    expect(tr('mail.search.scope')).toBe(`Bütün hesaplarda aranır. ${tr('mail.folder.role.junk')} ve ${tr('mail.folder.role.trash')} dışarıda kalır.`);
+    expect(tr('mail.search.scope')).toBe(`Tüm hesaplarda aranır. ${tr('mail.folder.role.junk')} ve ${tr('mail.folder.role.trash')} dışarıda kalır.`);
     expect(tr('mail.outgoing.unknown')).toContain(`${tr('mail.folder.role.sent')} kutusuna bakın`);
     expect(texts).not.toMatch(/istenmeyen|gönderilenler/iu);
   });

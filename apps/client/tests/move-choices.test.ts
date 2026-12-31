@@ -74,16 +74,28 @@ describe('what a lasting move writes, and what the panel says of it', () => {
     const r = decide(scene([own('A', { senders: ['firma.example'] }), own('B')], { source: 'A' }));
     expect([r.at(S), r.at(M), r.senders('A'), r.except('A')]).toEqual([['B'], ['A'], ['firma.example'], [S]]);
     expect(r.text).toBe(`Mail from ${S} now goes to B. Others at firma.example stay in A.`);
+    expect(r.turkish).toBe(`${S} adresinden gelenler artık B klasörüne düşer. firma.example alan adından gelen diğerleri A klasöründe kalır.`);
   });
   it('4b′: the whole domain: A loses it and every address under it, and nothing else', () => {
     const r = decide(scene([own('A', { senders: ['firma.example', M, 'x@posta.firma.example', 'can@baska.example'] }), own('B')], { source: 'A' }), { kind: 'domain' });
     expect([r.at(S), r.at(M), r.at('can@baska.example'), r.senders('A')]).toEqual([['B'], ['B'], ['A'], ['can@baska.example']]);
     expect(r.text).toBe('Mail from everyone at firma.example now goes to B. Senders removed from A: 3.');
+    expect(r.turkish).toBe('firma.example alan adından gelenlerin tamamı artık B klasörüne düşer. A filtresinden çıkan gönderici: 3.');
   });
   it('4c: S is in a card with a subject: all of S goes, the card stays for M', () => {
     const r = decide(scene([own('A', { card: [{ field: 'from', any: [one(S), one(M)] }, { field: 'subject', any: ['fatura'] }] }), own('B')], { source: 'A' }));
     expect([r.at(S, AFTER, 'Fatura'), r.at(S), r.at(M, AFTER, 'Fatura'), r.except('A')]).toEqual([['B'], ['B'], ['A'], [S]]);
     expect(r.text).toBe(`All mail from ${S} now goes to B, not only what matched the filter of A.`);
+  });
+  it('P26.20, 6: a domain has words of its own in every result', () => {
+    const [domain, d] = [{ kind: 'domain' as const }, 'firma.example'];
+    const plain = decide(scene([own('B')]), domain);
+    expect([plain.text, plain.turkish]).toEqual([`47 messages moved. Mail from everyone at ${d} now goes to B.`, `47 ileti taşındı. ${d} alan adından gelenler artık B klasörüne düşer.`]);
+    const loose = decide(scene([own('B', {}, { pinPosition: null })]), domain);
+    expect([loose.text, loose.turkish]).toEqual([`Mail from everyone at ${d} now goes to B. New mail also shows in Primary.`, `${d} alan adından gelenler artık B klasörüne düşer. Yeni gelenler Birincil'de de görünür.`]);
+    const card = own('A', { card: [{ field: 'from', any: [{ kind: 'domain', value: d }] }, { field: 'subject', any: ['fatura'] }] });
+    const all = decide(scene([card, own('B')], { source: 'A' }), domain);
+    expect([all.text, all.turkish]).toEqual([`All mail from ${d} now goes to B, not only what matched the filter of A.`, `${d} alan adından gelenlerin tamamı artık B klasörüne düşer, yalnız A filtresine uyanlar değil.`]);
   });
   it('4d: A holds them by hand only: these messages are let go, and the filter of A is not touched', () => {
     const r = decide(scene([own('A', { senders: ['can@baska.example'] }), own('B')], { source: 'A' }), {}, ['y1', 'y2']);
@@ -185,7 +197,7 @@ describe('a target that is not pinned: what the panel says of Primary (P26.15)',
     const s = scene([B], { from: [S, M, 'can@baska.example'] });
     expect(decide(s, {}, [], { ...two, partial: true }).text).toBe('Mail from these 3 senders now goes to B. At least 2 earlier messages and new mail also show in Primary.');
     expect(decide(s, {}, [], { ...two, partial: true }).turkish).toBe("Bu 3 göndericiden gelenler artık B klasörüne düşer. Önceki en az 2 ileti ve yeni gelenler Birincil'de de görünür.");
-    expect(decide(scene([B]), { kind: 'domain' }, [], two).text).toBe('Mail from firma.example now goes to B. 2 earlier messages and new mail also show in Primary.');
+    expect(decide(scene([B]), { kind: 'domain' }, [], two).text).toBe('Mail from everyone at firma.example now goes to B. 2 earlier messages and new mail also show in Primary.');
   });
   it('to Primary, and to a folder that is pinned, there is nothing to say', () => {
     expect(said(scene([own('A', { senders: [S] })], { source: 'A', target: 'primary' }))).toBe(false);

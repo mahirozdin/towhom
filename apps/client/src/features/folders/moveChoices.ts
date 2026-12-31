@@ -241,13 +241,15 @@ function caseText(t: Translate, s: MoveScene, chosen: readonly Sender[], a: Answ
   if (s.target === PRIMARY) return senders > 1 ? t('folders.move.result.outMany', { senders, source }) : t('folders.move.result.out', { sender, source });
   if (!a.earlier) return t('folders.move.result.newOnly', { target });
   if (senders > 1) return `${moved}${t('folders.move.result.toMany', { senders, target })}`;
-  const plain = `${moved}${t('folders.move.result.to', { sender, target })}`;
+  const domain = who.kind === 'domain';
+  const plain = `${moved}${domain ? t('folders.move.result.toDomain', { domain: sender, target }) : t('folders.move.result.to', { sender, target })}`;
   const d = definitionOf(s, s.source);
   if (d === null || !takesSender(d, who, from(s))) return plain;
   const removed = d.senders.filter((e) => covers(who, e)).length;
-  if (who.kind === 'domain' && removed > 0) return t('folders.move.result.domain', { domain: sender, target, source, count: removed });
+  if (domain && removed > 0) return t('folders.move.result.domain', { domain: sender, target, source, count: removed });
   const wider = d.senders.find((e) => holds(e, wholeSecond(s.at)) && covers(e, who) && !sameSender(e, who));
   if (wider) return t('folders.move.result.others', { sender, target, source, domain: wider.value });
   // only a card with more conditions took it
+  if (removed === 0 && domain) return t('folders.move.result.allDomain', { domain: sender, target, source });
   return removed === 0 ? t('folders.move.result.all', { sender, target, source }) : t('folders.move.result.notSource', { sender, target, source });
 }

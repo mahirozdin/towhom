@@ -181,6 +181,9 @@ function realPunycode(label: string): boolean {
   return decoded !== null && asciiHost(`${decoded}.a`) === `${label}.a`;
 }
 
+/** A label of a canonical domain as people write it. */
+export const writtenLabel = (label: string): string => (label.startsWith('xn--') ? punycodeDecode(label.slice(4)) ?? label : label);
+
 function asciiHost(host: string): string | null {
   try {
     return new URL(`http://${host}`).hostname;
