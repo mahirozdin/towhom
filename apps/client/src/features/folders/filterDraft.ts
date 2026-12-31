@@ -107,15 +107,30 @@ const heldOf = (rows: readonly DraftRow[]) => rows.flatMap((r) => r.held ?? []);
 /** Senders the first row of a card stands for as well. */
 const holding = (c: DraftCard, more: readonly SenderEntry[]): DraftCard => ({ ...c, rows: c.rows.map((r, i) => (i === 0 ? withHeld(r, more) : r)) });
 
-/** The draft with another definition in its place: cards and rows that are in both still stand for the same senders, and none stands for one that was removed. */
+/** The draft with another definition in its place. Every condition goes on standing for the senders it stood for: it is found by its ID or, for those of a list, in the list, never by an address that another condition has too. */
 export function redraft(d: FilterDraft, definition: FolderDefinition): FilterDraft {
   const next = draftOf(definition, d.base);
-  const still = (r: DraftRow, held: readonly SenderEntry[]): DraftRow => ({ ...r, held: (r.held ?? []).filter((e) => held.some((o) => same(o, e))) });
-  const [inCards, inExcept] = [heldOf(d.cards.flatMap((c) => c.rows)), heldOf(d.except)];
+  const names = (list: readonly SenderEntry[], e: SenderEntry) => list.some((o) => sameSender(o, e) && overlaps(o, e));
+  // of a list: not those the other definition took out
+  const inList = (was: readonly DraftRow[], now: readonly SenderEntry[]) => heldOf(was).filter((e) => names(now, e) || !was.some((r) => names(r.senders, e)));
+  const listed = d.cards.filter(isList).flatMap((c) => c.rows);
+  const known = new Set(d.cards.map((c) => c.id));
+  const held = new Map<string, SenderEntry[]>();
+  for (const card of d.cards.filter((c) => !isList(c))) {
+    // a card whose senders had their own times is one for each time now (`cardsOf`): the one that names a sender at its time stands for it
+    const others = (c: DraftCard) => c.rows.filter((r) => r.field !== 'from' && isFilled(r)).map((r) => rowOf(r));
+    const parts = next.cards.filter((c) => c.id === card.id || (!isList(c) && !known.has(c.id) && same(others(c), others(card))));
+    for (const e of heldOf(card.rows)) {
+      const part = parts.find((c) => same(c.window, both(card.window, e)) && c.rows.some((r) => r.field === 'from' && r.senders.some((o) => sameSender(o, e))));
+      const to = part?.id ?? card.id;
+      held.set(to, [...(held.get(to) ?? []), e]);
+    }
+  }
+  const bare = (r: DraftRow): DraftRow => ({ ...r, held: [] });
   return {
     ...next,
-    cards: next.cards.map((c) => holding({ ...c, rows: c.rows.map((r) => still(r, inCards)) }, heldOf(d.cards.find((o) => o.id === c.id)?.rows ?? []))),
-    except: next.except.map((r) => withHeld(still(r, inExcept), d.except.find((o) => o.id === r.id)?.held)),
+    cards: next.cards.map((c) => holding({ ...c, rows: c.rows.map(bare) }, isList(c) ? inList(listed, c.rows.flatMap((r) => r.senders)) : held.get(c.id) ?? [])),
+    except: next.except.map((r) => withHeld(bare(r), r.field === 'from' ? inList(d.except.filter((o) => o.field === 'from'), r.senders) : d.except.find((o) => o.id === r.id)?.held)),
   };
 }
 

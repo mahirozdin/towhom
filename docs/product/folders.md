@@ -50,7 +50,8 @@ Example: from `bulutbayi.example` *or* `limanenerji.example` *and* subject conta
 - **Earlier mail** is on by default. Off, what was added in this session counts only from now on; the sentence then says "since {date}". "Now" is the moment the box was cleared, for the preview and
   for Save. What was removed or changed stays as it was for earlier mail ("until {date}"); changing an entry that had ended already changes nothing then, removing it takes it away for good.
   A sender whose row asks for something else now, or whose row went while its card stands, was changed; one whose value, last row or card was removed is gone.
-  The same address typed anew, in any place, is a new entry: it counts from now on and does not bring the removed one back.
+  The same address typed anew, in any place, is a new entry: it counts from now on and does not bring the removed one back. Answering a question about
+  another device's change alters none of this.
 - **Paused:** the filter counts only mail received before the pause. What is in the folder stays. After "Resume" the mail that came in between joins.
 - **What is still typed counts.** Create and Save first take it as a value. What cannot be one keeps the editor open with the reason in view; nothing is saved without it, and closing asks first.
 - **An existing folder opens at its filter**, a new one in its name: what is typed after "+" is the name from the first letter and never acts on mail.
