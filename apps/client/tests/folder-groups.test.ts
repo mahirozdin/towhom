@@ -49,6 +49,24 @@ describe('merge key: the table', () => {
     expect(rows(f('a', '1', [' Eski  işler ']), f('g', '2', ['Eski\u00a0işler']))).toEqual([['a:1', 'g:2']]);
   });
 
+  it('U+0085 is no white space here: names that differ by it are two rows, each with its account', () => {
+    const pairs: [string[], string[]][] = [
+      [['Eski işler'], ['Eski\u0085işler']], [['Eski işler'], ['Eski \u0085işler']], [['Eski'], ['Eski\u0085']], [['Eski'], ['\u0085Eski']],
+    ];
+    for (const [one, other] of pairs) {
+      const folders = [f('a', '1', one), f('g', '2', other)];
+      expect(rows(...folders), JSON.stringify(other)).toEqual([['a:1'], ['g:2']]);
+      // They read the same, so the address tells them apart.
+      expect(names(...folders).sort()).toEqual([`${one.join('/')} · ${A.address}`, `${other.join('/')} · ${G.address}`].sort());
+    }
+    expect(rows(f('a', '1', ['İş', 'Fatura']), f('g', '2', ['İş\u0085', 'Fatura']))).toEqual([['a:1'], ['g:2']]);
+    expect(rows(f('a', '1', ['Eski\u0085']), f('g', '2', ['ESKİ\u0085']))).toEqual([['a:1', 'g:2']]);
+  });
+
+  it('a second folder with U+0085 in one mailbox does not keep the first from its row', () => {
+    expect(rows(f('a', '1', ['Eski']), f('a', '2', ['Eski\u0085']), f('g', '3', ['Eski']))).toEqual([['a:1', 'g:3'], ['a:2']]);
+  });
+
   it('the whole path counts: İş/Fatura and Kişisel/Fatura are two rows', () => {
     const folders = [f('a', '1', ['İş', 'Fatura']), f('j', '2', ['Kişisel', 'Fatura'])];
     expect(rows(...folders)).toEqual([['a:1'], ['j:2']]);

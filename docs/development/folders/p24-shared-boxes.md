@@ -1,6 +1,6 @@
 # P24 — Shared boxes and the sidebar: task specifications
 
-> Last updated: 2026-12-29 — P24.08, P24.07, P24.06, P24.05, P24.00
+> Last updated: 2026-12-31 — P25.12, P24.08, P24.07, P24.06, P24.05, P24.00
 > Source: owner decisions of 2026-12-29 ([KR46–KR51](../../reference/decisions.md#owner-decisions-after-the-blueprint)); [folders](../../product/folders.md); [ADR-0019](../../adr/0019-virtual-boxes-never-mutate-provider.md), [ADR-0031](../../adr/0031-gmail-one-message-one-row.md), [ADR-0037](../../adr/0037-user-folders-and-filters.md); code reading at `5ab2953c` · Owner of: the task specifications P24.01–P24.08, the meaning of shared Archive, Spam and Trash, the merge key of provider folders, the order of the sidebar in P24
 
 After P24 the user no longer walks through accounts: Archive, Spam and Trash are one row each, provider folders of the same name are one
@@ -58,7 +58,7 @@ One writer, in this order: `MailWorkspace.tsx`, `MailboxTree.tsx` and `mailActio
 1. **Role.** Rows for `drafts`, `important` and `all` have the key `role:<role>`. `inbox`, `flagged`, `sent`, `archive`, `junk` and `trash` have no row here: All Inbox, Starred, Sent and the shared boxes show them.
 2. **Path.** For a folder without a role: every part of `path` is folded, and the key is `path:` plus the JSON array of the parts. A leading part `[Gmail]` or `[Google Mail]` is dropped. A leading `INBOX` is dropped only when
    **every** folder of that account except INBOX itself stands under it: then it is the server's prefix and not a folder the user made.
-3. **Folding a part:** Unicode NFC, then `İ`, `I`, `ı` → `i`, lower case, white space to one blank, trimmed. **Accents stay.** Neither existing `foldText` (`C/i18n/match.ts`, `C/store/searchText.ts`) is used: both remove accents.
+3. **Folding a part:** Unicode NFC, then `İ`, `I`, `ı` → `i`, lower case, white space to one blank, trimmed. U+0085 is no white space here, unlike in the names of the user's own folders (P25.12). **Accents stay.** Neither existing `foldText` (`C/i18n/match.ts`, `C/store/searchText.ts`) is used: both remove accents.
 4. **No path** (older server, first listing not done, a broken parent chain): the folder has the key `id:<folder_id>` and stands alone. A missing merge is harmless, a wrong one hides where mail is.
 5. **Two folders of one account with the same key** are not merged: both get `id:` keys and keep their provider names. Folders of other accounts with that key still merge with each other. So one row holds at most one folder per account, and a message is counted once.
 
@@ -69,6 +69,7 @@ One writer, in this order: `MailWorkspace.tsx`, `MailboxTree.tsx` and `mailActio
 | `Ödeme`, `Odeme` | Two rows |
 | `ödeme` in NFC and in NFD | One row |
 | `Kır`, `Kir` | One row: the price of the Turkish rule. The tooltip names the accounts |
+| `Eski` (A), `Eski` followed by U+0085 (G) | Two rows; they read the same, so the addresses are appended |
 | `İş/Fatura` (A), `Kişisel/Fatura` (J) | Two rows |
 | `İş/Fatura` (A, `/`), `İş.Fatura` (another server, `.`), `Fatura` under `İş` (J) | One row |
 | `Fatura` (A), `Fatura` under `İş` (J) | Two rows |

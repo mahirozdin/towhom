@@ -21,11 +21,17 @@ export interface FolderGroup {
 const SHOWN_ELSEWHERE: ReadonlySet<FolderRole> = new Set(['inbox', 'flagged', 'sent', 'archive', 'junk', 'trash']);
 
 /**
- * How two names are compared: without case, white space and Unicode form, the Turkish i forms as one. Accents stay
- * ("Ödeme" is not "Odeme"), unlike in the two `foldText` of the search, which must not be used here. The names of the
- * user's own folders follow it too, here and on the server (`domain::folder::name_key`).
+ * How a part of a provider path is compared: without case, white space and Unicode form, the Turkish i forms as one.
+ * Accents stay ("Ödeme" is not "Odeme"), unlike in the two `foldText` of the search, which must not be used here.
  */
-export const nameKey = (s: string) => s.normalize('NFC').replace(/[İIı]/g, 'i').toLowerCase().replace(/[\s\u0085]+/g, ' ').trim();
+const fold = (s: string) => s.normalize('NFC').replace(/[İIı]/g, 'i').toLowerCase().replace(/\s+/g, ' ').trim();
+
+/**
+ * How the names of the user's own folders are compared, here and on the server (`domain::folder::name_key`): as `fold`,
+ * and U+0085 is white space, which only the server's language counts. It also says which rows read the same, but never
+ * which provider folders are one row.
+ */
+export const nameKey = (s: string) => fold(s.replace(/\u0085/g, ' '));
 
 /** Something of it can be read: not only blanks and control signs. */
 const readable = (s: string) => /[^\s\p{Cc}\p{Cf}]/u.test(s);
@@ -53,7 +59,7 @@ const standsAlone = (f: MailboxFolder) => `id:${f.folderId}`;
 export function folderKey(f: MailboxFolder, inboxPrefix = false): string {
   if (f.role !== null) return `role:${f.role}`;
   if (f.path === undefined || f.path.length === 0 || !f.path.every(readable)) return standsAlone(f);
-  return `path:${JSON.stringify(ownPath(f.path, inboxPrefix).map(nameKey))}`;
+  return `path:${JSON.stringify(ownPath(f.path, inboxPrefix).map(fold))}`;
 }
 
 const rank = (role: FolderRole | null) => (role === null ? FOLDER_ROLE_ORDER.length : FOLDER_ROLE_ORDER.indexOf(role));

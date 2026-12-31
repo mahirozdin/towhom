@@ -1034,7 +1034,8 @@ fn fold(s: &str) -> String {
 }
 
 /// What two folder names are compared by: no case, no outer or double spaces, one Unicode form. Accents stay, so
-/// "Ödeme" and "Odeme" are two names. The client joins provider folders by the same rule.
+/// "Ödeme" and "Odeme" are two names. The client joins provider folders by
+/// the same rule, except that U+0085 is no space there.
 pub fn name_key(name: &str) -> String {
     lower_turkish(name)
         .split(is_space)

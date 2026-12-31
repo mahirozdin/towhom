@@ -1,6 +1,6 @@
 # P25 — Folders and filters: task specifications
 
-> Last updated: 2026-12-30 — P25.09, P25.08, P25.07, P25.06, P25.05, P25.04, P25.03, P25.02, P25.01, P24.00
+> Last updated: 2026-12-31 — P25.12, P25.09, P25.08, P25.07, P25.06, P25.05, P25.04, P25.03, P25.02, P25.01, P24.00
 > Source: owner-approved plan of 2026-12-29 (stage 2); [ADR-0037](../../adr/0037-user-folders-and-filters.md); [folders](../../product/folders.md); code reading at `5ab2953c` · Owner of: the task specifications P25.01–P25.09, the order and shape of their code, and the measures of the folder list, the filter editor and the folder page
 
 P25 lets a user create a folder, write its filter and open it. The meaning, the [scenarios](../../product/folders.md#scenarios) and the [texts](../../product/folders.md#texts)
@@ -131,7 +131,7 @@ phone. The scenario table becomes one file both sides run.
 - New `D/src/folder.rs`: `FolderDefinition::parse` with a strict bounded reader. Reuse the reader and `TenantScope` of `D/src/smart_box.rs`; move the shared part into a private module instead of
   copying it. Error codes follow `BoxErrorKind::code`. An unknown key or field is refused here (the client keeps it, P25.02).
 - In the same module `evaluate`, `apply` (the reducer) and `name_key`. They are pure: no database, no clock.
-- `name_key` [DESIGN]: NFC, `İ`/`I`/`ı` → `i`, lower case, spaces trimmed and joined. Accents stay, so "Ödeme" and "Odeme" are two names; P24 joins provider folders by the same rule.
+- `name_key` [DESIGN]: NFC, `İ`/`I`/`ı` → `i`, lower case, spaces trimmed and joined. Accents stay, so "Ödeme" and "Odeme" are two names; P24 joins provider folders by the same rule, except that U+0085 is a space only here (P25.12).
 - New direct dependencies of `domain`: `idna` and `unicode-normalization`. Both are already in `backend/Cargo.lock` through other crates; license note and `NOTICE` per
   [doc-protocol](../doc-protocol.md).
 
@@ -178,7 +178,7 @@ phone. The scenario table becomes one file both sides run.
 - New `C/store/folderFilter.ts` (runs in the store Worker; no DOM, no I/O): `parseDefinition`, `evaluate`, `apply`, `diffDefinition`, `mergeDefinition` (three-way: base, mine, theirs),
   `nameKey`, `validateDefinition` (codes as on the server).
 - **As built:** three files. `folderFilter.ts` reads and evaluates; `C/store/folderOperations.ts` has `apply`, `replay`, `undo`, `diffDefinition`, `mergeDefinition`; `C/store/mailDomains.ts` has
-  `registrableDomain`, because its list is large. `nameKey` is the function by which P24 joins provider folders (`C/store/folderGroups.ts`).
+  `registrableDomain`, because its list is large. `nameKey` stands beside the function by which P24 joins provider folders (`C/store/folderGroups.ts`) and differs from it only in U+0085 (P25.12).
 - `foldText` comes from `C/store/searchText.ts`. `C/i18n/match.ts` has another function of the same name; do not use it. An address of a header goes through `parseMailbox` (`C/reader/sender.ts`)
   unless it is bare, because that cuts `o'brien@…` short. Not through `normalizeAddress` (`C/store/attachments.ts`): it lets values through that the server refuses. A domain is checked **before** IDNA, by the same rule on both sides:
   only letters and marks of any script, ASCII digits, `-` and `.`; at least two labels, none empty; the last label is no number (digits, or `0x` with hexadecimal digits). The same is checked again **after** the mapping, because a mark can vanish (`firma.` + U+FE0F) and `1.0x2` becomes an IPv4 address. Only then `new URL('http://' + domain).hostname`; a value that throws is refused. Without the
