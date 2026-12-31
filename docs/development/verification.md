@@ -113,7 +113,7 @@ red lane does not stop the other functional lanes and prints every failed test's
 marked, colour codes are removed; P17.30, P17.34); the `@timing` scenarios then run at once, the benches do not run.
 A new Docker network on the host makes Chromium cancel requests in flight (`ERR_NETWORK_CHANGED`); specs take `test` from
 [network-change.ts](../../apps/client/e2e/network-change.ts), which loads the page again for that error only, also when the
-page itself had started the load (back from the sign-in); what the lost page threw does not reach the test, and what the page loaded in its place threw fails the test, also when
+page itself had started the load (back from the sign-in) and when the script of a Worker was lost, which Chromium only calls aborted; what the lost page threw does not reach the test, and what the page loaded in its place threw fails the test, also when
 its error check came first or it has no `pageerror` listener (P24.11). A visual baseline of the app waits with `settled` until the screen shows what the fake server holds. Measured 2026-12-22 in two groups:
 `app corpus surfaces selfhost` 308 s, `bench selfhost` 450 s.
 
@@ -136,7 +136,7 @@ shell (Firefox/WebKit are installed into the shared Playwright cache when missin
 from `infra/scripts/webkit_host.sh`, no root). Since P11.06 it runs the UX e2e that must hold on every surface
 (`apps/client/playwright.surfaces.config.ts`): the optimistic mail actions in Chromium, Firefox, WebKit and the Electron
 shell, each action's ≤ 50 ms feedback asserted on its first and only attempt in the page (over budget: one fresh
-second run of the scenario, [second opinion](../benchmarks/client-perf.md#gate)); since P11.07 also mail search (Turkish
+second run of the scenario, up to five on an overloaded machine, [second opinion](../benchmarks/client-perf.md#gate)); since P11.07 also mail search (Turkish
 casing/diacritics and CJK in each surface's SQLite build, local first, coverage, server completion, filters); since
 P11.08 the attachment explorer and contacts (sandboxed preview, sniff check, executables never opened, correspondent
 history; the browser-download scenario runs in the three browsers only); since P11.09 the connection / sync health and the

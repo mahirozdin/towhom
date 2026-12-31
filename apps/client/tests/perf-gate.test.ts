@@ -141,7 +141,22 @@ describe('second opinion for timing failures', () => {
   it('withSecondOpinion: over budget twice → fails with the second attempt\'s error', async () => {
     await expect(withSecondOpinion(async (n) => {
       throw new OverBudget(`attempt ${n} over`);
-    })).rejects.toThrow('attempt 2 over');
+    }, undefined, () => false)).rejects.toThrow('attempt 2 over');
+  });
+  // K2 of P25: 51.2 ms (Chromium) and 104 ms (Firefox) beside two image builds, load average 40 on 24 processors
+  it('withSecondOpinion: an overloaded machine measures again, five times at most and with the same budget', async () => {
+    const attempts: number[] = [];
+    await withSecondOpinion(async (n) => {
+      attempts.push(n);
+      if (n < 4) throw new OverBudget(`attempt ${n} over`);
+    }, undefined, () => true);
+    expect(attempts).toEqual([1, 2, 3, 4]);
+    await expect(withSecondOpinion(async (n) => {
+      throw new OverBudget(`attempt ${n} over`);
+    }, undefined, () => true)).rejects.toThrow('attempt 5 over');
+    await expect(withSecondOpinion(async (n) => {
+      throw n < 3 ? new OverBudget('over') : new Error('outbox mismatch');
+    }, undefined, () => true)).rejects.toThrow('outbox mismatch');
   });
   it('withSecondOpinion: any other failure fails at once, without a second attempt', async () => {
     const attempts: number[] = [];

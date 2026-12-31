@@ -40,7 +40,8 @@ test.afterAll(async () => {
 
 for (const s of SCENARIOS) {
   test(`electron: ${s.name}`, details(s), async () => {
-    // an action over its feedback budget gets one fresh second run of the scenario (s.run reloads the harness)
+    // an action over its feedback budget gets one fresh second run of the scenario, up to five on an overloaded machine (s.run reloads the harness)
+    if (s.timed) test.setTimeout(120_000);
     await withSecondOpinion(() => s.run(win, (query) => `${APP}${HARNESS}${query}`),
       (e) => test.info().annotations.push({ type: 'second-run', description: e.message }));
     await expect(win).toHaveURL(new RegExp(`^${APP}${HARNESS}`));

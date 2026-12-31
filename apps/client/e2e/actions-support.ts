@@ -8,7 +8,7 @@
 //     click to the DOM change, each action on its first and only attempt in the page), before anything reaches the
 //     network; each becomes one desired-state outbox action. An action over 50 ms throws OverBudget, and the specs run
 //     the scenario once more on a fresh page (withSecondOpinion, e2e/perf-gate.ts: a load spike of the shared host only
-//     adds time); it fails when the fresh run is over budget too. Any other failure fails at once;
+//     adds time; on an overloaded one up to five runs); it fails when the last run is over budget too. Any other failure fails at once;
 //   * undo cancels the pending action: the outbox no longer holds it and the message is back;
 //   * a move over three mailboxes (P24.04) is one action per mailbox, each to its own folder, within the same 50 ms;
 //   * a move to a folder of the user by V and Enter (P26.06) shows within the same 50 ms and queues nothing for a provider;

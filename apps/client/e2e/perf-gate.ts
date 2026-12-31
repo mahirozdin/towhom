@@ -15,7 +15,10 @@
 //     Other load only adds time, so a timing failure (a regression verdict; the 50 ms action feedback of
 //     e2e/actions-support.ts) gets one second, fresh run and fails only when that run fails too. A real regression of
 //     the code is in both runs. Other failures (no samples, no baseline, an enforced budget, a functional assertion)
-//     never get a second run.
+//     never get a second run. While the load average is above the number of processors the second run is as busy as the
+//     first: the action feedback is then measured up to WINDOWS times (P25 review r2), as `load_api` does; the budget stays.
+
+import { availableParallelism, loadavg } from 'node:os';
 
 export const METRICS = ['list', 'openCached', 'openHtml', 'searchSimple', 'searchComplex', 'frame',
   // the user's own folders (P25.06): the first page of a folder of half the mail, of 50 messages and of none, and any list while a scan runs
@@ -127,17 +130,23 @@ export class OverBudget extends Error {
   override name = 'OverBudget';
 }
 
+/** Attempts at most, while other work takes the processors. */
+export const WINDOWS = 5;
+const overloaded = () => (loadavg()[0] ?? 0) > availableParallelism();
+
 /**
  * Runs `attempt(1)`; when it throws OverBudget, reports it to `onRetry` and runs `attempt(2)` (which must start from a
- * fresh state), whose outcome stands. Any other error fails at once.
+ * fresh state), whose outcome stands, except on an overloaded machine: there up to WINDOWS attempts are made, and the first
+ * within the budget counts. Any other error fails at once.
  */
-export async function withSecondOpinion(attempt: (n: 1 | 2) => Promise<void>, onRetry?: (e: OverBudget) => void): Promise<void> {
-  try {
-    await attempt(1);
-  } catch (e) {
-    if (!(e instanceof OverBudget)) throw e;
-    onRetry?.(e);
-    await attempt(2);
+export async function withSecondOpinion(attempt: (n: number) => Promise<void>, onRetry?: (e: OverBudget) => void, busy: () => boolean = overloaded): Promise<void> {
+  for (let n = 1; ; n++) {
+    try {
+      return await attempt(n);
+    } catch (e) {
+      if (!(e instanceof OverBudget) || n >= WINDOWS || (n >= 2 && !busy())) throw e;
+      onRetry?.(e);
+    }
   }
 }
 

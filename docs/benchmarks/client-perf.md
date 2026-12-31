@@ -157,7 +157,9 @@ NOT RUN: Firefox, WebKit, Electron, a phone and OPFS (MV-09, MV-10).
   (`e2e/actions-support.ts`) follows the same rule: an action over budget fails its scenario only when a fresh second
   run of the scenario is over budget too (`withSecondOpinion`); functional assertions fail at once. A spike can outlast both
   runs (50.0 and 91 ms beside the parallel lanes, at most 9 ms idle), so `verify:smoke` runs the scenario, tagged `@timing`,
-  after its lanes, just before these benches (P17.26).
+  after its lanes, just before these benches (P17.26). While the load average is above the number of processors, up to
+  five fresh runs are made and the first within the same 50 ms counts (P25 review r2: 51.2 and 104 ms at load average 40 on 24
+  processors; the same code passed 24 of 24 at 16 to 23).
 - **Budget:** every run records each p95 against its [TARGET] budget (`overBudget` in `perf-<surface>.json`); it fails
   the run only with `PERF_ENFORCE_BUDGET=1`, i.e. on a reference device (TODO P17.14). The development host is not a
   reference device ([recording rules](performance-budget.md#benchmark-recording-rules)).
