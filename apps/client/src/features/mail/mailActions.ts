@@ -339,12 +339,14 @@ const MOVE_BOXES = ['inbox', 'sent', 'archive', 'junk', 'trash'] as const;
 export function moveTargets(targets: readonly StoredMessage[], folders: readonly MailboxFolder[], names: MoveNames = { accounts: [], roles: {} }, ownAddresses: ReadonlySet<string> = NOBODY): MoveTarget[] {
   const selected = new Set(targets.map((m) => m.accountId));
   const written: Partial<Record<FolderRole, boolean>> = { drafts: targets.every((m) => isDraft(m, folders)), sent: targets.every((m) => isSent(m, folders, ownAddresses)) };
-  const own = folders.filter((f) => selected.has(f.accountId) && (f.role === null || written[f.role] !== false));
+  // all of them: what is not offered still says how its mailbox names its paths (`inboxIsPrefix`)
+  const own = folders.filter((f) => selected.has(f.accountId));
+  const offered = (role: FolderRole | null) => role === null || written[role] !== false;
   const moves = mover(own, selected.size > 1);
   const changes = (to: FolderTargets) => targets.some((m) => moves({ kind: 'move', targets: to }, m));
   const closed = (f: MailboxFolder) => f.labels === true && STATE_ROLES.includes(f.role);
   if (selected.size <= 1) {
-    return own.filter((f) => !closed(f))
+    return own.filter((f) => offered(f.role) && !closed(f))
       .map((f) => ({ key: f.folderId, name: f.name, role: f.role, targets: { [f.accountId]: f.folderId }, missing: [] }))
       .filter((x) => changes(x.targets));
   }
@@ -352,7 +354,7 @@ export function moveTargets(targets: readonly StoredMessage[], folders: readonly
     ...[...selected].filter((id) => !names.accounts.some((a) => a.accountId === id)).map((accountId) => ({ accountId, address: accountId }))];
   const entry = (key: string, name: string, role: FolderRole | null, to: FolderTargets): MoveTarget =>
     ({ key, name, role, targets: to, missing: accounts.flatMap((a) => (to[a.accountId] === undefined ? [a.accountId] : [])) });
-  const boxes = MOVE_BOXES.flatMap((role) => {
+  const boxes = MOVE_BOXES.filter(offered).flatMap((role) => {
     const found = accounts.flatMap(({ accountId }) =>
       (role === 'archive' ? destinationFolder({ kind: 'archive' }, accountId, own) : own.find((f) => f.accountId === accountId && f.role === role)) ?? []);
     const first = found[0];
@@ -361,7 +363,7 @@ export function moveTargets(targets: readonly StoredMessage[], folders: readonly
   });
   const shut = new Set(own.filter(closed).map((f) => `${f.accountId} ${f.folderId}`));
   const rows = groupFolders(own, accounts, names.roles)
-    .filter((g) => !g.members.some((m) => shut.has(`${m.accountId} ${m.folderId}`)))
+    .filter((g) => offered(g.role) && !g.members.some((m) => shut.has(`${m.accountId} ${m.folderId}`)))
     .map((g) => entry(g.key, g.name, g.role, Object.fromEntries(g.members.map((m) => [m.accountId, m.folderId]))));
   const rank = (role: FolderRole | null) => (role === null ? FOLDER_ROLE_ORDER.length : FOLDER_ROLE_ORDER.indexOf(role));
   return [...boxes, ...rows].filter((x) => x.missing.length > 0 || changes(x.targets))

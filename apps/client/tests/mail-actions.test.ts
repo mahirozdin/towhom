@@ -463,6 +463,17 @@ describe('batch actions (P11.06)', () => {
       const few = both.filter((f) => f.accountId === 'a' && ['inbox', 'drafts', 'sent'].includes(f.role));
       expect(moveTargets([from('a', 'inbox', RECEIVED)], few, undefined, OWN)).toEqual([]);
     });
+
+    it.each(['sent', 'drafts'] as const)('a hidden %s folder still says how the mailbox names its paths: INBOX/Projeler is not Projeler', (role) => {
+      const at = (accountId: string, id: string, path: string[], r: 'inbox' | 'sent' | 'drafts' | null = null) =>
+        ({ accountId, folderId: `${accountId}-${id}`, name: path.at(-1) ?? '', role: r, path, unread: 0, total: 0 });
+      const folders = [at('a', 'inbox', ['INBOX'], 'inbox'), at('a', 'pr', ['INBOX', 'Projeler']), at('a', role, ['Kök'], role), at('b', 'inbox', ['INBOX'], 'inbox'), at('b', 'pr', ['Projeler'])];
+      const found = moveTargets([from('a', 'inbox', RECEIVED), from('b', 'inbox', RECEIVED)], folders, { accounts: [], roles: {} }, OWN);
+      expect(found.filter((x) => x.role === null).map((x) => [x.name, x.targets, x.missing])).toEqual([
+        ['INBOX/Projeler', { a: 'a-pr' }, ['b']], ['Projeler', { b: 'b-pr' }, ['a']],
+      ]);
+      expect(found.map((x) => x.role)).not.toContain(role);
+    });
   });
 
   it('a draft is not reported as spam (P22.32)', () => {
