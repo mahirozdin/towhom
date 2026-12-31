@@ -31,6 +31,8 @@ export interface FolderMovesOptions {
   listed: string | null;
   /** The messages whose Move menu is open, else null: where they are is read then. */
   asking: readonly StoredMessage[] | null;
+  /** Messages that only an alias of the user can give a place to go: without it no menu would open for them (P26.18). */
+  stuck?: readonly StoredMessage[] | undefined;
   /** Another value: something moved meanwhile. */
   version: string;
   /** The server takes lasting answers: filters can be changed by an operation. */
@@ -219,10 +221,8 @@ export function useFolderMoves(o: FolderMovesOptions): FolderMoves {
     }
   }, [aliases, aliasesOf]);
   // P26.18: what came from an alias can go to Sent
-  const askedAccounts = o.asking === null ? null : JSON.stringify([...new Set(o.asking.map((m) => m.accountId))]);
-  useEffect(() => {
-    if (askedAccounts !== null) readAliases(JSON.parse(askedAccounts) as string[]);
-  }, [askedAccounts, readAliases]);
+  const askedAccounts = JSON.stringify([...new Set([...(o.asking ?? []), ...(o.stuck ?? [])].map((m) => m.accountId))].sort());
+  useEffect(() => readAliases(JSON.parse(askedAccounts) as string[]), [askedAccounts, readAliases]);
 
   const decide = (answer: Answer) => {
     const now = job.current;

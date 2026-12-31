@@ -33,15 +33,15 @@ const row = (id: string) => `.mail-list .inbox-row[data-message-id="${id}"]`;
 const reading = (id: string) => `.reader-message[data-message-id="${id}"]`;
 const OPTION = '.menu-search [role="option"]';
 
-async function start(o: SignInOptions & { has?: FolderOp[]; mails?: Mail[]; places?: [string, string][]; two?: boolean; width?: number; at?: string; prepare?(net: Net): void } = {}) {
+async function start(o: SignInOptions & { has?: FolderOp[]; mails?: Mail[]; places?: [string, string][]; two?: boolean; width?: number; at?: string; folders?: ReturnType<typeof folder>[]; features?: string[]; prepare?(net: Net): void } = {}) {
   vi.stubGlobal('innerWidth', o.width ?? 1440);
-  const net: Net = { online: true, accounts: o.two ? [ACC, ACC2] : [ACC], features: ['user_folders'] };
+  const net: Net = { online: true, accounts: o.two ? [ACC, ACC2] : [ACC], features: o.features ?? ['user_folders'] };
   const server = new FakeFolderServer();
   for (const op of o.has ?? []) server.other(op);
   folderRoutes(net, server);
   o.prepare?.(net);
   const box = mailbox(net, ACC, {
-    folders: [folder('in', 'INBOX', 'inbox'), folder('ar', 'Arşiv', 'archive'), folder('ju', 'Spam', 'junk'), folder('tr', 'Çöp', 'trash'), folder('se', 'Sent', 'sent'), folder('dr', 'Drafts', 'drafts'), folder('fa', 'Faturalar')],
+    folders: o.folders ?? [folder('in', 'INBOX', 'inbox'), folder('ar', 'Arşiv', 'archive'), folder('ju', 'Spam', 'junk'), folder('tr', 'Çöp', 'trash'), folder('se', 'Sent', 'sent'), folder('dr', 'Drafts', 'drafts'), folder('fa', 'Faturalar')],
     mails: o.mails ?? [mail('m1', 1), mail('m2', 2), mail('m3', 3)],
   });
   if (o.two) mailbox(net, ACC2, { folders: [folder('in2', 'INBOX', 'inbox')], mails: [mail('n1', 9, 'zeynep@posta.example', { folders: ['in2'] })] });
@@ -438,6 +438,21 @@ describe('a move to a folder, once (P26.06)', () => {
       await a.press('.reader-bar [data-action="move"]');
       await a.shown('[data-folder-target][data-role="sent"]');
       expect(a.q('[data-folder-target][data-role="drafts"]')).toBeNull();
+      unmount();
+    }
+  }, TIMEOUT);
+
+  it('P26.18: when Sent is the only place left, a message from an alias still has its Move button and V, open or ticked', async () => {
+    for (const ticked of [false, true]) {
+      const a = await start({ features: [], folders: [folder('in', 'INBOX', 'inbox'), folder('se', 'Sent', 'sent')], mails: [mail('m1', 1, 'Satis@firma.example'), mail('m2', 2)], prepare: (net) => net.routes?.unshift({
+        method: 'GET', path: /^\/v1\/accounts\/[^/]+\/sender-addresses/, answer: () => ({ declarable: true, addresses: [{ address: 'satis@firma.example', source: 'declared', status: 'verified', usable: true }] }),
+      }) });
+      await a.shown(row('m1'));
+      await a.press(ticked ? '[data-select="m1"]' : row('m1'));
+      await a.shown(ticked ? '.mail-list .mail-actions [data-action="move"]' : '.reader-bar [data-action="move"]');
+      expect(await a.key('v')).toBe(true);
+      await a.shown('[data-folder-target][data-role="sent"]');
+      expect(a.options()).toEqual(['Sent']);
       unmount();
     }
   }, TIMEOUT);
