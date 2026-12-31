@@ -4,7 +4,8 @@
 // joins it, and a card that loses its other rows goes back to the list. So no `sender_only_card` leaves this file.
 // "Also apply to earlier mail" off: before T the filter says what it said, from T on what stands here (P25.01 "Dates"): a new
 // entry starts at T, one that is gone or changed ends there. An entry that had ended before goes for good when it is removed; when it
-// is changed it stays, because it says nothing about new mail. A sender of a list has no ID, so its row remembers it (`held`).
+// is changed it stays, because it says nothing about new mail. A sender of a list has no ID, so its row remembers it (`held`):
+// the same address typed anew does not bring a removed entry back (P25.11).
 // No clock: the times come from the caller.
 import { newDraftId } from '../../composer/draftId';
 import { allRecipients } from '../../composer/recipients';
@@ -82,8 +83,8 @@ export const isBlank = (d: FilterDraft) => d.cards.length === 1 && d.cards[0]?.r
 
 /** The filter as it stands in the editor: the cards, then the sender list, as the sentence has them. Only for one that is `editable`: what is not known here would be lost. */
 export function draftOf(definition: FolderDefinition, base: FolderDefinition = definition, newId: () => string = newDraftId): FilterDraft {
-  const heldIn = (was: readonly SenderEntry[], now: readonly SenderEntry[]) => was.filter((e) => now.some((o) => same(o, e)));
-  // edits that were saved before have no rows: a sender in a condition the base does not have is taken for the one of its list
+  // edits that were saved before have no rows, so here the address decides, also in a condition the base does not have
+  const heldIn = (was: readonly SenderEntry[], now: readonly SenderEntry[]) => was.filter((e) => now.some((o) => sameSender(o, e) && overlaps(o, e)));
   const named = (r: DraftRow, was: readonly SenderEntry[]): DraftRow => ({ ...r, held: was.filter((e) => r.senders.some((o) => sameSender(o, e))) });
   const list = definition.senders.length === 0 ? [] : [{ ...blank(newId()), rows: [row('from', newId(), { senders: definition.senders, held: heldIn(base.senders, definition.senders) })] }];
   const cards = [...definition.cards.map((c): DraftCard => {
@@ -106,13 +107,15 @@ const heldOf = (rows: readonly DraftRow[]) => rows.flatMap((r) => r.held ?? []);
 /** Senders the first row of a card stands for as well. */
 const holding = (c: DraftCard, more: readonly SenderEntry[]): DraftCard => ({ ...c, rows: c.rows.map((r, i) => (i === 0 ? withHeld(r, more) : r)) });
 
-/** The draft with another definition in its place: cards and rows that are in both still stand for the same senders. */
+/** The draft with another definition in its place: cards and rows that are in both still stand for the same senders, and none stands for one that was removed. */
 export function redraft(d: FilterDraft, definition: FolderDefinition): FilterDraft {
   const next = draftOf(definition, d.base);
+  const still = (r: DraftRow, held: readonly SenderEntry[]): DraftRow => ({ ...r, held: (r.held ?? []).filter((e) => held.some((o) => same(o, e))) });
+  const [inCards, inExcept] = [heldOf(d.cards.flatMap((c) => c.rows)), heldOf(d.except)];
   return {
     ...next,
-    cards: next.cards.map((c) => holding(c, heldOf(d.cards.find((o) => o.id === c.id)?.rows ?? []))),
-    except: next.except.map((r) => withHeld(r, d.except.find((o) => o.id === r.id)?.held)),
+    cards: next.cards.map((c) => holding({ ...c, rows: c.rows.map((r) => still(r, inCards)) }, heldOf(d.cards.find((o) => o.id === c.id)?.rows ?? []))),
+    except: next.except.map((r) => withHeld(still(r, inExcept), d.except.find((o) => o.id === r.id)?.held)),
   };
 }
 
@@ -186,7 +189,7 @@ function sendersFrom(t: string, was: readonly SenderEntry[], now: readonly Sende
     ...was.flatMap((e) => {
       if (now.some((o) => same(o, e))) return [e];
       const ended = e.before !== undefined && e.before <= t;
-      return ended && !now.some((o) => sameSender(o, e) && overlaps(o, e)) && !held.some((o) => same(o, e)) ? [] : cut(e, past);
+      return ended && !held.some((o) => same(o, e)) ? [] : cut(e, past);
     }),
     ...now.flatMap((e) => (was.some((o) => same(o, e)) ? [] : cut(e, future))),
   ];

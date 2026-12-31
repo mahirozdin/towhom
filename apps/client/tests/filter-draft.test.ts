@@ -368,6 +368,83 @@ describe('15: earlier mail off', () => {
         expect(later(e)).toEqual(filter({ cards: [{ id: id(9), rows }] }));
       });
     });
+    // P25.11: an address typed anew is a new condition, wherever it stands; it does not bring the removed one back
+    describe('a sender that was removed and stands somewhere else now', () => {
+      const ended = { ...address(S), before };
+      const other = address('b@c.example');
+      const list = filter({ senders: [other, ended] });
+      const words = { field: 'subject' as const, any: ['fatura'] };
+      /** The list without the one that had ended. */
+      const removed = () => {
+        const e = editor(list);
+        e.does({ type: 'remove', row: e.card().rows[0]?.key ?? '', index: 1 });
+        return e;
+      };
+      const card = (e: ReturnType<typeof editor>, text: string) => {
+        e.does({ type: 'card', field: 'from', id: id(50) });
+        e.type(e.card(1).rows[0], text);
+      };
+      const gone = (e: ReturnType<typeof editor>) => {
+        const d = later(e);
+        accepted(d);
+        expect([at(d, 'fatura'), at(d, 'x')], 'mail of November').toEqual([false, false]);
+        expect(at(d, 'fatura', T), 'mail from now on').toBe(true);
+        return d;
+      };
+      it('on a new card with a subject', () => {
+        const e = removed();
+        card(e, S);
+        e.row('subject', id(50));
+        e.type(e.card(1).rows[1], 'fatura');
+        expect(gone(e)).toEqual(filter({ senders: [other], cards: [{ id: id(50), after: T, rows: [{ field: 'from', any: [address(S)] }, words] }] }));
+      });
+      it('on a new card of its own, and in the row it was removed from', () => {
+        const [a, b] = [removed(), removed()];
+        card(a, S);
+        b.type(b.card().rows[0], S);
+        for (const e of [a, b]) expect(gone(e)).toEqual(filter({ senders: [other, { ...address(S), after: T }] }));
+      });
+      it('after its whole card was removed', () => {
+        const e = editor(filter({ senders: [ended] }));
+        e.does({ type: 'dropCard', card: e.card().key });
+        e.type(e.card().rows[0], S);
+        expect(gone(e)).toEqual(filter({ senders: [{ ...address(S), after: T }] }));
+      });
+      it('on a new card first, then removed from the list', () => {
+        const e = editor(list);
+        card(e, S);
+        expect(later(e).senders, 'both stand').toEqual(expect.arrayContaining([ended, { ...address(S), after: T }]));
+        e.does({ type: 'remove', row: e.card().rows[0]?.key ?? '', index: 1 });
+        expect(gone(e).senders).toEqual([other, { ...address(S), after: T }]);
+      });
+      it('under Except', () => {
+        const e = editor(filter({ senders: [domain('firma.example')], except: { senders: [ended], rows: [] } }));
+        e.does({ type: 'drop', row: e.draft.except[0]?.key ?? '' });
+        e.does({ type: 'row', card: null, field: 'from', id: id(60) });
+        e.type(e.draft.except[0], S);
+        expect(later(e).except).toEqual({ senders: [{ ...address(S), after: T }], rows: [] });
+        e.does({ type: 'field', row: id(60), field: 'to_cc' });
+        expect(later(e).except).toEqual({ senders: [], rows: [{ id: id(60), after: T, field: 'to_cc', any: [address(S)] }] });
+      });
+      it('also after a question about another condition was answered; one that was not removed stays', () => {
+        const answered = (e: ReturnType<typeof editor>) => {
+          const all = e.is();
+          e.does({ type: 'replace', draft: redraft(e.draft, { ...all, senders: [...all.senders, address('yeni@baska.example')] }) });
+          return e;
+        };
+        const e = removed();
+        card(e, S);
+        expect(gone(answered(e)).senders).not.toContainEqual(ended);
+        const f = removed();
+        card(f, S);
+        f.row('subject', id(50));
+        f.type(f.card(1).rows[1], 'fatura');
+        expect(gone(answered(f)).senders).not.toContainEqual(ended);
+        const stays = editor(list);
+        stays.type(stays.card().rows[0], S);
+        expect(later(answered(stays)).senders).toContainEqual(ended);
+      });
+    });
     it('but a card that is removed goes for good', () => {
       const e = editor(filter({ senders: [address(S)], cards: [{ id: id(9), before, rows }] }));
       e.does({ type: 'dropCard', card: id(9) });
