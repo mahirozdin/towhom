@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-31 — P26.20, P26.18, P26.17, P26.16, P26.15, P26.14, P26.13, P26.12, P24.09, P26.09, P26.08, P26.07, P26.06, P26.04, P26.03, P26.02, P25.09, P25.08, P25.07, P24.08, P24.07, P24.06, P24.05, P24.04, P24.02, P24.00, P22.47, P22.46, P22.44, P22.43, P22.41, P22.40, P22.38, P23.06, P22.37, P22.36, P22.35, P22.34, P22.33, P22.32, P22.31, P22.30, P22.22, P20.26, P22.21, P22.20, P22.19, P22.18, P22.17, P22.16, P22.15, P22.13, P22.12, P22.10, P20.25, P22.08, P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
+> Last updated: 2026-12-31 — P26.21, P26.20, P26.18, P26.17, P26.16, P26.15, P26.14, P26.13, P26.12, P24.09, P26.09, P26.08, P26.07, P26.06, P26.04, P26.03, P26.02, P25.09, P25.08, P25.07, P24.08, P24.07, P24.06, P24.05, P24.04, P24.02, P24.00, P22.47, P22.46, P22.44, P22.43, P22.41, P22.40, P22.38, P23.06, P22.37, P22.36, P22.35, P22.34, P22.33, P22.32, P22.31, P22.30, P22.22, P20.26, P22.21, P22.20, P22.19, P22.18, P22.17, P22.16, P22.15, P22.13, P22.12, P22.10, P20.25, P22.08, P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -754,8 +754,8 @@ to screen readers. The **state** is, most urgent first: Offline (no response at 
 mailbox `degraded`, or a message waits because the server could not reach its provider, P23.06), Some changes need your attention (a rolled-back change, a mailbox that needs sign-in), Syncing…, or
 Up to date — with **Last synced** (the stalest active mailbox; "never on this device" until one run succeeded; kept in
 the store across restarts) and how many changes wait to be sent; a plain-words explanation says what still works and
-that nothing is lost. **Retry now** runs every mailbox's sync at once, and so do the connection coming back and the first sync
-that gets through again: what waits for a retry goes with it, but not before a pause that the server itself asked for with 429
+that nothing is lost. **Retry now** renews the session and runs every mailbox's sync, the list of accounts and the waiting changes of folders in one press, and so does the connection coming back (P26.21);
+while it runs the button says so and a second press adds nothing. The first sync that gets through again runs the changes too: what waits for a retry goes with it, but not before a pause that the server itself asked for with 429
 (P22.34). The state is Offline as soon as the browser says that there is no connection, and while a change waits the foot says
 "Changes waiting to be sent: {count}" and not "Up to date" (P22.34). One mailbox that needs a sign-in is named there, "{account}: sign-in needed"; a name without room is cut in its middle,
 the words after it never; several are counted, "{count} accounts need a sign-in" (P26.18). **Sync details:** each mailbox with its state and last sync; pending changes (waiting, will be retried,

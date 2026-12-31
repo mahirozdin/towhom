@@ -1,6 +1,6 @@
 # Sync and message operations
 
-> Last updated: 2026-12-31 — P26.19, P24.10, P26.05, P25.09, P25.08, P25.07, P25.06, P25.05, P25.04, P24.05, P24.02, P23.18, P23.17, P22.45, P22.39, P23.06, P22.36, P22.34, P22.33, P22.32, P20.31, P20 root cause
+> Last updated: 2026-12-31 — P26.21, P26.19, P24.10, P26.05, P25.09, P25.08, P25.07, P25.06, P25.05, P25.04, P24.05, P24.02, P23.18, P23.17, P22.45, P22.39, P23.06, P22.36, P22.34, P22.33, P22.32, P20.31, P20 root cause
 > Source: blueprint §8.1–§8.6 · Owner of: the two sync planes, initial and delta sync, jobs/idempotency, offline commands and conflicts, sending/scheduled send/snooze, local cache/search/threading/attachments
 
 Related decisions: [ADR-0006 canonical IDs, threading, draft and sync protocol](../adr/0006-canonical-ids-threading-sync-protocol.md) ·
@@ -265,8 +265,12 @@ What the user does with folders waits in `pending_folder_ops`, the one queue for
   The server puts the pin of such a folder at the end. So an entry of its own follows the undo, the setting `pin_position` with the place from before (P26.19); until it is through, the queue keeps the shown order. It goes without a request when the folder came
   back without a pin, and with a refused undo.
 - **A held move (P26.05):** the column `state` is `held`, `queued` or `sending`. A move whose question stands on the screen is `held`: it counts on this device and the dispatcher skips it, so the move and the answer leave as one
-  request (`answerFolderOp`; an answer that cannot count is refused whole, and the message is back). It is always the last entry. When the question ends, another operation is queued or the app starts again, it becomes `queued` as "only this message".
+  request (`answerFolderOp`; an answer that cannot count is refused whole, and the message is back). It is always the last entry. When the question ends, the page is hidden or closed (P26.21), another operation is queued or the app starts again, it becomes `queued` as "only this message".
   `sending` is written before the first request leaves and stays until an answer, over retries and restarts too; only a try that surely never arrived (no connection, no session, `429`) makes it `queued` again.
+- **A hidden page (P26.21):** `useFolderMoves` answers the held move on `visibilitychange` to hidden and on `pagehide`, and leaves the panel. A later answer finds it `not_held` and is an operation of its own. What does not leave in time stays in the queue under
+  its key; the start of the app sends it once and waits for no backoff of the page before (`wake`).
+- **"Retry now" (P26.21):** `MailRuntimes.retryNow` does what `online` does, for a surface that did not say that the connection is back: `SessionTokens.retryNow` ends the pause of a failed refresh and is waited for, then the account pass, every mailbox, the live
+  channel and the queue of folders run. A `Retry-After` still counts, for the session too. A press meanwhile gets the run that is on.
 - **A move taken back (P26.05):** `enqueueFolderOp` answers an operation with its `revert`. Held or queued, the entry leaves the queue and nothing is sent. Sending or done, the `revert` waits behind it and becomes `POST
   /v1/folder-operations/{operation_id}/undo`. Either way the state without the operation shows at once: the device keeps the last 20 operations it sent [PROPOSED] and what stood before them
   ([`store/folderLog.ts`](../../apps/client/src/store/folderLog.ts), the sealed setting `user_folders.sent`), and replays them without the undone ones, so what came later stays. What the replay does not explain is the work of another device and

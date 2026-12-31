@@ -213,7 +213,28 @@ export interface BoxCounts extends InboxCounts {
    * cut-off yet: the Smart group is not shown rather than shown empty).
    */
   categories: Record<SmartCategory, number> | null;
+  /** Only when asked for (P26.21). */
+  arrivals?: Arrivals;
 }
+
+/** A message of Primary that has no headers yet, so that no filter was asked about it; not one the user put there. */
+export interface Arrival {
+  readonly messageId: string;
+  readonly accountId: string;
+  readonly receivedAt: string;
+  readonly size: number;
+  /** It is in `primaryUnread`. */
+  readonly unread: boolean;
+}
+/** What of Primary can still leave it, from the read that counted it (P26.21). */
+export interface Arrivals {
+  /** The newest `MAX_ARRIVALS`, the newest first. */
+  readonly waiting: readonly Arrival[];
+  /** The mailboxes that know which messages they have: only what comes into these is new mail. None while this device fills. */
+  readonly live: readonly string[];
+}
+/** More than a page of the list, so what a first read brings is known whole. */
+export const MAX_ARRIVALS = 200;
 
 /** A mailbox as the account filter shows it. */
 export interface MailboxAccount {

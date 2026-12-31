@@ -327,3 +327,34 @@ it('P26.06: mailSpots says for several messages at once which lists have them', 
   });
   expect(await d.store.mailSpots([])).toEqual({});
 });
+
+describe('what can still leave Primary (P26.21)', () => {
+  it('names what waits for its headers, from the step that counts it: not by hand, not elsewhere, not missing at the server', async () => {
+    const d = await mailboxes(own('A', filterOf(S), 1, 1));
+    await mail(d, {
+      headers: { from: M }, hand: { from: null }, junk: { from: null, at: ['a-ju'] }, none: { from: null },
+      seen: { from: null, over: { flags: read } }, other: { from: null, at: ['b-in'] }, n: { from: null },
+    });
+    await d.store.markEnvelopesMissing('a', ['none']);
+    await d.does(operation(place('primary', 'hand')));
+    const { arrivals, primaryUnread } = await d.store.boxCounts(undefined, undefined, undefined, true);
+    expect(arrivals?.waiting.map((m) => [m.messageId, m.accountId, m.unread])).toEqual([['n', 'a', true], ['other', 'b', true], ['seen', 'a', false]]);
+    expect([primaryUnread, arrivals?.live]).toEqual([5, ['a', 'b']]);
+    expect(await d.store.boxCounts()).not.toHaveProperty('arrivals');
+  });
+
+  it('a device that still fills names nothing: more than 1,000 messages without headers', async () => {
+    const d = await mailboxes();
+    const all = Array.from({ length: 1001 }, (_, i) => message(`m${i}`, iso(i), ['a-in']));
+    await d.store.upsertMessages('a', all.slice(1));
+    expect((await d.store.boxCounts(undefined, undefined, undefined, true)).arrivals).toMatchObject({ live: ['a', 'b'] });
+    await d.store.upsertMessages('a', all.slice(0, 1));
+    expect((await d.store.boxCounts(undefined, undefined, undefined, true)).arrivals).toEqual({ waiting: [], live: [] });
+  });
+
+  it('a mailbox that takes its first snapshot is not one of `live`', async () => {
+    const d = await mailboxes();
+    d.db.exec("UPDATE sync_cursors SET phase = 'snapshot' WHERE account_id = 'b'");
+    expect((await d.store.boxCounts(undefined, undefined, undefined, true)).arrivals?.live).toEqual(['a']);
+  });
+});

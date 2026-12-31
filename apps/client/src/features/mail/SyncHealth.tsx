@@ -4,14 +4,14 @@
 //     starts or ends renders them and not the workspace; the parts (P22.03): `SyncFoot`, a dot and a short text in the foot
 //     of the sidebar, opens the details; `SyncProblem`, over the list and only while something is wrong: offline / server
 //     unavailable / signed out / provider outage / needs attention, what to know, the last successful sync, what is still
-//     waiting, and "Retry now", which runs every mailbox's sync at once; a hidden status line tells every change of the
+//     waiting, and "Retry now", which does what a connection that came back does (P26.21); a hidden status line tells every change of the
 //     state to screen readers; `ReconnectNotices`, one for each mailbox whose provider refused the sign-in (P20.13);
 //   - details (a dialog): each mailbox's connection and last sync, the pending operations (waiting, retrying, being confirmed,
 //     queued sends) and the changes that were rolled back, each with its reason, Retry and Dismiss;
 //   - storage: what the device holds, the quota the surface reports and, unless storage is persistent, that the device
 //     may clear the offline copy (it downloads again from the server);
 //   - offline cache scope per mailbox (OfflineScopeList.tsx, also in Settings since P12.05).
-import { type ReactNode, createContext, useCallback, useContext, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import { type ReactNode, createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { Dialog } from '../../design/controls/Dialog';
 import { Icon } from '../../design/Icon';
 import { triangleAlert } from '../../design/icons/entry';
@@ -40,6 +40,8 @@ export interface HealthRuntime {
 export interface SyncHealthProps {
   store: MailStoreCaller;
   runtimes: readonly HealthRuntime[];
+  /** Renews the session and runs everything (P26.21); omitted = only the runtimes. Settles when that is over. */
+  retry?(): Promise<unknown>;
   /** Mailbox labels by account ID (default: the provider preset). */
   labels?: ReadonlyMap<string, string>;
   /** The surface's storage status (PlatformAdapter.storageStatus: it only reads); omitted = not reported. */
@@ -75,6 +77,8 @@ interface SyncHealthState {
   /** The last success, in words. */
   when(iso: string | null): string;
   retryAll(): void;
+  /** What `retryAll` began still runs. */
+  retrying: boolean;
   openDetails(): void;
 }
 
@@ -110,7 +114,7 @@ export function useReachable(): boolean {
   return !useOffline() && health?.level !== 'server_unavailable';
 }
 
-export function SyncHealthProvider({ store, runtimes, labels, storage, refreshKey, now = () => new Date(), onChanged, children }: SyncHealthProps & { children: ReactNode }) {
+export function SyncHealthProvider({ store, runtimes, retry, labels, storage, refreshKey, now = () => new Date(), onChanged, children }: SyncHealthProps & { children: ReactNode }) {
   const t = useT();
   const locale = useLocale();
   const health = useRuntimeHealth(runtimes);
@@ -120,6 +124,8 @@ export function SyncHealthProvider({ store, runtimes, labels, storage, refreshKe
   const [reload, setReload] = useState(0);
   const [details, setDetails] = useState(false);
   const [space, setSpace] = useState<StorageStatus | null>(null);
+  const [retrying, setRetrying] = useState(false);
+  const retried = useRef(false);
   const [, setTick] = useState(0); // re-renders every 30 s so "5 minutes ago" stays true
   const running = health.some((h) => h.status === 'running');
 
@@ -158,7 +164,14 @@ export function SyncHealthProvider({ store, runtimes, labels, storage, refreshKe
     onChanged?.();
   };
   const retryAll = () => {
-    for (const r of runtimes) void r.retryNow().finally(() => setReload((n) => n + 1));
+    if (retried.current) return; // a second press before the button is off
+    retried.current = true;
+    setRetrying(true);
+    void (retry?.() ?? Promise.all(runtimes.map((r) => r.retryNow()))).catch(() => undefined).then(() => {
+      retried.current = false;
+      setRetrying(false);
+      setReload((n) => n + 1);
+    });
   };
   const runtimeOf = (accountId: string) => runtimes.find((r) => r.health.accountId === accountId);
   const retryAction = async (a: LocalAction) => {
@@ -180,7 +193,7 @@ export function SyncHealthProvider({ store, runtimes, labels, storage, refreshKe
   const label = (id: string) => labels?.get(id) ?? loaded?.inputs.accounts.find((a) => a.accountId === id)?.providerPreset ?? id;
   const state: SyncHealthState = {
     // the runtimes notice it only with their next request
-    level: view ? (cut ? 'offline' : view.level) : (failed ? 'unknown' : 'loading'), view, label, when, retryAll, openDetails: () => setDetails(true),
+    level: view ? (cut ? 'offline' : view.level) : (failed ? 'unknown' : 'loading'), view, label, when, retryAll, retrying, openDetails: () => setDetails(true),
   };
 
   return (
@@ -315,8 +328,8 @@ export function SyncProblem() {
             </p>
             <p className="sync-health-explain">{t(`mail.health.explain.${problem}`)}</p>
             <p className="notice-actions">
-              <button type="button" className="btn btn-link" data-action="sync-retry" disabled={view.running} onClick={health.retryAll}>
-                {view.running ? t('mail.health.retrying') : t('mail.health.retry')}
+              <button type="button" className="btn btn-link" data-action="sync-retry" disabled={view.running || health.retrying} onClick={health.retryAll}>
+                {view.running || health.retrying ? t('mail.health.retrying') : t('mail.health.retry')}
               </button>
               {view.rolledBack.length > 0 ? <button type="button" className="btn btn-link" data-action="sync-show" onClick={health.openDetails}>{t('mail.health.showDetails')}</button> : null}
             </p>

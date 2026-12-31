@@ -91,6 +91,8 @@ export interface Net {
   push?: Record<string, unknown>;
   /** Asked in order before the built-in answers. */
   routes?: Route[];
+  /** Answers a refresh of the session (null = no answer); default: a new token, also while `online` is false. */
+  refresh?: () => Response | null;
   /** The mailboxes of `mailbox()` by account ID: a mail action is applied to the one it names. */
   feeds?: Map<string, FakeBackend>;
 }
@@ -132,6 +134,11 @@ export function backend(seen: Seen[], net: Net): typeof fetch {
     }
     if (url === `${SERVER}/health`) return new Response('{"status":"ok","provider":"fake"}', { status: 200 });
     if (url === `${SERVER}/v1/auth/token`) {
+      if (net.refresh && String(init?.body).includes('"refresh_token"')) {
+        const answer = net.refresh();
+        if (answer === null) throw new TypeError('Failed to fetch');
+        if (!answer.ok) return answer;
+      }
       return json({ access_token: 'twa_access', token_type: 'Bearer', expires_in: 600, refresh_token: 'twr_refresh', refresh_expires_in: 2_592_000 });
     }
     if (!net.online) throw new TypeError('Failed to fetch');

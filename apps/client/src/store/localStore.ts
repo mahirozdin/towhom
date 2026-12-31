@@ -39,7 +39,7 @@ import {
   type DraftSaveNote, type LocalDraft, NO_SEND, placedAt, saveNote, type SendAnswer, sendOutcome, type SendOutcome, withSaveNote,
 } from './drafts';
 import {
-  ACTIVE_ACCOUNT, FOLDERS_OFF_SETTING, IN_USER_FOLDER, archiveCandidates, checkClassification, importanceOf, inboxWhere, type ClassificationInput, type Importance, type ImportanceDecision, type InboxCounts, type InboxQuery,
+  ACTIVE_ACCOUNT, type Arrivals, FOLDERS_OFF_SETTING, MAX_ARRIVALS, IN_USER_FOLDER, archiveCandidates, checkClassification, importanceOf, inboxWhere, type ClassificationInput, type Importance, type ImportanceDecision, type InboxCounts, type InboxQuery,
   type MailboxAccount, type BoxCounts, type SmartCategory, HAS_REASON, IN_CATEGORY, IS_POSSIBLY_MISSED, IS_REVIEW, POSSIBLY_MISSED_DAYS,
   SMART_CATEGORIES, daysAgo,
 } from './importance';
@@ -1068,9 +1068,10 @@ export class LocalStore {
    * inbox of the active mailboxes; while the Screener is on, waiting and screened-out mail is counted only there.
    * The unread mail of Archive, Spam and Trash (P24.01) is not in that scope: a second statement of the same step counts
    * it with the clauses of their lists, over every active mailbox also when `accountId` names one. So it does with Primary
-   * (P26.01), which leaves out what the live snoozes hide (`snoozed`).
+   * (P26.01), which leaves out what the live snoozes hide (`snoozed`). `arrivals` (P26.21): also which messages of Primary
+   * still wait for their headers, from the same step, so that the screen can take them out of the number.
    */
-  boxCounts(accountId?: string, now: Date = new Date(), snoozed?: HiddenMail): Promise<BoxCounts> {
+  boxCounts(accountId?: string, now: Date = new Date(), snoozed?: HiddenMail, arrivals = false): Promise<BoxCounts> {
     return this.serial(async () => {
       const { where, bind } = inboxWhere(accountId === undefined ? {} : { accountId }, null);
       const { since } = await this.readScreener();
@@ -1106,8 +1107,24 @@ export class LocalStore {
         categories: categorized
           ? Object.fromEntries(SMART_CATEGORIES.map((c, i) => [c, n(8 + i)])) as Record<SmartCategory, number>
           : null,
+        ...(arrivals ? { arrivals: this.readArrivals(boxes[3]) } : {}),
       };
     });
+  }
+
+  /** `primary`: the clause of its list. The walk stays on the index of the messages without headers: normally there are none. */
+  private readArrivals(primary: ReturnType<typeof inboxWhere> | undefined): Arrivals {
+    const missing = Number(this.db.selectValue(`SELECT count(*) FROM (SELECT 1 FROM messages INDEXED BY messages_unindexed_idx
+      WHERE envelope IS NULL AND envelope_state = 0 LIMIT ${FILL_FROM + 1})`));
+    if (!primary || missing > FILL_FROM) return { waiting: [], live: [] };
+    const waiting = this.db.selectArrays(`SELECT m.message_id, m.account_id, m.received_at, m.size, coalesce(o.seen, m.seen)
+      FROM messages w INDEXED BY messages_unindexed_idx CROSS JOIN messages m ON m.id = w.id LEFT JOIN message_overlay o ON o.message = m.id
+      WHERE w.envelope IS NULL AND w.envelope_state = 0 AND NOT ${PLACED} AND ${primary.where}
+      ORDER BY m.received_at DESC, m.message_id DESC LIMIT ?`, [...primary.bind, MAX_ARRIVALS]);
+    return {
+      waiting: waiting.map(([id, account, at, size, seen]) => ({ messageId: String(id), accountId: String(account), receivedAt: String(at), size: Number(size), unread: Number(seen) === 0 })),
+      live: this.db.selectArrays("SELECT account_id FROM sync_cursors WHERE phase = 'live'").map(([id]) => String(id)),
+    };
   }
 
   /** The Screener switch (P10.06, UX-10): off by default. */
@@ -2657,6 +2674,8 @@ const RECEIVED_AT_COL = 5;
 const FEW_IN_FOLDER = 2000;
 /** How many messages from the start of a page a list of Archive looks at before it reads the whole set (P24.01). */
 const ARCHIVE_NEAR = 5000;
+/** With more messages than this without headers the device fills, and none of them is new mail (P26.21). */
+const FILL_FROM = 1000;
 const MSG_FROM = 'messages m LEFT JOIN message_overlay o ON o.message = m.id LEFT JOIN classifications c ON c.message = m.id';
 
 interface SealedAttachment {

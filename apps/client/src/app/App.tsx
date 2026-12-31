@@ -236,6 +236,9 @@ class RuntimeKick {
   /** Every mailbox, or the one a mail action was queued for (P21.02). */
   readonly kick = (accountId?: string): void => void this.current?.kick(accountId);
 
+  /** "Retry now" (P26.21). */
+  readonly retryNow = async (): Promise<void> => this.current?.retryNow();
+
   /** The user's own folders (P25.05). */
   readonly kickFolders = (now?: boolean): void => this.current?.kickFolders(now);
 
@@ -692,7 +695,7 @@ export function App({
   const [mailRefresh, setMailRefresh] = useState(0);
   // P21.02: the session's mail runtimes, for the sync health line.
   const [mailRuntimes, setMailRuntimes] = useState<MailRuntimes['runtimes']>([]);
-  const mailHealth = useMemo(() => ({ runtimes: mailRuntimes, storage: () => surface.storageStatus(), filling: runner.filling }), [mailRuntimes, surface, runner]);
+  const mailHealth = useMemo(() => ({ runtimes: mailRuntimes, retry: runner.retryNow, storage: () => surface.storageStatus(), filling: runner.filling }), [mailRuntimes, surface, runner]);
   // P21.09: what a clicked new-mail notification asks for, until the mail area took it (it may be behind the app lock).
   const [arrival, setArrival] = useState<{ messageId: string | null } | null>(null);
   const arrivals = useMemo(() => ({ wanted: arrival, done: () => setArrival(null), showing: runner.showingList }), [arrival, runner]);
@@ -758,6 +761,7 @@ export function App({
           ...(webSocket || !fetchFn ? { live: {
             endpoint: signedIn.server.endpoint, token: () => signedIn.tokens.accessToken(), webSocket, page: globalThis.document,
           } } : {}),
+          session: signedIn.tokens,
           openDrafts,
           onChange: () => setMailRefresh((k) => k + 1),
           onHint: mailHints.tell,

@@ -9,7 +9,7 @@ import { act } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { MailStoreCaller } from '../src/store/mailbox';
 import type { FolderOp } from '../src/store/userFolders';
-import { ACC, ACC2, type Mail, type Net, type SignInOptions, cleanUpApps, mailbox, openApp, settle, unmount } from './app-support';
+import { ACC, ACC2, type Mail, type Net, type SignInOptions, cleanUpApps, mailbox, openApp, settle, signedIn, unmount } from './app-support';
 import { FakeFolderServer, filterOf, folderRoutes, operation, place, sendersOf } from './folder-support';
 import { folder } from './store-support';
 
@@ -992,5 +992,115 @@ describe('make it lasting (P26.07)', () => {
     await a.press('[data-action="move-filter"]');
     await a.shown('.folder-editor');
     await a.sees('the sender is not in the filter', () => text(a, '.folder-editor')?.includes(S) === true);
+  }, TIMEOUT);
+});
+
+describe('a hidden page sends the held move (P26.21)', () => {
+  const hide = (hidden: boolean) => act(async () => {
+    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue(hidden ? 'hidden' : 'visible');
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  const leave = () => act(async () => void window.dispatchEvent(new Event('pagehide')));
+  const five = () => [mail('m1', 1, S), mail('m2', 2, S), mail('m3', 3), mail('m4', 4, S), mail('m5', 5, S)];
+
+  it.each([['hidden', () => hide(true)], ['closed', leave]])('11: the page is %s: the move is on its way, and the panel stands when it is back', async (_, go) => {
+    const a = await start({ has: [F] });
+    await a.open('m2');
+    await a.move('fat');
+    await a.says('Moved to Faturalar');
+    const at = performance.now();
+    await go();
+    await a.until(() => a.server.requests.length > 0);
+    expect(performance.now() - at).toBeLessThan(5000);
+    expect(a.asked()).toEqual([placed('F', 'm2')]);
+    await hide(false);
+    await a.says('Moved to Faturalar');
+    // 14: its end sends nothing more, and neither does the next time
+    await a.ends();
+    await hide(true);
+    await a.settle();
+    expect(a.asked()).toHaveLength(1);
+  }, TIMEOUT);
+
+  it('11: hidden while the device still writes the move down: it goes out as soon as it is there', async () => {
+    let go: () => void = () => undefined;
+    const gate = new Promise<void>((res) => { go = res; });
+    const a = await start({ has: [F], store: (s) => {
+      const call = s.call.bind(s) as (...args: unknown[]) => Promise<unknown>;
+      return Object.assign(Object.create(s) as typeof s, { call: async (...args: unknown[]) => {
+        if (args[0] === 'enqueueFolderOp' && args[3] === true) await gate;
+        return call(...args);
+      } });
+    } });
+    await a.open('m2');
+    await a.move('fat');
+    await hide(true);
+    expect(a.asked()).toEqual([]);
+    const at = performance.now();
+    await act(async () => go());
+    await a.says('Moved to Faturalar');
+    await a.until(() => a.server.requests.length > 0);
+    expect(performance.now() - at).toBeLessThan(5000);
+    expect(a.asked()).toEqual([placed('F', 'm2')]);
+  }, TIMEOUT);
+
+  it('12: a lasting answer after that is an operation of its own, and one Undo takes back both', async () => {
+    const a = await start({ has: [F], mails: five() });
+    await a.open('m4');
+    await a.move('fat');
+    await a.says('Moved to Faturalar');
+    await hide(true);
+    await a.until(() => a.server.requests.length === 1);
+    await hide(false);
+    await a.press('.move-question input[type="radio"][value="senders"]');
+    await a.press('[data-action="move-apply"]');
+    await a.until(() => a.server.requests.length === 2);
+    expect(a.asked()[0]).toEqual(placed('F', 'm4'));
+    expect(sendersOf(a.server.folder('F')?.definition)).toEqual([S]);
+    await a.lists('m3');
+    await a.press('[data-action="undo-move"]');
+    await a.lists('m5', 'm4', 'm3', 'm2', 'm1');
+    await a.until(() => a.server.requests.length === 4);
+    expect([sendersOf(a.server.folder('F')?.definition), a.server.state.placements.get('m4')]).toEqual([[], undefined]);
+  }, TIMEOUT);
+
+  it('13: hidden without a connection and closed: the next start sends it, once', async () => {
+    const a = await start({ has: [F] });
+    a.net.online = false;
+    a.server.online = false;
+    await a.open('m2');
+    await a.move('fat');
+    await a.says('Moved to Faturalar');
+    await hide(true);
+    await a.settle();
+    await unmount();
+    expect(a.asked()).toEqual([]);
+    a.net.online = true;
+    a.server.online = true;
+    const b = await signedIn(a.store, a.seen, a.net, a.c);
+    await b.until(() => a.server.requests.length > 0);
+    await b.settle();
+    expect(a.asked()).toEqual([placed('F', 'm2')]);
+  }, TIMEOUT);
+
+  it('14: ended or taken back before, a hidden page sends nothing more', async () => {
+    const a = await start({ has: [F] });
+    await a.open('m2');
+    await a.move('fat');
+    await a.says('Moved to Faturalar');
+    expect(await a.key('z')).toBe(true);
+    await a.lists('m3', 'm2', 'm1');
+    await hide(true);
+    await a.settle();
+    expect(a.asked()).toEqual([]);
+    await hide(false);
+    await a.open('m2');
+    await a.move('fat');
+    await a.says('Moved to Faturalar');
+    await a.ends();
+    await a.until(() => a.server.requests.length === 1);
+    await hide(true);
+    await a.settle();
+    expect(a.asked()).toEqual([placed('F', 'm2')]);
   }, TIMEOUT);
 });

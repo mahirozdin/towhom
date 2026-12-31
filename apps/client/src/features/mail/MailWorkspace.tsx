@@ -73,7 +73,7 @@
 // P17.07 (accessibility audit): the keyboard focus is never dropped. When the focused element leaves the tree (a view
 // switched by a shortcut or the palette, an archived row), the focus moves to the heading of the list pane, so a
 // keyboard or screen-reader user stays in the workspace instead of restarting from the top of the document.
-import { type KeyboardEvent, memo, startTransition, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { type KeyboardEvent, memo, startTransition, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { IconButton } from '../../design/controls/IconButton';
 import { Notice } from '../../design/controls/Notice';
@@ -111,6 +111,7 @@ import { UnsentList } from './UnsentList';
 import { isNotSent } from './unsent';
 import { type AttachmentLister, knownOriginal, loadReplyContext } from './replyContext';
 import { counted } from '../folders/counts';
+import { heldUnread, useHeldRows } from '../folders/heldRows';
 import { FilterLine } from '../folders/FilterLine';
 import { DragCard, type TargetNames } from '../folders/DragCard';
 import { type DragPlan, currentDrag } from '../folders/dragStore';
@@ -590,7 +591,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
   const ownItems = own.items;
   const pins = useMemo(() => (ownItems ?? []).filter((i) => i.folder.pinPosition !== null).sort((a, b) => (a.folder.pinPosition ?? 0) - (b.folder.pinPosition ?? 0)), [ownItems]);
   const libraryEntries = library?.entries;
-  const tree = useMemo(() => buildMailboxTree(accounts ?? [], folders, counts, labels, classification, actionViews !== undefined, libraryEntries ?? [], { ...roleNames(t), drafts: t('mail.tree.providerDrafts') }, own.items),
+  const wholeTree = useMemo(() => buildMailboxTree(accounts ?? [], folders, counts, labels, classification, actionViews !== undefined, libraryEntries ?? [], { ...roleNames(t), drafts: t('mail.tree.providerDrafts') }, own.items),
     [accounts, folders, counts, labels, classification, actionViews, libraryEntries, own.items, t]);
   // A selection or filter whose mailbox is no longer active (disabled, removed) falls back.
   const known = (id: string) => accounts === null || accounts.some((a) => a.accountId === id);
@@ -601,7 +602,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
   // P21.11: the server stopped sorting mail while such a view was open
   const modelGone = selection.kind === 'view' && !classification && needsModel(selection.view);
   // P24.07: a row of provider folders is there as long as one of its folders is; before the folders are read, as it was left
-  const chosenGroup = selection.kind !== 'group' ? null : tree.groups.find((g) => g.key === selection.key) ?? (accounts === null ? before?.group ?? null : null);
+  const chosenGroup = selection.kind !== 'group' ? null : wholeTree.groups.find((g) => g.key === selection.key) ?? (accounts === null ? before?.group ?? null : null);
   const chosenOwn = selection.kind !== 'user-folder' ? null : own.list === null ? before?.folder ?? null : own.list.find((f) => f.folderId === selection.folderId) ?? null;
   // P25.07: another device deleted the open folder. Its Undo there does not bring this screen back to it.
   if (selection.kind === 'user-folder' && chosenOwn === null) setSelection(PRIMARY);
@@ -632,7 +633,12 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     : new MessagePager(store, { folders: JSON.parse(foldersKey) as FolderRef[] }),
   // `current` is the selection state or a constant (`PRIMARY`): its identity changes only on a new selection.
   [store, current, active, since, foldersKey]);
-  const pagerState = useSyncExternalStore(pager.subscribe, pager.snapshot);
+  const inPrimary = current.kind === 'view' && current.view === 'primary';
+  // P26.21: new mail that a pinned folder can still take waits for its headers, in the list and in the number
+  const { state: pagerState, held: heldMail, counted: countedHeld, waits: rowsWait } = useHeldRows(pager, inPrimary, own.list);
+  const outOfNumber = heldUnread(counts, heldMail);
+  const tree = useMemo(() => (outOfNumber === 0 ? wholeTree
+    : { ...wholeTree, views: wholeTree.views.map((v) => (v.view === 'primary' ? { ...v, count: Math.max(0, v.count - outOfNumber) } : v)) }), [wholeTree, outOfNumber]);
   /** The list in the list pane that is not made of received mail; null = the selected view or folder (P22.03). */
   const [chosenEntry, setEntry] = useState<ListEntry | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -744,11 +750,12 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     const reads = new CountReads(() => {
       const turn = ++asked;
       // P10.11: every Focus and Smart count from one store read
-      Promise.all([store.call('listAccounts'), store.call('listMailboxFolders'), store.call('boxCounts', undefined, undefined, hiddenMail.current), readOwn(hiddenMail.current)]).then(([a, f, c, showOwn]) => {
+      Promise.all([store.call('listAccounts'), store.call('listMailboxFolders'), store.call('boxCounts', undefined, undefined, hiddenMail.current, true), readOwn(hiddenMail.current)]).then(([a, f, c, showOwn]) => {
         if (!live || turn < shown) return;
         shown = turn;
         setAccounts(a);
         setFolders(f);
+        countedHeld(c);
         setCounts(c);
         showOwn();
       }, () => undefined);
@@ -758,16 +765,20 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
       live = false;
       reads.stop();
     };
-  }, [store, filling, readOwn]);
+  }, [store, filling, readOwn, countedHeld]);
   // P25.06: what the user did is counted at once (its rows left the list in the same event), a fill or a scan in its turn
   const countedMeta = useRef(-1);
   useEffect(() => {
-    countReads.current?.changed(countedMeta.current !== metaKey);
+    countReads.current?.changed(countedMeta.current !== metaKey || rowsWait());
     countedMeta.current = metaKey;
-  }, [store, filling, readOwn, refreshKey, metaKey]);
+  }, [store, filling, readOwn, countedHeld, rowsWait, refreshKey, metaKey]);
+  // P26.21: a row that waits and that no count has is counted now, so that its number comes with it
+  const uncounted = 'arrivals' in counts && [...heldMail].some((id) => !counts.arrivals?.waiting.some((m) => m.messageId === id));
+  useEffect(() => {
+    if (uncounted) countReads.current?.changed(true);
+  }, [uncounted]);
   // P25.07, P26.01: a snooze that is new, over or undone changes the number of Primary and of a folder, and the rows that fill their page
   const countedHidden = useRef(hiddenKey);
-  const inPrimary = current.kind === 'view' && current.view === 'primary';
   const refills = ownFolder !== null || inPrimary;
   useEffect(() => {
     if (countedHidden.current === hiddenKey) return;
@@ -895,7 +906,13 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
   useEffect(() => {
     if (openId !== undefined) lastRow.current = openId;
   }, [openId]);
-  const showRows = useCallback((ids: readonly string[]) => onVisible?.(openId === undefined ? ids : [openId, ...ids]), [onVisible, openId]);
+  // P26.21: and the headers of a row that waits for them, which is not drawn
+  const heldKey = JSON.stringify([...heldMail]);
+  const showRows = useCallback((ids: readonly string[]) => onVisible?.([...(openId === undefined ? [] : [openId]), ...JSON.parse(heldKey) as string[], ...ids]), [onVisible, openId, heldKey]);
+  const noRows = state.items.length === 0;
+  useEffect(() => {
+    if (noRows && heldKey !== '[]') showRows([]);
+  }, [noRows, heldKey, showRows]);
   useEffect(() => {
     if (!panes.list && openId !== undefined) onVisible?.([openId]);
   }, [panes.list, openId, onVisible]);

@@ -4,7 +4,7 @@
 // by its button, with the next move, or when the mail screen goes. Its Undo is that of every mail action (`useMailNotices`).
 // P26.07: the panel asks about the next ones. A lasting answer completes the same operation, so one Undo takes back the move, both filters and
 // the pin; the panel then says what came of it. When something else let the move go before the answer, the answer is an operation of its own,
-// and the Undo takes back both.
+// and the Undo takes back both. P26.21: a page that is hidden or closed lets the move go at once.
 import { startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { canonicalAddress, sameSender } from '../../store/folderFilter';
 import type { MailSpot } from '../../store/folderMembers';
@@ -106,6 +106,8 @@ interface Job {
   /** The entry of the queue, once it is there. */
   id: string | null;
   over: 'ended' | 'undone' | null;
+  /** The page was hidden: the move is not held any more, and its panel stands (P26.21). */
+  sent: boolean;
   /** Reads the lists again. */
   kept(): void;
   /** Its lasting answer, once one was given: what the Undo has to take back, too, and what it says of it. Null: the server or the store refused it. */
@@ -163,6 +165,26 @@ export function useFolderMoves(o: FolderMovesOptions): FolderMoves {
   const end = useCallback(() => over('ended'), [over]);
   // the mail screen goes away, or another one hides it
   useEffect(() => end, [end]);
+
+  // P26.21: a page that is hidden may never come back. An answer given later is an operation of its own.
+  useEffect(() => {
+    if (source === null) return undefined;
+    const send = () => {
+      const now = job.current;
+      if (!now || now.over !== null || now.decided !== null || now.sent) return;
+      now.sent = true;
+      if (now.id !== null) void source.answer(now.id).catch(nothing); // else `begin` sends it
+    };
+    const hidden = () => {
+      if (document.visibilityState === 'hidden') send();
+    };
+    document.addEventListener('visibilitychange', hidden);
+    window.addEventListener('pagehide', send);
+    return () => {
+      document.removeEventListener('visibilitychange', hidden);
+      window.removeEventListener('pagehide', send);
+    };
+  }, [source]);
 
   const { moveBegan, forget, folderTold } = notices;
   useEffect(() => source?.onResult((r) => {
@@ -265,7 +287,7 @@ export function useFolderMoves(o: FolderMovesOptions): FolderMoves {
     if (source === null) return;
     end();
     const folder = own?.find((f) => f.folderId === target);
-    const mine: Job = { turn: ++turns.current, request: null, id: null, over: null, kept, decided: null };
+    const mine: Job = { turn: ++turns.current, request: null, id: null, over: null, sent: false, kept, decided: null };
     job.current = mine;
     const at = new Date().toISOString();
     if (lasting) readAliases(folders.map((f) => f.accountId));
@@ -310,8 +332,10 @@ export function useFolderMoves(o: FolderMovesOptions): FolderMoves {
       if (move === null) {
         mine.over ??= 'undone';
         forget(request);
-      } else if (mine.over === 'ended' && mine.id !== null) void source.answer(mine.id).catch(nothing);
-      else if (mine.over === null) {
+        return;
+      }
+      if ((mine.over === 'ended' || (mine.sent && mine.over === null)) && mine.id !== null) void source.answer(mine.id).catch(nothing);
+      if (mine.over === null) {
         const { moved, before } = move;
         const had = new Set(moved.flatMap((m) => before[m.messageId]?.folders ?? []));
         const [lay, ...more] = had;

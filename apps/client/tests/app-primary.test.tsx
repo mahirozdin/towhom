@@ -9,7 +9,8 @@ import { startBack } from '../src/design/back';
 import type { FolderOp } from '../src/store/userFolders';
 import { ACC, type Mail, type Net, type SignInOptions, cleanUpApps, mailbox, openApp, signedIn, unmount } from './app-support';
 import { FakeFolderServer, filterOf, folderRoutes } from './folder-support';
-import { folder } from './store-support';
+import { folder, message } from './store-support';
+import { FakeBackend } from './sync-support';
 
 cleanUpApps();
 let endBack: () => void = () => undefined;
@@ -200,5 +201,157 @@ describe('Primary while mail is still being tested (P26.02)', () => {
     await a.until(() => told === progress);
     expect(a.q('.mail-list .folder-scan')).toBeNull();
     await a.shown('.mail-list .folder-scan');
+  }, TIMEOUT);
+});
+
+describe('new mail that a pinned folder can still take (P26.21)', () => {
+  const NEW = 'kampanya@baska.example';
+  const PIN: FolderOp = { kind: 'create', folder: 'A', name: 'Aile', definition: filterOf(S), pinned: true };
+  const gate = () => {
+    let open: () => void = () => undefined;
+    return { opened: new Promise<void>((res) => { open = res; }), open: () => open() };
+  };
+
+  /** The app in Primary with three unread messages; headers of what comes in later wait for `headers`, by the message they are of. */
+  async function primary(o: Parameters<typeof start>[0] = {}) {
+    const a = await start({ has: [PIN], mails: [mail('m1', 1, NEW), mail('m2', 2, NEW), mail('m3', 3, NEW)], ...o });
+    await a.until(() => a.rows().join() === 'm3,m2,m1');
+    if (o.has?.length !== 0) await a.shown('.tree-item[data-user-folder="A"]');
+    const number = () => a.q('.tree-item[data-view="primary"] .tree-count')?.textContent ?? '0';
+    const pinned = () => a.q('.folder-strip [data-strip="primary"]')?.textContent ?? null;
+    await a.until(() => number() === '3');
+    await a.settle();
+    const headers = gate();
+    const box = a.net.feeds?.get(ACC);
+    const asked: string[][] = [];
+    const known = new Map<string, Mail>();
+    a.net.routes?.unshift({ method: 'POST', path: `/v1/accounts/${ACC}/envelopes`, answer: async (s) => {
+      const { message_ids: ids, parts } = s.body as { message_ids: string[]; parts: string };
+      asked.push(ids);
+      if (ids.some((id) => known.has(id))) await headers.opened;
+      return { missing: [], envelopes: ids.map((id) => known.get(id) ?? mail(id, 1, NEW)).map((m) => ({
+        message_id: m.id, subject: m.subject, sent_at: m.receivedAt, from: [m.from], sender: [], to: [], cc: [], bcc: [], reply_to: [], ...(parts === 'headers' ? {} : { snippet: '', attachments: [] }),
+      })) };
+    } });
+    /** Every state of the page: the rows of the list, and the number of Primary. */
+    const states: { rows: string; number: string; at: number }[] = [];
+    const look = () => {
+      const now = { rows: a.rows().join(), number: `${number()}|${pinned()}` };
+      const last = states.at(-1);
+      if (last?.rows !== now.rows || last.number !== now.number) states.push({ ...now, at: performance.now() });
+    };
+    look();
+    const watch = new MutationObserver(look);
+    watch.observe(a.el, { subtree: true, childList: true, characterData: true, attributes: true });
+    return Object.assign(a, {
+      number, headers, asked, states, stop: () => watch.disconnect(),
+      lists: () => [...new Set(states.map((x) => x.rows))],
+      numbers: () => [...new Set(states.map((x) => x.number.split('|')[0]))],
+      async arrive(...mails: Mail[]) {
+        for (const m of mails) {
+          known.set(m.id, m);
+          const meta = message(m.id, m.receivedAt, m.folders);
+          box?.messages.set(m.id, meta);
+          box?.emit('message.created', m.id, 1, FakeBackend.fullFields(meta));
+        }
+        await a.online();
+      },
+      wait: (ms: number) => act(() => new Promise((res) => setTimeout(res, ms))),
+    });
+  }
+
+  it('1: it goes to its folder without having been in the list or in a number of Primary', async () => {
+    const a = await primary();
+    await a.arrive(mail('n1', 30));
+    await a.wait(400);
+    a.headers.open();
+    await a.until(() => a.q('.tree-item[data-user-folder="A"] .tree-count')?.textContent === '1');
+    await a.wait(1200);
+    a.stop();
+    expect(a.q('.tree-item[data-user-folder="A"] .tree-count')?.textContent).toBe('1');
+    expect([a.lists(), a.numbers()]).toEqual([['m3,m2,m1'], ['3']]);
+    expect(new Set(a.states.map((x) => x.number)).size).toBe(1); // the strip too
+  }, TIMEOUT);
+
+  it('2: no filter takes it: it is there once its headers are, and its number with it', async () => {
+    const a = await primary();
+    await a.arrive(mail('n1', 30, NEW));
+    await a.wait(300);
+    expect(a.rows()).toEqual(['m3', 'm2', 'm1']);
+    a.headers.open();
+    await a.until(() => a.rows().length === 4 && a.number() === '4');
+    a.stop();
+    expect([a.rows(), a.number()]).toEqual([['n1', 'm3', 'm2', 'm1'], '4']);
+    expect(a.q('.inbox-row[data-message-id="n1"]')?.textContent).toContain('Konu n1');
+    expect(a.numbers()).toEqual(['3', '4']);
+  }, TIMEOUT);
+
+  it('3: its headers never come: after a second it is there in any case, still loading, and counted', async () => {
+    const a = await primary();
+    const from = performance.now();
+    await a.arrive(mail('n1', 30));
+    await a.until(() => a.rows().length === 4 && a.number() === '4');
+    a.stop();
+    expect([a.rows(), a.number()]).toEqual([['n1', 'm3', 'm2', 'm1'], '4']);
+    expect((a.states.find((x) => x.rows.startsWith('n1'))?.at ?? 0) - from).toBeGreaterThan(900);
+    // later it still goes where it belongs
+    a.headers.open();
+    await a.until(() => a.rows().length === 3 && a.number() === '3');
+    expect([a.rows(), a.number()]).toEqual([['m3', 'm2', 'm1'], '3']);
+  }, TIMEOUT);
+
+  it.each([
+    ['no pinned folder', [{ ...PIN, pinned: false }] as FolderOp[]],
+    ['its filter is paused', [PIN, { kind: 'operation', changes: [{ pause: { folder: 'A', at: '2026-12-20T00:00:00Z' } }] }] as FolderOp[]],
+  ])('4: %s: the row is there at once', async (_, has) => {
+    const a = await primary({ has });
+    const from = performance.now();
+    await a.arrive(mail('n1', 30));
+    await a.until(() => a.rows().length === 4);
+    a.stop();
+    expect(a.rows()).toEqual(['n1', 'm3', 'm2', 'm1']);
+    expect((a.states.find((x) => x.rows.startsWith('n1'))?.at ?? Infinity) - from).toBeLessThan(900);
+  }, TIMEOUT);
+
+  it('5: All Inbox has it at once', async () => {
+    const a = await primary();
+    await a.press('.tree-item[data-view="all"]');
+    await a.at('view:all');
+    await a.until(() => a.rows().length === 3);
+    const from = performance.now();
+    await a.arrive(mail('n1', 30));
+    await a.until(() => a.rows().length === 4);
+    a.stop();
+    expect(a.rows()).toEqual(['n1', 'm3', 'm2', 'm1']);
+    expect((a.states.find((x) => x.rows.startsWith('n1'))?.at ?? Infinity) - from).toBeLessThan(900);
+  }, TIMEOUT);
+
+  it('6: 30 at once, 10 of them for the folder: 20 rows come, and the number never goes down', async () => {
+    const a = await primary();
+    await a.arrive(...Array.from({ length: 30 }, (_, i) => mail(`n${i}`, 20 + i, i % 3 === 0 ? S : NEW)));
+    await a.wait(200);
+    a.headers.open();
+    await a.until(() => a.number() === '23');
+    await a.wait(1200);
+    a.stop();
+    expect(a.number()).toBe('23');
+    const numbers = a.states.map((x) => Number(x.number.split('|')[0]));
+    expect(numbers).toEqual([...numbers].sort((x, y) => x - y));
+    expect(a.states.some((x) => x.rows.split(',').some((id) => id.startsWith('n') && Number(id.slice(1)) % 3 === 0))).toBe(false);
+  }, TIMEOUT);
+
+  it('7: K at the first row and the open message do not see a held row; its headers are asked for first', async () => {
+    const a = await primary();
+    await a.press('.inbox-row[data-message-id="m3"]');
+    await a.shown('.reader-message[data-message-id="m3"]');
+    await a.arrive(mail('n1', 30));
+    await a.until(() => a.asked.some((ids) => ids.includes('n1')));
+    await act(async () => void document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', code: 'KeyK', bubbles: true, cancelable: true })));
+    expect([a.q('.reader-message[data-message-id="m3"]') !== null, a.rows()]).toEqual([true, ['m3', 'm2', 'm1']]);
+    expect(a.asked.find((ids) => ids.includes('n1'))?.[0]).toBe('n1');
+    a.headers.open();
+    await a.wait(300);
+    a.stop();
+    expect(a.lists()).toEqual(['m3,m2,m1']);
   }, TIMEOUT);
 });

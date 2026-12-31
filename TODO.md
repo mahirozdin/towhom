@@ -39,7 +39,7 @@
 | P23 | IN_PROGRESS | Live MVP: live acceptance | P23.08 |
 | P24 | IN_PROGRESS | Folders: shared boxes, sidebar | P24.12, P24.13, P24.14 |
 | P25 | IN_PROGRESS | Folders: folders and filters | P25.14, P25.15 |
-| P26 | IN_PROGRESS | Folders: Primary, strip, moving | P26.21 |
+| P26 | IN_PROGRESS | Folders: Primary, strip, moving | — |
 | P27 | NOT_STARTED | Folders: extras, Gmail tabs | P27.01 (⏸M25) |
 
 ## Sıradaki iş
@@ -774,7 +774,7 @@ Full specification per task: [p26-primary-strip-drag.md](docs/development/folder
 - [x] ⛓P26.17 **P26.18 — Menus and notes that explain themselves.** Height of the Move menu, no Drafts or Sent for received mail, hints, the account that needs a sign-in. [Spec](docs/development/folders/p26-walkthrough-fixes.md#p2618--menus-and-notes-that-explain-themselves).
 - [x] ⛓P26.18 **P26.19 — A pin keeps its place.** Undo of a deleted folder restores its place and says so; the ninth pin names the folder. [Spec](docs/development/folders/p26-walkthrough-fixes.md#p2619--a-pin-keeps-its-place).
 - [x] ⛓P26.19 **P26.20 — One word per thing.** A suggestion without accents; Turkish texts; "All accounts". [Spec](docs/development/folders/p26-walkthrough-fixes.md#p2620--one-word-per-thing).
-- [ ] ⛓P26.20 **P26.21 — Nothing flickers, nothing waits.** A row that may go to a pinned folder waits up to 1 s; one press syncs; a hidden page sends the held move. [Spec](docs/development/folders/p26-walkthrough-fixes.md#p2621--nothing-flickers-nothing-waits). Kritik yol.
+- [x] ⛓P26.20 **P26.21 — Nothing flickers, nothing waits.** A row that may go to a pinned folder waits up to 1 s; one press syncs; a hidden page sends the held move. [Spec](docs/development/folders/p26-walkthrough-fixes.md#p2621--nothing-flickers-nothing-waits). Kritik yol.
 
 ### Kabul kriterleri
 - Primary and its count agree in every scenario; removing a pin brings filtered mail back.

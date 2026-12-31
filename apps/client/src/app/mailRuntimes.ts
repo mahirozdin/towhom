@@ -42,6 +42,7 @@
 // does not name `user_folders` gets no request, and the store is told, so that folders kept from before hold nothing out of Primary.
 // P25.06: one scanner per open profile tests the mail against the filters of these folders (src/sync/folderScan.ts): after every
 // change of the mail, the folders or a filter.
+// P26.21: `retryNow` is the button "Retry now": the same as a connection that came back, for a surface that did not say so.
 // P20.18: a wipe is marked in the record first (`KnownProfiles.mark`) and only its success forgets the profile. A marked
 // profile is wiped before it is opened; `finishWipes` wipes all of them (at the app's start, and when a session ended
 // before this module was loaded).
@@ -88,6 +89,8 @@ export interface MailRuntimesOptions {
   openDrafts?: OpenDrafts;
   /** Connectivity hints (`window` in the app). */
   connectivity?: ConnectivityEvents;
+  /** The session whose token every request carries (P26.21): `retryNow` ends the pause of its refresh. */
+  session?: { retryNow(): Promise<void> };
   /** The live channel's connection (P21.09); omitted = the periodic runs alone. */
   live?: Pick<LiveOptions, 'endpoint' | 'token' | 'webSocket' | 'page'>;
   /** Announces new mail while the app is open (P21.09); omitted = nothing is announced. */
@@ -141,6 +144,11 @@ export interface MailRuntimes {
    * runtime (P21.02: a mail action was queued there), only that runtime and no pass. Never rejects.
    */
   kick(accountId?: string): Promise<void>;
+  /**
+   * "Retry now" (P26.21): what a connection that came back does, without its event. The session is renewed first, then the account
+   * pass, every mailbox and the queue of folders run; settles with them. One at a time: a call meanwhile gets the same run.
+   */
+  retryNow(): Promise<void>;
   /** Sends what the user did with their folders (P25.05): it was just queued. `now`: the user wants no more waiting (P25.08). */
   kickFolders(now?: boolean): void;
   /** Envelopes are being fetched, or a scan of the user's folders runs (P25.06): the numbers are not final and change often. */
@@ -391,7 +399,7 @@ export function startMailRuntimes(o: MailRuntimesOptions): MailRuntimes {
     scanner = new FolderScanner({ store: profileStore as unknown as MailStoreCaller, onChange: () => o.onChange?.() });
     tellKept();
     void scanner.run();
-    void foldersNow()?.run();
+    void foldersNow()?.wake(); // a start waits for no backoff of the page before it
   };
 
   /** Starts a runtime for every stored account that has none yet; stops the runtime of one that is gone. */
@@ -528,6 +536,16 @@ export function startMailRuntimes(o: MailRuntimesOptions): MailRuntimes {
     void foldersNow()?.run();
     await run();
   };
+  let retrying: Promise<void> | null = null;
+  const retryNow = (): Promise<void> => {
+    retrying ??= (async () => {
+      await o.session?.retryNow().catch(() => undefined);
+      if (stopped) return;
+      live?.wake();
+      await Promise.all([run(), foldersNow()?.wake(), ...runtimes.map((rt) => rt.retryNow())]);
+    })().finally(() => { retrying = null; });
+    return retrying;
+  };
   const onWake = createWakeUpHandler(() => void kick());
   const stopWakeUps = o.wakeUps?.onPushWakeUp((payload) => {
     const w = parseWakeUp(payload);
@@ -545,6 +563,7 @@ export function startMailRuntimes(o: MailRuntimesOptions): MailRuntimes {
     },
     closed,
     kick,
+    retryNow,
     kickFolders(now = false) {
       tellKept();
       void scanner?.run();

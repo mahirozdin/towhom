@@ -651,6 +651,21 @@ export function evaluate(definition: FolderDefinition, m: MailFacts, pausedAt: s
   return { in: true, by: listed ? `sender:${listed.i}` : `card:${card?.id ?? ''}` };
 }
 
+/**
+ * Whether the filter can still take a message that has no headers yet, once they are there (P26.21). What needs more than the headers
+ * (`has_attachment`) or is unknown here does not count: it takes nothing at that moment.
+ */
+export function couldTake(definition: FolderDefinition, m: Pick<MessageFacts, 'accountId' | 'receivedAt' | 'size'>, pausedAt: string | null = null): boolean {
+  const facts = mailFacts(m);
+  const t = facts.receivedAt;
+  const d = compile(definition);
+  if (d.unknown || (pausedAt !== null && t >= wholeSecond(pausedAt)) || d.exceptUnknown.some((e) => holds(e.window, t))) return false;
+  const later = (r: Row, keys?: Parameters<typeof knowsRow>[1]) => r.field === 'has_attachment' || !knowsRow(r, keys);
+  if (definition.except.rows.some((r) => holds(r, t) && (later(r, EXCEPT_ROW_KEYS) || rowTest(r)(facts) === true))) return false;
+  return definition.senders.some((e) => holds(e, t) && knowsEntry(e))
+    || definition.cards.some((c) => holds(c, t) && knows(c, CARD_KEYS) && c.rows.every((r) => !later(r) && rowTest(r)(facts) !== false));
+}
+
 // ── Can it take a sender ───────────────────────────────────────────────────────────────────────────────────────────
 
 const hostOf = (s: Sender) => (s.kind === 'domain' ? s.value : s.value.slice(s.value.lastIndexOf('@') + 1));
