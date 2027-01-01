@@ -3,11 +3,13 @@
 // yet, so the store counts it to Primary, and it would leave again half a second later. While Primary is on the screen such a row waits
 // for its headers, in the list and in the number, at most `HOLD_MS` after this screen first saw it; then it shows in any case. Only what
 // comes in above everything shown waits, and only into a mailbox that knows what it has: never the first page, an older one, or a new
-// device that fills. `heldRows` is the rule, `PrimaryHold` keeps its state between the reads of the list and of the numbers, which
-// come in any order. Its limit is a timer of its own: no row depends on a further read.
+// device that fills. `heldRows` is the rule, `PrimaryHold` keeps its state between the reads of the list and of the numbers. Its limit is a
+// timer of its own: no row depends on a further read.
+// List and number come from two reads, in any order, and each can know of mail the other does not. So the number is not the one that was
+// counted: it is the unread rows that are shown, and from the count only what the list does not reach (P26.23, `PrimaryHold.number`).
 import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import { couldTake, readFilter } from '../../store/folderFilter';
-import type { Arrivals, BoxCounts } from '../../store/importance';
+import type { Arrival, Arrivals, BoxCounts } from '../../store/importance';
 import type { StoredMessage } from '../../store/localStore';
 import type { MessagePager, PagerState } from '../../store/mailbox';
 import type { UserFolderView } from '../../store/userFolders';
@@ -69,7 +71,7 @@ export function heldRows(rows: readonly HoldRow[], was: HoldState, live: Readonl
 
 const NOTHING: HoldState = { shown: new Set(), since: new Map(), top: null };
 const NONE: ReadonlySet<string> = new Set();
-const NO_ARRIVALS: Arrivals = { waiting: [], live: [] };
+const NO_ARRIVALS: Arrivals = { mail: [], from: null, live: [] };
 
 const rowOf = (m: StoredMessage): HoldRow => ({
   messageId: m.messageId, accountId: m.accountId, receivedAt: m.receivedAt, size: m.size,
@@ -80,7 +82,7 @@ export interface HeldList {
   /** The list without the rows that wait. */
   readonly state: PagerState;
   readonly held: ReadonlySet<string>;
-  /** The number of Primary without them; null = none was read. */
+  /** The number of Primary that goes with the list; null = none was read. */
   readonly unread: number | null;
 }
 
@@ -93,16 +95,14 @@ export class PrimaryHold {
   private live = NONE;
   /** The first page is there. */
   private ready = false;
-  /** Waiting rows that were in the list, and those that left it before a count without them: until then, or for `HOLD_MS`. */
-  private listed = new Set<string>();
-  private readonly left = new Map<string, number>();
   private now: HeldList;
   private read: PagerState;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private readonly listeners = new Set<() => void>();
   private endPager: (() => void) | null = null;
 
-  constructor(private readonly pager: MessagePager) {
+  /** `accountId`: the list has the mail of this mailbox only; the number is always that of all. */
+  constructor(private readonly pager: MessagePager, private readonly accountId: string | null = null) {
     this.read = pager.snapshot();
     this.now = { state: this.read, held: NONE, unread: null };
     this.look();
@@ -138,10 +138,10 @@ export class PrimaryHold {
     if (!arrivals) return;
     this.arrivals = arrivals;
     this.primaryUnread = primaryUnread;
-    const waiting = new Set(arrivals.waiting.map((m) => m.messageId));
-    for (const id of this.left.keys()) if (!waiting.has(id)) this.left.delete(id);
+    // what came with the end of a first sync is not new, whichever read has it first
+    const old = arrivals.mail.filter((m) => m.waits && !this.live.has(m.accountId) && !this.state.since.has(m.messageId)).map((m) => m.messageId);
+    if (old.length > 0) this.state = { ...this.state, shown: new Set([...this.state.shown, ...old]) };
     this.look();
-    // what came with the end of a first sync is not new, so this counts from the next read on
     this.live = new Set(arrivals.live);
   }
 
@@ -150,36 +150,39 @@ export class PrimaryHold {
     const { items } = read;
     const now = Date.now();
     this.read = read;
-    const waiting = this.arrivals.waiting.map((m) => ({ ...m, waits: true }));
     const first = !this.ready;
     this.ready ||= items.length > 0 || (!read.loading && !read.error && !read.hasMore);
+    // what only the count knows and the list does not reach waits by the same rule
+    const beyond = this.arrivals.mail.filter((m) => !this.reached(read, m));
     let held = NONE;
     if (this.ready) {
-      const inList = new Set(items.map((m) => m.messageId));
-      for (const id of this.listed) if (!inList.has(id) && this.state.since.has(id)) this.left.set(id, now);
-      const rows = [...items.map(rowOf), ...waiting.filter((m) => !inList.has(m.messageId) && !this.left.has(m.messageId))];
-      const r = heldRows(rows, this.state, first ? NONE : this.live, this.pinned, now);
-      const since = new Map([...r.state.since].filter(([id]) => r.held.has(id)));
-      this.state = { ...r.state, since };
-      this.listed = new Set([...r.held].filter((id) => inList.has(id)));
-      const over = [...this.left].filter(([id, at]) => inList.has(id) || now - at >= HOLD_MS).map(([id]) => id);
-      for (const id of over) this.left.delete(id);
-      if (over.length > 0) this.state = { ...this.state, shown: new Set([...this.state.shown, ...over.filter((id) => !r.held.has(id))]) };
-      held = r.held.size + this.left.size === 0 ? NONE : new Set([...r.held, ...this.left.keys()]);
+      const r = heldRows([...items.map(rowOf), ...beyond.filter((m) => m.waits)], this.state, first ? NONE : this.live, this.pinned, now);
+      this.state = { ...r.state, since: new Map([...r.state.since].filter(([id]) => r.held.has(id))) };
+      held = r.held.size === 0 ? NONE : r.held;
     }
-    this.show(read, held, this.number(held));
+    this.show(read, held, this.number(read, held, beyond));
     this.arm();
   }
 
+  /** Whether the list would have this message, if it was in Primary when the list was read. */
+  private reached(read: PagerState, m: Pick<Arrival, 'accountId' | 'receivedAt' | 'messageId'>): boolean {
+    if (this.accountId !== null && m.accountId !== this.accountId) return false;
+    const last = read.items.at(-1);
+    return !read.hasMore || last === undefined || !above(last, m);
+  }
+
   /**
-   * The unread of Primary without those that wait. A row the list still holds back, of which the count says nothing: its headers came
-   * meanwhile, and only the next list tells whether it stayed, or the count is from before it. The number stays until then.
+   * The unread of Primary that goes with the rows. As far down as the count names its messages one by one, those of the list are
+   * counted from the list itself: a message only the count knows has no row yet, or none any more. The rest is the count's.
    */
-  private number(held: ReadonlySet<string>): number | null {
-    const { waiting } = this.arrivals;
-    const counted = new Set(waiting.map((m) => m.messageId));
-    if (this.now.unread !== null && [...this.listed].some((id) => !counted.has(id))) return this.now.unread;
-    return this.primaryUnread === null ? null : Math.max(0, this.primaryUnread - waiting.filter((m) => m.unread && held.has(m.messageId)).length);
+  private number(read: PagerState, held: ReadonlySet<string>, beyond: readonly Arrival[]): number | null {
+    const { mail, from } = this.arrivals;
+    if (this.primaryUnread === null || !this.ready) return this.primaryUnread;
+    const top = read.items[0];
+    // the list is further behind than the count names messages (a device that fills): it is read again right now
+    if (this.now.unread !== null && from !== null && beyond.length < mail.length && (!top || top.receivedAt < from)) return this.now.unread;
+    return this.primaryUnread - mail.filter((m) => m.unread).length + beyond.filter((m) => m.unread && !held.has(m.messageId)).length
+      + read.items.filter((m) => !m.flags.seen && (from === null || m.receivedAt >= from) && !held.has(m.messageId)).length;
   }
 
   /** Keeps the objects that say the same: a list that did not change is not drawn. */
@@ -196,7 +199,7 @@ export class PrimaryHold {
 
   private arm(): void {
     clearTimeout(this.timer);
-    const ends = [...this.state.since.values(), ...this.left.values()];
+    const ends = [...this.state.since.values()];
     if (ends.length === 0) return;
     this.timer = setTimeout(() => {
       this.look();
@@ -212,11 +215,11 @@ export class PrimaryHold {
 const never = () => () => undefined;
 
 /** The list as it is shown, and the number of Primary that goes with it. `pager`: any list; only that of Primary holds something back. */
-export function useHeldRows(pager: MessagePager, primary: boolean, own: readonly UserFolderView[] | null) {
+export function useHeldRows(pager: MessagePager, primary: boolean, accountId: string | null, own: readonly UserFolderView[] | null) {
   /** What the last count said, for a list that begins after it. */
   const last = useRef<BoxCounts | undefined>(undefined);
   const now = useRef<PrimaryHold | null>(null);
-  const hold = useMemo(() => (primary ? new PrimaryHold(pager) : null), [primary, pager]);
+  const hold = useMemo(() => (primary ? new PrimaryHold(pager, accountId) : null), [primary, pager, accountId]);
   const filters = JSON.stringify((own ?? []).filter((f) => f.pinPosition !== null && f.filtered).map(({ definition, pausedAt }) => ({ definition, pausedAt })));
   useEffect(() => {
     now.current = hold;

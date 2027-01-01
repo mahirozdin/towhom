@@ -6,6 +6,7 @@
 import { act } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { startBack } from '../src/design/back';
+import { LocalStore } from '../src/store/localStore';
 import type { FolderOp } from '../src/store/userFolders';
 import { ACC, type Mail, type Net, type SignInOptions, cleanUpApps, mailbox, openApp, signedIn, unmount } from './app-support';
 import { FakeFolderServer, filterOf, folderRoutes } from './folder-support';
@@ -338,6 +339,33 @@ describe('new mail that a pinned folder can still take (P26.21)', () => {
     const numbers = a.states.map((x) => Number(x.number.split('|')[0]));
     expect(numbers).toEqual([...numbers].sort((x, y) => x - y));
     expect(a.states.some((x) => x.rows.split(',').some((id) => id.startsWith('n') && Number(id.slice(1)) % 3 === 0))).toBe(false);
+  }, TIMEOUT);
+
+  it('P26.23: 300 at once, 100 of them for the folder: the number never has more than the rows that came, and never goes down', async () => {
+    const a = await primary();
+    await a.arrive(...Array.from({ length: 300 }, (_, i) => ({ ...mail(`n${i}`, 30, i % 3 === 0 ? S : NEW), receivedAt: new Date(Date.UTC(2026, 11, 20, 10, 0, i)).toISOString().replace('.000Z', 'Z') })));
+    expect([a.lists(), a.numbers()]).toEqual([['m3,m2,m1'], ['3']]);
+    a.headers.open();
+    await a.until(() => a.number() === '99+');
+    await a.wait(1200);
+    a.stop();
+    const numbers = a.states.map((x) => parseInt(x.number, 10));
+    expect(numbers.at(-1)).toBe(99); // "99+"
+    expect(numbers).toEqual([...numbers].sort((x, y) => x - y));
+  }, TIMEOUT);
+
+  it('P26.25: the count sees new mail before the list does: the number waits for the row', async () => {
+    const a = await primary({ has: [{ ...PIN, pinned: false }] });
+    const list = LocalStore.prototype.listInbox;
+    vi.spyOn(LocalStore.prototype, 'listInbox').mockImplementation(async function (this: LocalStore, q) {
+      await new Promise((res) => setTimeout(res, 150));
+      return list.call(this, q);
+    });
+    await a.arrive(mail('n1', 30, NEW));
+    await a.until(() => a.rows().length === 4 && a.number() === '4');
+    a.stop();
+    expect(a.states.filter((x) => x.rows.split(',').length !== Number(x.number.split('|')[0]))).toEqual([]);
+    expect(a.numbers()).toEqual(['3', '4']);
   }, TIMEOUT);
 
   it('7: K at the first row and the open message do not see a held row; its headers are asked for first', async () => {

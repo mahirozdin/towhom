@@ -338,18 +338,26 @@ describe('what can still leave Primary (P26.21)', () => {
     await d.store.markEnvelopesMissing('a', ['none']);
     await d.does(operation(place('primary', 'hand')));
     const { arrivals, primaryUnread } = await d.store.boxCounts(undefined, undefined, undefined, true);
-    expect(arrivals?.waiting.map((m) => [m.messageId, m.accountId, m.unread])).toEqual([['n', 'a', true], ['other', 'b', true], ['seen', 'a', false]]);
-    expect([primaryUnread, arrivals?.live]).toEqual([5, ['a', 'b']]);
+    expect(arrivals?.mail.filter((m) => m.waits).map((m) => [m.messageId, m.accountId, m.unread]).sort()).toEqual([['n', 'a', true], ['other', 'b', true], ['seen', 'a', false]]);
+    expect(arrivals?.mail.filter((m) => m.unread && !m.waits).map((m) => m.messageId).sort()).toEqual(['hand', 'headers', 'none']);
+    expect([primaryUnread, arrivals?.from, arrivals?.live]).toEqual([5, null, ['a', 'b']]);
     expect(await d.store.boxCounts()).not.toHaveProperty('arrivals');
   });
 
-  it('a device that still fills names nothing: more than 1,000 messages without headers', async () => {
+  it('P26.23: more than 200 are all named; of a large mailbox only the newest, and the count has the rest', async () => {
+    const d = await mailboxes();
+    await d.store.upsertMessages('a', Array.from({ length: 1003 }, (_, i) => message(`m${i}`, iso(i), ['a-in'])));
+    const { arrivals, primaryUnread } = await d.store.boxCounts(undefined, undefined, undefined, true);
+    expect([primaryUnread, arrivals?.mail.length, arrivals?.from]).toEqual([1003, 1001, iso(2)]);
+  });
+
+  it('a device that still fills has no new mail: more than 1,000 messages without headers', async () => {
     const d = await mailboxes();
     const all = Array.from({ length: 1001 }, (_, i) => message(`m${i}`, iso(i), ['a-in']));
     await d.store.upsertMessages('a', all.slice(1));
     expect((await d.store.boxCounts(undefined, undefined, undefined, true)).arrivals).toMatchObject({ live: ['a', 'b'] });
     await d.store.upsertMessages('a', all.slice(0, 1));
-    expect((await d.store.boxCounts(undefined, undefined, undefined, true)).arrivals).toEqual({ waiting: [], live: [] });
+    expect((await d.store.boxCounts(undefined, undefined, undefined, true)).arrivals?.live).toEqual([]);
   });
 
   it('a mailbox that takes its first snapshot is not one of `live`', async () => {

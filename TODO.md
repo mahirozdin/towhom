@@ -39,7 +39,7 @@
 | P23 | IN_PROGRESS | Live MVP: live acceptance | P23.08 |
 | P24 | IN_PROGRESS | Folders: shared boxes, sidebar | — |
 | P25 | IN_PROGRESS | Folders: folders and filters | — |
-| P26 | IN_PROGRESS | Folders: Primary, strip, moving | P26.23, P26.24, P26.25 |
+| P26 | IN_PROGRESS | Folders: Primary, strip, moving | P26.24 |
 | P27 | NOT_STARTED | Folders: extras, Gmail tabs | P27.01 (⏸M25) |
 
 ## Sıradaki iş
@@ -776,10 +776,10 @@ Full specification per task: [p26-primary-strip-drag.md](docs/development/folder
 - [x] ⛓P26.19 **P26.20 — One word per thing.** A suggestion without accents; Turkish texts; "All accounts". [Spec](docs/development/folders/p26-walkthrough-fixes.md#p2620--one-word-per-thing).
 - [x] ⛓P26.20 **P26.21 — Nothing flickers, nothing waits.** A row that may go to a pinned folder waits up to 1 s; one press syncs; a hidden page sends the held move. [Spec](docs/development/folders/p26-walkthrough-fixes.md#p2621--nothing-flickers-nothing-waits). Kritik yol.
 - [x] **P26.22 — K2 is green after the P26 review.** `verify:smoke` passes: six tests of `workspace-visual.spec.ts` differ from their pictures; fix or renew them (blocker). Kaynak: P26 faz review.
-- [ ] **P26.23 — The number of Primary holds back more than 200 arrivals.** It counts hidden messages beyond the 200 waiting ids. Kaynak: P26 faz review.
+- [x] **P26.23 — The number of Primary holds back more than 200 arrivals.** It counts hidden messages beyond the 200 waiting ids. Kaynak: P26 faz review.
 - [ ] **P26.24 — Move shows for the open message while another account is ticked.** The aliases of its account are not read then. Kaynak: P26 faz review.
-- [ ] **P26.25 — The number of Primary never runs ahead of its new row.** A count that sees a message first rises before the list shows it. Kaynak: P26 faz review.
-- [ ] **P26.26 — A waiting message does not hold the number of Primary still.** Another row appears, the number keeps the old total. Kaynak: P26 faz review.
+- [x] **P26.25 — The number of Primary never runs ahead of its new row.** A count that sees a message first rises before the list shows it. Kaynak: P26 faz review.
+- [x] **P26.26 — A waiting message does not hold the number of Primary still.** Another row appears, the number keeps the old total. Kaynak: P26 faz review.
 
 ### Kabul kriterleri
 - Primary and its count agree in every scenario; removing a pin brings filtered mail back.

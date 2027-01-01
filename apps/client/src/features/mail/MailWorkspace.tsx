@@ -635,7 +635,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
   [store, current, active, since, foldersKey]);
   const inPrimary = current.kind === 'view' && current.view === 'primary';
   // P26.21: new mail that a pinned folder can still take waits for its headers, in the list and in the number
-  const { state: pagerState, held: heldMail, unread: heldNumber, counted: countedHeld, waits: rowsWait } = useHeldRows(pager, inPrimary, own.list);
+  const { state: pagerState, held: heldMail, unread: heldNumber, counted: countedHeld, waits: rowsWait } = useHeldRows(pager, inPrimary, active, own.list);
   const tree = useMemo(() => (heldNumber === null || !wholeTree.views.some((v) => v.view === 'primary' && v.count !== heldNumber) ? wholeTree
     : { ...wholeTree, views: wholeTree.views.map((v) => (v.view === 'primary' ? { ...v, count: heldNumber } : v)) }), [wholeTree, heldNumber]);
   /** The list in the list pane that is not made of received mail; null = the selected view or folder (P22.03). */
@@ -771,11 +771,6 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     countReads.current?.changed(countedMeta.current !== metaKey || rowsWait());
     countedMeta.current = metaKey;
   }, [store, filling, readOwn, countedHeld, rowsWait, refreshKey, metaKey]);
-  // P26.21: a row that waits and that no count has is counted now, so that its number comes with it
-  const uncounted = 'arrivals' in counts && [...heldMail].some((id) => !counts.arrivals?.waiting.some((m) => m.messageId === id));
-  useEffect(() => {
-    if (uncounted) countReads.current?.changed(true);
-  }, [uncounted]);
   // P25.07, P26.01: a snooze that is new, over or undone changes the number of Primary and of a folder, and the rows that fill their page
   const countedHidden = useRef(hiddenKey);
   const refills = ownFolder !== null || inPrimary;

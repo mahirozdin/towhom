@@ -223,18 +223,25 @@ export interface Arrival {
   readonly accountId: string;
   readonly receivedAt: string;
   readonly size: number;
+  /** Its headers are on their way, and the user did not put it there. */
+  readonly waits: boolean;
   /** It is in `primaryUnread`. */
   readonly unread: boolean;
 }
-/** What of Primary can still leave it, from the read that counted it (P26.21). */
+/**
+ * The newest mail of Primary that is unread or still waits for its headers, one by one, from the read that counted `primaryUnread`
+ * (P26.21, P26.23): so far down the screen counts the rows it shows, and takes only the rest from the number.
+ */
 export interface Arrivals {
-  /** The newest `MAX_ARRIVALS`, the newest first. */
-  readonly waiting: readonly Arrival[];
+  /** All of it that came at `from` or later, in any order. */
+  readonly mail: readonly Arrival[];
+  /** The time `ARRIVALS_NEAR` messages down; null = there are not so many, and `mail` is all. */
+  readonly from: string | null;
   /** The mailboxes that know which messages they have: only what comes into these is new mail. None while this device fills. */
   readonly live: readonly string[];
 }
-/** More than a page of the list, so what a first read brings is known whole. */
-export const MAX_ARRIVALS = 200;
+/** More than can come between two reads without the device counting as filling. */
+export const ARRIVALS_NEAR = 1000;
 
 /** A mailbox as the account filter shows it. */
 export interface MailboxAccount {

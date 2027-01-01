@@ -39,7 +39,7 @@ import {
   type DraftSaveNote, type LocalDraft, NO_SEND, placedAt, saveNote, type SendAnswer, sendOutcome, type SendOutcome, withSaveNote,
 } from './drafts';
 import {
-  ACTIVE_ACCOUNT, type Arrivals, FOLDERS_OFF_SETTING, MAX_ARRIVALS, IN_USER_FOLDER, archiveCandidates, checkClassification, importanceOf, inboxWhere, type ClassificationInput, type Importance, type ImportanceDecision, type InboxCounts, type InboxQuery,
+  ACTIVE_ACCOUNT, type Arrivals, FOLDERS_OFF_SETTING, ARRIVALS_NEAR, IN_USER_FOLDER, archiveCandidates, checkClassification, importanceOf, inboxWhere, type ClassificationInput, type Importance, type ImportanceDecision, type InboxCounts, type InboxQuery,
   type MailboxAccount, type BoxCounts, type SmartCategory, HAS_REASON, IN_CATEGORY, IS_POSSIBLY_MISSED, IS_REVIEW, POSSIBLY_MISSED_DAYS,
   SMART_CATEGORIES, daysAgo,
 } from './importance';
@@ -1068,8 +1068,8 @@ export class LocalStore {
    * inbox of the active mailboxes; while the Screener is on, waiting and screened-out mail is counted only there.
    * The unread mail of Archive, Spam and Trash (P24.01) is not in that scope: a second statement of the same step counts
    * it with the clauses of their lists, over every active mailbox also when `accountId` names one. So it does with Primary
-   * (P26.01), which leaves out what the live snoozes hide (`snoozed`). `arrivals` (P26.21): also which messages of Primary
-   * still wait for their headers, from the same step, so that the screen can take them out of the number.
+   * (P26.01), which leaves out what the live snoozes hide (`snoozed`). `arrivals` (P26.21, P26.23): also the newest mail of
+   * Primary one by one, from the same step, so that the screen can say the number of the rows it shows.
    */
   boxCounts(accountId?: string, now: Date = new Date(), snoozed?: HiddenMail, arrivals = false): Promise<BoxCounts> {
     return this.serial(async () => {
@@ -1094,7 +1094,8 @@ export class LocalStore {
             ${on ? SCREENER_WAITING : '0'} AS w, ${on ? SCREENER_DENIED : '0'} AS d
           FROM ${MSG_FROM} WHERE ${where}) c`, [missedSince, ...(on ? screenerWaitingBind(since) : []), ...bind]);
       const allMail = allMailFolders(this.db);
-      const boxes = [...(['archive', 'junk', 'trash'] as const).map((view) => inboxWhere({}, view, null, allMail)), inboxWhere(snoozed ? { snoozed } : {}, 'primary', since)];
+      const primary = inboxWhere(snoozed ? { snoozed } : {}, 'primary', since);
+      const boxes = [...(['archive', 'junk', 'trash'] as const).map((view) => inboxWhere({}, view, null, allMail)), primary];
       const [shared] = this.db.selectArrays(`SELECT ${boxes.map((b) =>
         `(SELECT count(*) FROM ${MSG_FROM} WHERE coalesce(o.seen, m.seen) = 0 AND ${b.where})`).join(', ')}`, boxes.flatMap((b) => b.bind));
       const n = (i: number) => Number(r?.[i] ?? 0);
@@ -1107,23 +1108,28 @@ export class LocalStore {
         categories: categorized
           ? Object.fromEntries(SMART_CATEGORIES.map((c, i) => [c, n(8 + i)])) as Record<SmartCategory, number>
           : null,
-        ...(arrivals ? { arrivals: this.readArrivals(boxes[3]) } : {}),
+        ...(arrivals ? { arrivals: this.readArrivals(primary) } : {}),
       };
     });
   }
 
-  /** `primary`: the clause of its list. The walk stays on the index of the messages without headers: normally there are none. */
-  private readArrivals(primary: ReturnType<typeof inboxWhere> | undefined): Arrivals {
+  /** `primary`: the clause of its list. Of the newest mail only, so it costs the same in a mailbox of any size. */
+  private readArrivals(primary: ReturnType<typeof inboxWhere>): Arrivals {
+    const end = this.db.selectValue(`SELECT received_at FROM messages ORDER BY received_at DESC, message_id DESC LIMIT 1 OFFSET ${ARRIVALS_NEAR}`);
+    const from = end === undefined || end === null ? null : String(end);
+    const unread = 'coalesce(o.seen, m.seen) = 0';
+    const loading = 'm.envelope IS NULL AND m.envelope_state = 0';
+    const mail = this.db.selectArrays(`SELECT m.message_id, m.account_id, m.received_at, m.size, ${loading} AND NOT ${PLACED}, ${unread}
+      FROM messages m INDEXED BY messages_received_idx LEFT JOIN message_overlay o ON o.message = m.id
+      WHERE m.received_at >= ? AND (${unread} OR (${loading})) AND ${primary.where}`, [from ?? '', ...primary.bind]);
     const missing = Number(this.db.selectValue(`SELECT count(*) FROM (SELECT 1 FROM messages INDEXED BY messages_unindexed_idx
       WHERE envelope IS NULL AND envelope_state = 0 LIMIT ${FILL_FROM + 1})`));
-    if (!primary || missing > FILL_FROM) return { waiting: [], live: [] };
-    const waiting = this.db.selectArrays(`SELECT m.message_id, m.account_id, m.received_at, m.size, coalesce(o.seen, m.seen)
-      FROM messages w INDEXED BY messages_unindexed_idx CROSS JOIN messages m ON m.id = w.id LEFT JOIN message_overlay o ON o.message = m.id
-      WHERE w.envelope IS NULL AND w.envelope_state = 0 AND NOT ${PLACED} AND ${primary.where}
-      ORDER BY m.received_at DESC, m.message_id DESC LIMIT ?`, [...primary.bind, MAX_ARRIVALS]);
     return {
-      waiting: waiting.map(([id, account, at, size, seen]) => ({ messageId: String(id), accountId: String(account), receivedAt: String(at), size: Number(size), unread: Number(seen) === 0 })),
-      live: this.db.selectArrays("SELECT account_id FROM sync_cursors WHERE phase = 'live'").map(([id]) => String(id)),
+      mail: mail.map(([id, account, at, size, waits, isUnread]) => ({
+        messageId: String(id), accountId: String(account), receivedAt: String(at), size: Number(size), waits: Number(waits) === 1, unread: Number(isUnread) === 1,
+      })),
+      from,
+      live: missing > FILL_FROM ? [] : this.db.selectArrays("SELECT account_id FROM sync_cursors WHERE phase = 'live'").map(([id]) => String(id)),
     };
   }
 

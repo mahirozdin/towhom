@@ -1,6 +1,6 @@
 # Client performance benches
 
-> Last updated: 2027-01-01 — P24.14, P26.08, P26.01, P25.08, P25.06, P24.03, P24.01, P22.03, P17.26, P17.02 (reference-device run is TODO P17.14)
+> Last updated: 2027-01-01 — P26.23, P24.14, P26.08, P26.01, P25.08, P25.06, P24.03, P24.01, P22.03, P17.26, P17.02 (reference-device run is TODO P17.14)
 > Source: [performance budget](performance-budget.md) (blueprint §16.1), TODO P11.10/P11.11, E19 in the [acceptance matrix](../quality/acceptance-matrix.md) · Owner of: the client bench scenarios, their setup, the regression gate and its baseline, and the bench numbers measured on the development host
 
 **Question:** with 100,000 messages in the local store, how fast are the warm inbox list, opening a cached and an
@@ -119,6 +119,7 @@ baseline was recorded again. 2026-12-30, development host, all four surfaces in 
 - **The goal is met on all four;** no index was added.
 - **`boxCounts` is recorded without a verdict.** The number of Primary is one more pass over the unread mail: compared with the tables above, about 30 to 55 ms on Chromium. All numbers of the sidebar were over their goal of 300 ms before and are about
   80 to 125 ms further from it now, by the same comparison of two runs.
+- **The names of the newest mail in the count (P26.23) cost nothing that can be measured:** Chromium, the same corpus, 2027-01-01, load average 3.5 to 16: `boxCounts` 535 ms without and 527 ms with them (median of 20 in turn, measured by hand); `primary` 17.2 / 19.4 ms, and the gate is green.
 - **NOT RUN:** a phone and Safari (MV-09, MV-10), OPFS, and 99 % of the mail in pinned folders (the trial in [ADR-0037](../adr/0037-user-folders-and-filters.md#where-membership-is-computed)).
 
 ### The preview of a filter (P25.08)
