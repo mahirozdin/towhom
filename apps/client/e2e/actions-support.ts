@@ -8,7 +8,8 @@
 //     click to the DOM change, each action on its first and only attempt in the page), before anything reaches the
 //     network; each becomes one desired-state outbox action. An action over 50 ms throws OverBudget, and the specs run
 //     the scenario once more on a fresh page (withSecondOpinion, e2e/perf-gate.ts: a load spike of the shared host only
-//     adds time; on an overloaded one up to five runs); it fails when the last run is over budget too. Any other failure fails at once;
+//     adds time); it fails when the fresh run is over budget too. Any other failure fails at once. On a busy machine the
+//     first timed scenario of a run waits before it measures (quietBefore, P24.14); nothing is measured more often;
 //   * undo cancels the pending action: the outbox no longer holds it and the message is back;
 //   * a move over three mailboxes (P24.04) is one action per mailbox, each to its own folder, within the same 50 ms;
 //   * a move to a folder of the user by V and Enter (P26.06) shows within the same 50 ms and queues nothing for a provider;
@@ -17,8 +18,10 @@
 //     notice says how many changed and why the rest did not (partial success);
 //   * opening a message renders from the local cache without asking the backend; an uncached body shows a skeleton,
 //     then the fetched body; mark-read follows the user's preference (at once by default, after a delay, never).
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
-import { OverBudget } from './perf-gate';
+import { OverBudget, QUIET_WAIT_MS, untilQuiet } from './perf-gate';
 
 export const HARNESS = '/e2e/harness/actions.html';
 /** The harness URL with a query string on the surface under test (a path on the web, app://towhom in Electron). */
@@ -95,6 +98,27 @@ async function withinBudget(prepare: () => Promise<void>, measure: () => Promise
   await prepare();
   const ms = await measure();
   if (!(ms < FEEDBACK_MS)) throw new OverBudget(`action feedback ${ms.toFixed(1)} ms, budget < ${FEEDBACK_MS} ms`);
+}
+/**
+ * Before a scenario that measures a time: the first of a run waits for a quiet machine (untilQuiet), the others start at
+ * once, so all of them together wait ten minutes at most. The mark is in the run's output directory, which Playwright
+ * empties at the start of a run; every surface has a worker of its own. The wait is not part of the test's time limit.
+ */
+export async function quietBefore(s: { timed?: true }): Promise<void> {
+  if (!s.timed) return;
+  const info = test.info();
+  const runDir = dirname(info.outputDir);
+  const mark = join(runDir, 'waited-for-quiet');
+  if (existsSync(mark)) return;
+  const limit = info.timeout;
+  test.setTimeout(limit + QUIET_WAIT_MS + 60_000);
+  const q = await untilQuiet();
+  test.setTimeout(limit + q.waitedMs);
+  mkdirSync(runDir, { recursive: true });
+  writeFileSync(mark, '');
+  const line = `action feedback measured at load ${q.load.toFixed(1)} on ${q.cpus} processors after ${Math.round(q.waitedMs / 1000)} s of waiting${q.quiet ? '' : ' (never quiet)'}`;
+  info.annotations.push({ type: 'load', description: line });
+  console.log(line);
 }
 const LIST_BAR = '.mail-list .mail-actions';
 

@@ -1,6 +1,6 @@
 # Verification
 
-> Last updated: 2026-12-31 — P26.12, P24.11, P25.09, P25.08, P25.07, P25.02, P24.08, P23.09, P23.04, P22.33, P23.05, P23.01, P22.26, P22.24, P20, P22.11, P22.09, P22.08, P17.37, P21.01, P20.13, P20.03, P17.26, P17.36, P17.35, P17.34, P17.31, P17.30, P16.29, P17.12, P16.23, P14.25, P17.03, P17.06, P17.05, P17.02, P17.01, P16.10, P14.12, P12.09, P16.01
+> Last updated: 2027-01-01 — P24.14, P26.12, P24.11, P25.09, P25.08, P25.07, P25.02, P24.08, P23.09, P23.04, P22.33, P23.05, P23.01, P22.26, P22.24, P20, P22.11, P22.09, P22.08, P17.37, P21.01, P20.13, P20.03, P17.26, P17.36, P17.35, P17.34, P17.31, P17.30, P16.29, P17.12, P16.23, P14.25, P17.03, P17.06, P17.05, P17.02, P17.01, P16.10, P14.12, P12.09, P16.01
 > Source: project system ([ADR-0016](../adr/0016-project-system.md), [ADR-0018](../adr/0018-ci-self-hosted-manual-local-merge-gate.md)) · Owner of: verification layers K1–K4, the merge gate, the run test and the status of every machine-enforced gate
 
 A rule that only a document states is a wish; a gate enforces it. Every invariant in [AGENTS.md](../../AGENTS.md)
@@ -43,8 +43,8 @@ or a missing step script is a `FAIL`, never a skip.
 - **Rust tests** (P17.26): [`rust_tests.py`](../../infra/scripts/rust_tests.py) builds with `cargo test --no-run`, then
   runs every test binary and the doctests, 8 at a time (`TOWHOM_TEST_JOBS`). Suites that assert tight times
   (`EXCLUSIVE`: `load_api`, `load_inference`, `preprocess`, `fuzz_smoke`, `serving`) run alone after the pool;
-  `load_classified`, which mostly waits, runs beside everything. `load_api` measures a window over its budget again, five at
-  most, while the load average is above the number of processors; the budget stays, and the record names its `windows`. With `TOWHOM_TEST_DATABASE_URL` (one shared server,
+  `load_classified`, which mostly waits, runs beside everything. `load_api` judges one window; before it the test waits
+  until the load average is at or below the number of processors, ten minutes at most, and the record names the load (P24.14). With `TOWHOM_TEST_DATABASE_URL` (one shared server,
   whose roles are server-wide) every suite runs one at a time. A binary that fails, dies or prints no test summary
   fails the step. Same 1147 tests, 2026-12-22: `cargo test` 941 s, this 246 s. Proof: `test_rust_tests.py`.
   K1 uses it too (`--each`): every named crate once, however many of its files are named, each built by itself.
@@ -136,7 +136,7 @@ shell (Firefox/WebKit are installed into the shared Playwright cache when missin
 from `infra/scripts/webkit_host.sh`, no root). Since P11.06 it runs the UX e2e that must hold on every surface
 (`apps/client/playwright.surfaces.config.ts`): the optimistic mail actions in Chromium, Firefox, WebKit and the Electron
 shell, each action's ≤ 50 ms feedback asserted on its first and only attempt in the page (over budget: one fresh
-second run of the scenario, up to five on an overloaded machine, [second opinion](../benchmarks/client-perf.md#gate)); since P11.07 also mail search (Turkish
+second run of the scenario; a busy machine is waited for before the first, ten minutes at most, [second opinion](../benchmarks/client-perf.md#gate)); since P11.07 also mail search (Turkish
 casing/diacritics and CJK in each surface's SQLite build, local first, coverage, server completion, filters); since
 P11.08 the attachment explorer and contacts (sandboxed preview, sniff check, executables never opened, correspondent
 history; the browser-download scenario runs in the three browsers only); since P11.09 the connection / sync health and the

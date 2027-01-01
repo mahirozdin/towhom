@@ -37,7 +37,7 @@
 | P21 | DONE | Live MVP: wiring | — |
 | P22 | IN_PROGRESS | Live MVP: design, direction B | P22.27 |
 | P23 | IN_PROGRESS | Live MVP: live acceptance | P23.08 |
-| P24 | IN_PROGRESS | Folders: shared boxes, sidebar | P24.12, P24.13, P24.14 |
+| P24 | IN_PROGRESS | Folders: shared boxes, sidebar | P24.12, P24.13 |
 | P25 | IN_PROGRESS | Folders: folders and filters | P25.14, P25.15 |
 | P26 | IN_PROGRESS | Folders: Primary, strip, moving | P26.22, P26.23, P26.24 |
 | P27 | NOT_STARTED | Folders: extras, Gmail tabs | P27.01 (⏸M25) |
@@ -695,7 +695,7 @@ Full specification per task: [p24-shared-boxes.md](docs/development/folders/p24-
 - [x] **P24.11 — A browser test sees the errors of an automatically reloaded page.** After a network-change reload, the error check waits until the reload has ended. Kaynak: P24 faz review.
 - [ ] **P24.12 — A renamed parent folder leaves no child in an old shared row.** A child whose path cannot be computed in the second JMAP listing does not get its old path back (major). Kaynak: P24 faz review.
 - [ ] **P24.13 — K2 is green after the P24 review.** `verify:smoke` passes: the two WebKit folder scenarios (P26.06, P26.08) and the 50 ms action feedback are red (major). Kaynak: P24 faz review.
-- [ ] **P24.14 — The load test judges every window over the budget.** A first window over the p95 budget is not dropped from the pass decision because the machine was loaded (minor). Kaynak: P24 faz review.
+- [x] **P24.14 — The load test judges every window over the budget.** A first window over the p95 budget is not dropped from the pass decision because the machine was loaded (minor). Kaynak: P24 faz review.
 
 ### Kabul kriterleri
 - A selection over three accounts can be archived, deleted, moved, reported and undone, each message in its own account.

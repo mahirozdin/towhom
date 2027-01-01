@@ -1,6 +1,6 @@
 # Client performance benches
 
-> Last updated: 2026-12-30 — P26.08, P26.01, P25.08, P25.06, P24.03, P24.01, P22.03, P17.26, P17.02 (reference-device run is TODO P17.14)
+> Last updated: 2027-01-01 — P24.14, P26.08, P26.01, P25.08, P25.06, P24.03, P24.01, P22.03, P17.26, P17.02 (reference-device run is TODO P17.14)
 > Source: [performance budget](performance-budget.md) (blueprint §16.1), TODO P11.10/P11.11, E19 in the [acceptance matrix](../quality/acceptance-matrix.md) · Owner of: the client bench scenarios, their setup, the regression gate and its baseline, and the bench numbers measured on the development host
 
 **Question:** with 100,000 messages in the local store, how fast are the warm inbox list, opening a cached and an
@@ -157,9 +157,9 @@ NOT RUN: Firefox, WebKit, Electron, a phone and OPFS (MV-09, MV-10).
   (`e2e/actions-support.ts`) follows the same rule: an action over budget fails its scenario only when a fresh second
   run of the scenario is over budget too (`withSecondOpinion`); functional assertions fail at once. A spike can outlast both
   runs (50.0 and 91 ms beside the parallel lanes, at most 9 ms idle), so `verify:smoke` runs the scenario, tagged `@timing`,
-  after its lanes, just before these benches (P17.26). While the load average is above the number of processors, up to
-  five fresh runs are made and the first within the same 50 ms counts (P25 review r2: 51.2 and 104 ms at load average 40 on 24
-  processors; the same code passed 24 of 24 at 16 to 23).
+  after its lanes, just before these benches (P17.26). The first timed scenario of a run also waits before it measures until the
+  one-minute load average is at or below the number of processors, ten minutes at most and with a line per minute; after
+  that it measures anyway. Nothing is measured more often, and the run prints the load it measured at (`untilQuiet`, P24.14).
 - **Budget:** every run records each p95 against its [TARGET] budget (`overBudget` in `perf-<surface>.json`); it fails
   the run only with `PERF_ENFORCE_BUDGET=1`, i.e. on a reference device (TODO P17.14). The development host is not a
   reference device ([recording rules](performance-budget.md#benchmark-recording-rules)).
