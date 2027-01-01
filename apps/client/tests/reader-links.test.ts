@@ -97,13 +97,18 @@ describe('links in a plain text', () => {
     expect(deep.html).not.toContain('<a');
   });
 
+  // the processor time of this thread: on a machine that shares its processors a clock also counts the work of the others
   it('an endless text finishes in time, and only so many addresses become links', () => {
+    const spent = () => {
+      const { user, system } = process.threadCpuUsage();
+      return (user + system) / 1000;
+    };
     const size = MAX_HTML_BYTES - 10;
     for (const piece of ['a', '@', 'a@', 'a.', ')', 'https://', 'https://a.example/)', '.@a.', 'https://a/(((', "'", "a'", "a'@", "a'b@c.example"]) {
       const text = piece.repeat(Math.floor(size / piece.length));
-      const t0 = performance.now();
+      const t0 = spent();
       sanitizer.sanitize(text, { kind: 'text', links: true });
-      expect(performance.now() - t0, piece).toBeLessThan(3_000);
+      expect(spent() - t0, piece).toBeLessThan(3_000);
     }
     const many = sanitizer.sanitize('https://a.example/x '.repeat(MAX_TEXT_LINKS + 50), { kind: 'text', links: true });
     expect(parse(many.html).querySelectorAll('a')).toHaveLength(MAX_TEXT_LINKS);
