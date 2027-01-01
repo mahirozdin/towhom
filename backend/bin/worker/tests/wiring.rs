@@ -122,6 +122,7 @@ fn remote(id: &str, name: &str, role: FolderRole) -> RemoteFolder {
         provider_id: OpaqueId::new(id).unwrap(),
         name: name.to_owned(),
         path: None,
+        parent: None,
         role: Some(role),
         uidvalidity: None,
     }
@@ -6017,6 +6018,146 @@ async fn a_folder_renamed_between_two_lists_does_not_keep_its_old_path() {
     w.hint();
     w.cycle().await.unwrap();
     assert_eq!(stored().await, both("Vergi", new));
+}
+
+/// The three folders `(id, name, parent)` of a JMAP tree besides the account's own ones, without `missing`; the paths are
+/// those the JMAP adapter gives for exactly this list.
+fn tree(missing: &[&str], boxes: [(&str, &str, Option<&str>); 3]) -> Vec<RemoteFolder> {
+    let mut l = list_without(&[missing, &["projects"]].concat());
+    let listed: Vec<_> = boxes
+        .into_iter()
+        .filter(|(id, ..)| !missing.contains(id))
+        .collect();
+    for (id, name, parent) in &listed {
+        let mut path = vec![(*name).to_owned()];
+        let mut next = *parent;
+        let mut whole = true;
+        while let Some(up) = next {
+            let Some((_, n, p)) = listed.iter().find(|(i, ..)| *i == up) else {
+                whole = false;
+                break;
+            };
+            path.insert(0, (*n).to_owned());
+            next = *p;
+        }
+        l.push(RemoteFolder {
+            path: whole.then_some(path),
+            parent: parent.map(str::to_owned),
+            ..user_folder(id, name)
+        });
+    }
+    l
+}
+
+/// P24.12: a folder whose place the second list of a run does not tell takes the path of the first list only when nothing
+/// on the way to the root was renamed or moved between the two. Otherwise it has no path until the next list: with the
+/// old one it would stand in the shared row of another account's folder.
+#[tokio::test]
+async fn a_change_above_a_folder_between_two_lists_does_not_leave_it_its_old_path() {
+    let server = TestServer::shared().await.expect("test database");
+    let db = server.migrated_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let mut env = Env::new();
+    env.extra = vec![user_folder("projects", "Fatura")];
+    let mut w = with_projects(&db, &pool, &env).await;
+    let root = ("work", "\u{130}\u{15f}", None);
+    let mid = ("office", "Ofis", Some("work"));
+    let leaf = ("projects", "Fatura", Some("office"));
+    let old = ["\u{130}\u{15f}", "Ofis", "Fatura"];
+    let renamed = ("office", "B\u{fc}ro", Some("work"));
+    let stored = async |id: &str| -> (String, Option<Vec<String>>) {
+        sqlx::query_as(
+            "SELECT name, path FROM folders WHERE provider_id = $1 AND deleted_at IS NULL",
+        )
+        .bind(id)
+        .fetch_one(&db)
+        .await
+        .expect("folder")
+    };
+    let path = |p: &[&str]| Some(p.iter().map(|x| (*x).to_owned()).collect::<Vec<_>>());
+
+    // (what happened, the second list, whether the folder keeps its path)
+    let cases = [
+        (
+            "nothing, the root is missing",
+            tree(&["work"], [root, mid, leaf]),
+            true,
+        ),
+        (
+            "nothing, both above are missing",
+            tree(&["work", "office"], [root, mid, leaf]),
+            true,
+        ),
+        (
+            "nothing, the folder is missing",
+            tree(&["projects"], [root, mid, leaf]),
+            true,
+        ),
+        (
+            "parent renamed, the root is missing",
+            tree(&["work"], [root, renamed, leaf]),
+            false,
+        ),
+        (
+            "parent renamed, the folder is missing",
+            tree(&["projects"], [root, renamed, leaf]),
+            false,
+        ),
+        (
+            "root renamed, the parent is missing",
+            tree(
+                &["office"],
+                [("work", "\u{130}\u{15f}ler", None), mid, leaf],
+            ),
+            false,
+        ),
+        (
+            "parent moved under a folder that is not listed",
+            tree(&[], [root, ("office", "Ofis", Some("gone")), leaf]),
+            false,
+        ),
+        (
+            "the folder moved under one that is not listed",
+            tree(&[], [root, mid, ("projects", "Fatura", Some("gone"))]),
+            false,
+        ),
+    ];
+    for (what, second, keeps) in cases {
+        env.lists
+            .lock()
+            .unwrap()
+            .push_back(tree(&[], [root, mid, leaf]));
+        w.hint();
+        w.cycle().await.unwrap();
+        assert_eq!(stored("projects").await.1, path(&old), "{what}: before");
+        env.lists
+            .lock()
+            .unwrap()
+            .extend([tree(&["drafts"], [root, mid, leaf]), second]);
+        w.hint();
+        w.cycle().await.unwrap();
+        assert!(env.lists.lock().unwrap().is_empty(), "{what}: two lists");
+        let want = if keeps { path(&old) } else { None };
+        assert_eq!(
+            stored("projects").await,
+            ("Fatura".to_owned(), want),
+            "{what}"
+        );
+    }
+
+    // The next whole list fills the path.
+    env.lists
+        .lock()
+        .unwrap()
+        .push_back(tree(&[], [root, renamed, leaf]));
+    w.hint();
+    w.cycle().await.unwrap();
+    assert_eq!(
+        stored("projects").await.1,
+        path(&["\u{130}\u{15f}", "B\u{fc}ro", "Fatura"])
+    );
+    assert_eq!(events(&db, "folder.deleted").await, 0);
 }
 
 #[tokio::test]

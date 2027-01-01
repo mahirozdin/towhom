@@ -1827,4 +1827,13 @@ async fn a_listed_mailbox_carries_the_names_of_its_parents() {
         assert_eq!(path(id), None, "{id}");
     }
     assert_eq!(path("l64").map(|p| p.split('|').count()), Some(64));
+    // The parent is known also when the list lacks it (P24.12).
+    let parent = |id: &str| {
+        let m = listed.iter().find(|m| m.id.as_str() == id).expect("listed");
+        m.parent.as_deref()
+    };
+    assert_eq!(parent("f1"), Some("is"));
+    assert_eq!(parent("orphan"), Some("gone"));
+    assert_eq!(parent("is"), None);
+    assert_eq!(parent("ki"), None);
 }

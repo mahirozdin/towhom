@@ -80,6 +80,9 @@ pub struct RemoteFolder {
     pub name: String,
     /// The names from the root to the folder's own (P24.02); `None` = not known.
     pub path: Option<Vec<String>>,
+    /// The provider id of the folder above (JMAP), also when that one is not listed; `None` = a root, or an IMAP
+    /// mailbox, whose id holds its place.
+    pub parent: Option<String>,
     /// Role, when the provider reports one.
     pub role: Option<FolderRole>,
     /// IMAP UIDVALIDITY (JMAP: none).

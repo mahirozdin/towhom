@@ -68,6 +68,8 @@ pub struct ListedMailbox {
     /// The names from the root to this mailbox (P24.02); `None` when a parent is missing from the list, a name is
     /// empty, or there are more than [`MAX_LEVELS`] levels (a cycle).
     pub path: Option<Vec<String>>,
+    /// The `Mailbox` id of the parent, also when the list lacks it (P24.12).
+    pub parent: Option<String>,
     /// Role (`inbox`, `sent`, `drafts`, …), lower case.
     pub role: Option<String>,
 }
@@ -324,6 +326,7 @@ impl<R: Resolve> JmapAdapter<R> {
                 id,
                 name: m.name,
                 path,
+                parent: m.parent_id,
                 role,
             });
         }

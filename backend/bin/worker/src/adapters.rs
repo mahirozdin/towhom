@@ -68,6 +68,7 @@ impl<R: Resolve + 'static, L: LoginSource + 'static> MailboxAdapter for ImapAdap
                 provider_id: m.id,
                 name: m.name,
                 path: m.path,
+                parent: None,
                 uidvalidity: None,
             })
             .collect())
@@ -125,6 +126,7 @@ impl<R: Resolve + 'static> MailboxAdapter for JmapAdapter<R> {
                 provider_id: m.id,
                 name: m.name,
                 path: m.path,
+                parent: m.parent,
                 uidvalidity: None,
             })
             .collect())

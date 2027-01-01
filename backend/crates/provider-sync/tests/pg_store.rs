@@ -101,6 +101,7 @@ fn remote_folder(id: &str, name: &str, role: Option<FolderRole>, uv: Option<u32>
         provider_id: OpaqueId::new(id).expect("folder id"),
         name: name.to_owned(),
         path: None,
+        parent: None,
         role,
         uidvalidity: uv.and_then(NonZeroU32::new),
     }

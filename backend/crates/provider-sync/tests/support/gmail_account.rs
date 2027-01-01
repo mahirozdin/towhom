@@ -98,6 +98,7 @@ impl GmailAccount {
                 provider_id: m.id,
                 name: m.name,
                 path: m.path,
+                parent: None,
                 role: None,
                 uidvalidity: None,
             })
