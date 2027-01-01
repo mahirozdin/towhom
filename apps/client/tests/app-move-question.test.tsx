@@ -457,6 +457,21 @@ describe('a move to a folder, once (P26.06)', () => {
     }
   }, TIMEOUT);
 
+  it.each(['ticked', 'open'])('P26.24: a message of another mailbox is ticked when one from an alias opens, or ticked after it (%s first): the open one has its Move button', async (first) => {
+    const a = await start({ two: true, features: [], folders: [folder('in', 'INBOX', 'inbox'), folder('se', 'Sent', 'sent')], mails: [mail('m1', 1, 'Satis@firma.example'), mail('m2', 2)], prepare: (net) => net.routes?.unshift({
+      method: 'GET', path: /^\/v1\/accounts\/[^/]+\/sender-addresses/, answer: () => ({ declarable: true, addresses: [{ address: 'satis@firma.example', source: 'declared', status: 'verified', usable: true }] }),
+    }) });
+    await a.shown(row('m1'));
+    await a.shown(row('n1'));
+    for (const selector of first === 'ticked' ? ['[data-select="n1"]', row('m1')] : [row('m1'), '[data-select="n1"]']) await a.press(selector);
+    await a.shown(reading('m1'));
+    await a.shown('.reader-bar [data-action="move"]');
+    expect(a.el.querySelector<HTMLInputElement>('[data-select="n1"]')?.checked).toBe(true);
+    await a.press('.reader-bar [data-action="move"]');
+    await a.shown('[data-folder-target][data-role="sent"]');
+    expect(a.options()).toEqual(['Sent']);
+  }, TIMEOUT);
+
   it('18: a message without a sender or a subject says so in the card', async () => {
     const a = await start({ has: [F], mails: [mail('m1', 1), mail('m2', 2, '', { from: { name: '', address: '' }, subject: '' })] });
     await a.open('m2');

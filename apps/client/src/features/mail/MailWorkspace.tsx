@@ -1540,11 +1540,12 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
   /** P26.06: the list on screen when it is Primary or a folder of the user: only from there a move to a folder takes a row. */
   const placeList = searching || entry !== null ? null : inPrimary ? PRIMARY_PLACE : ownFolder?.folderId ?? null;
   const senderAliases = useMemo(() => (senders ? (accountId: string) => senders.list(accountId).then((l) => l.addresses.map((a) => a.address)) : undefined), [senders]);
-  const chosen = actions ? targets() : [];
-  const stuck = chosen.length > 0 && folders.some((f) => f.role === 'sent' && chosen.some((m) => m.accountId === f.accountId)) && moveTargets(chosen, folders).length === 0;
+  // P26.24: the bar over the list and the one of the open message each ask for theirs
+  const stuck = (actions ? [targets(), open && !open.remoteOnly ? [open] : []] : []).filter((of) => of.length > 0
+    && folders.some((f) => f.role === 'sent' && of.some((m) => m.accountId === f.accountId)) && moveTargets(of, folders).length === 0).flat();
   const moves = useFolderMoves({
     source: actions && own.movable ? userFolders ?? null : null, store, notices, own: own.list, folders, listed: placeList, version: `${refreshKey ?? ''} ${metaKey}`,
-    lasting: own.lasting, addresses, aliases: senderAliases, stuck: stuck ? chosen : undefined,
+    lasting: own.lasting, addresses, aliases: senderAliases, stuck,
     asking: moveAt === null ? null : moveAt === 'list' ? state.items.filter((m) => selected.has(m.messageId)) : open ? [open] : [],
   });
   /** A move to a folder of the user, or to Primary: as `act` the rows leave in this event, and everything else follows. */

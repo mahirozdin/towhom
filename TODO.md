@@ -1,7 +1,7 @@
 # ToWhom Master TODO — P0 → P27
 
 - **Plan sürümü:** 1.0 · **Baseline:** 2026-12-03 · **Kaynak blueprint:** v2.0 ([docs/blueprint/email-client-blueprint-v2.0.md](docs/blueprint/email-client-blueprint-v2.0.md))
-- **Genel durum:** P0–P9 under way, P11 started; manual items block P0, P2, P3; P20, P22 and P23 (live MVP round) have open tasks; P24 and P25 wait for the phase end; P26 (Primary) has review findings open, P27 comes next (status summary below).
+- **Genel durum:** P0–P9 under way, P11 started; manual items block P0, P2, P3; P20, P22 and P23 (live MVP round) have open tasks; P24, P25 and P26 wait for the phase end; P27 comes next (status summary below).
 
 > Structural keywords stay Turkish because the task tooling parses them; all else is English. Phases are an order, not a schedule.
 
@@ -39,7 +39,7 @@
 | P23 | IN_PROGRESS | Live MVP: live acceptance | P23.08 |
 | P24 | IN_PROGRESS | Folders: shared boxes, sidebar | — |
 | P25 | IN_PROGRESS | Folders: folders and filters | — |
-| P26 | IN_PROGRESS | Folders: Primary, strip, moving | P26.24 |
+| P26 | IN_PROGRESS | Folders: Primary, strip, moving | — |
 | P27 | NOT_STARTED | Folders: extras, Gmail tabs | P27.01 (⏸M25) |
 
 ## Sıradaki iş
@@ -777,7 +777,7 @@ Full specification per task: [p26-primary-strip-drag.md](docs/development/folder
 - [x] ⛓P26.20 **P26.21 — Nothing flickers, nothing waits.** A row that may go to a pinned folder waits up to 1 s; one press syncs; a hidden page sends the held move. [Spec](docs/development/folders/p26-walkthrough-fixes.md#p2621--nothing-flickers-nothing-waits). Kritik yol.
 - [x] **P26.22 — K2 is green after the P26 review.** `verify:smoke` passes: six tests of `workspace-visual.spec.ts` differ from their pictures; fix or renew them (blocker). Kaynak: P26 faz review.
 - [x] **P26.23 — The number of Primary holds back more than 200 arrivals.** It counts hidden messages beyond the 200 waiting ids. Kaynak: P26 faz review.
-- [ ] **P26.24 — Move shows for the open message while another account is ticked.** The aliases of its account are not read then. Kaynak: P26 faz review.
+- [x] **P26.24 — Move shows for the open message while another account is ticked.** The aliases of its account are not read then. Kaynak: P26 faz review.
 - [x] **P26.25 — The number of Primary never runs ahead of its new row.** A count that sees a message first rises before the list shows it. Kaynak: P26 faz review.
 - [x] **P26.26 — A waiting message does not hold the number of Primary still.** Another row appears, the number keeps the old total. Kaynak: P26 faz review.
 
