@@ -4,7 +4,7 @@
 // whole app and act() presses its real buttons: a design change that moves or renames what the guards read turns this test
 // red instead of showing or changing somebody's mail. Expected values: docs/development/live-mvp/p23-live-acceptance.md,
 // "First red tests" of P23.01c. All mail and addresses are synthetic.
-import { existsSync, mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -53,7 +53,8 @@ function readable(): string {
   return seen.join('\n');
 }
 
-/** The page of the driver over jsdom. `pictures`: what could be read when each screenshot was taken. */
+/** The page of the driver over jsdom. `pictures`: what can be read on each picture `take` kept. One that was thrown away, because something
+ *  changed while it was taken, is none of them: how often that happens depends on the machine. */
 function pageOf(app: MountedApp) {
   const pictures: string[] = [];
   const filled: string[] = [];
@@ -84,10 +85,7 @@ function pageOf(app: MountedApp) {
     waitForSelector: (selector: string, o?: { state?: string }) => there(selector, o?.state !== 'detached'),
     waitForTimeout: (ms: number) => step(() => new Promise((res) => setTimeout(res, ms))),
     frames: () => [null, ...document.querySelectorAll('iframe')].map((f) => ({ evaluate: async () => f?.srcdoc ?? '' })),
-    screenshot: vi.fn(async () => {
-      pictures.push(readable());
-      return Buffer.from('picture');
-    }),
+    screenshot: vi.fn(async () => Buffer.from(readable())),
   };
   return { page: page as unknown as LivePage, pictures, filled, screenshot: page.screenshot };
 }
@@ -115,7 +113,11 @@ async function start(mails: Mail[], over: Partial<Net> = {}, conversation: strin
   const actions = () => app.seen.filter((s) => s.method === 'POST' && s.path === '/v1/actions').map((s) => s.body as Record<string, unknown>);
   return { ...app, ...driver, box, shown, actions };
 }
-const take = (a: { page: LivePage }, name = 'picture') => shot(a.page, name, dir, OWN);
+const take = async (a: { page: LivePage; pictures: string[] }, name = 'picture') => {
+  const path = await shot(a.page, name, dir, OWN);
+  a.pictures.push(readFileSync(path, 'utf8'));
+  return path;
+};
 const PRIVATE = ['Zeynep', 'zeynep@', 'Fatura', 'Borcunuz', 'Özel klasör', OWNER, PEER];
 const nothingPrivate = (text: string | undefined) => {
   expect(text).toBeTruthy();
@@ -251,6 +253,34 @@ describe('shot', () => {
     expect(a.pictures[0]).not.toContain('live.peer');
   }, TIMEOUT);
 
+  it('counts only the picture it kept: a sync that ends while one is taken makes it take another', async () => {
+    const a = await start([ours('m-1', 30)]);
+    let end = (): void => undefined;
+    const held = new Promise<void>((res) => { end = res; });
+    a.net.routes?.unshift({ method: 'GET', path: `/v1/accounts/${ACC}/changes`, answer: async () => {
+      await held;
+      return a.box.feed.getAccountChanges({ accountId: ACC, cursor: 'cur.0.sig' });
+    } });
+    await step(() => a.c.online());
+    const foot = () => a.el.querySelector('.sync-foot')?.textContent;
+    await a.until(() => foot() === 'Syncing…');
+    const real = a.screenshot.getMockImplementation() as () => Promise<Buffer<ArrayBuffer>>;
+    a.screenshot.mockImplementationOnce(async () => {
+      const picture = await real();
+      end();
+      await a.until(() => foot() !== 'Syncing…');
+      return picture;
+    });
+    await take(a, 'first');
+    expect(a.screenshot).toHaveBeenCalledTimes(2);
+    await a.openSettings('accounts');
+    await a.settle();
+    await take(a, 'second');
+    expect(a.pictures).toHaveLength(2);
+    expect(a.pictures[0]).not.toContain('Syncing');
+    expect(a.pictures[1]).toContain('Mailboxes');
+  }, TIMEOUT);
+
   it('keeps no picture of something that changed while it was taken', async () => {
     const a = await start([ours('m-1', 30)]);
     const title = a.el.querySelector('#workspace-list-title') as HTMLElement;
@@ -267,8 +297,7 @@ describe('shot', () => {
       late.className = 'late';
       late.textContent = 'Zeynep yazdı';
       a.el.append(late);
-      a.pictures.push(readable());
-      return Buffer.from('picture');
+      return Buffer.from(readable());
     });
     await take(a, 'late'); // what appears later was never shown
     nothingPrivate(a.pictures.at(-1));

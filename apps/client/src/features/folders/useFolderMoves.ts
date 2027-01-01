@@ -4,7 +4,8 @@
 // by its button, with the next move, or when the mail screen goes. Its Undo is that of every mail action (`useMailNotices`).
 // P26.07: the panel asks about the next ones. A lasting answer completes the same operation, so one Undo takes back the move, both filters and
 // the pin; the panel then says what came of it. When something else let the move go before the answer, the answer is an operation of its own,
-// and the Undo takes back both. P26.21: a page that is hidden or closed lets the move go at once.
+// and the Undo takes back both. P26.21: a page that is hidden or closed lets the move go at once. A message that was moved before its headers
+// were there is asked about when they are.
 import { startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { canonicalAddress, sameSender } from '../../store/folderFilter';
 import type { MailSpot } from '../../store/folderMembers';
@@ -126,6 +127,7 @@ interface Decided {
 
 const NOWHERE: ReadonlyMap<string, MailSpot> = new Map();
 const nothing = () => undefined;
+const waitsForHeaders = (m: StoredMessage) => m.envelope === null && !m.envelopeMissing;
 const isIn = (at: MailSpot, target: string) => (target === PRIMARY ? at.primary : at.folders.includes(target));
 
 export function useFolderMoves(o: FolderMovesOptions): FolderMoves {
@@ -205,11 +207,33 @@ export function useFolderMoves(o: FolderMovesOptions): FolderMoves {
     if (gone) end();
   }, [gone, end]);
 
+  // Moved before its headers were there: nobody knows yet whom to ask about. The panel takes them over as they come, and asks once it has all.
+  const waiting = done === null ? '[]' : JSON.stringify(done.messages.filter(waitsForHeaders).map((m) => m.messageId));
+  const turn = done?.turn;
+  useEffect(() => {
+    const ids = JSON.parse(waiting) as string[];
+    if (ids.length === 0) return undefined;
+    let live = true;
+    void (async () => {
+      const come = new Map<string, StoredMessage>();
+      for (const id of ids) {
+        const m = await store.call('getMessage', id);
+        if (!live) return;
+        if (!m || waitsForHeaders(m)) break; // the next change of the mail asks again
+        come.set(id, m);
+      }
+      if (come.size > 0) setDone((d) => (d !== null && d.turn === turn ? { ...d, messages: d.messages.map((m) => come.get(m.messageId) ?? m) } : d));
+    })().catch(nothing);
+    return () => {
+      live = false;
+    };
+  }, [store, waiting, turn, version]);
+
   const { addresses } = o;
   const ownAddresses = useMemo(() => new Set([...(addresses?.values() ?? []), ...[...aliases.values()].flat()].flatMap((a) => canonicalAddress(a) ?? [])), [addresses, aliases]);
   const { lasting } = o;
   const ask = useMemo<MoveAsk | null>(() => {
-    if (!lasting || done === null || done.result !== null || own === null) return null;
+    if (!lasting || done === null || done.result !== null || own === null || done.messages.some(waitsForHeaders)) return null;
     const scene: MoveScene = { messages: done.messages, target: done.request.target, source: done.source, folders: own, own: ownAddresses, at: done.at };
     const choices = choicesOf(scene);
     return choices === null ? null : { scene, choices };

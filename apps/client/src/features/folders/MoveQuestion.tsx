@@ -63,7 +63,8 @@ export function MoveQuestion({ done, ask, store, version, closeAfterMs = 10_000,
   /** A lasting choice was looked at: the panel waits for the answer, however long it takes. */
   const [waits, setWaits] = useState(() => kept.has(done.turn));
   const { result } = done;
-  useLeaveAfter(panel, closeAfterMs > 0 && (result !== null || !waits || ask === null) ? closeAfterMs : null, `${done.turn} ${result !== null}`, onClose, true);
+  // a question that comes later, with the headers of the message, has its whole time
+  useLeaveAfter(panel, closeAfterMs > 0 && (result !== null || !waits || ask === null) ? closeAfterMs : null, `${done.turn} ${result !== null} ${ask !== null}`, onClose, true);
   useEffect(() => {
     const [at, el, pane] = [place.current, panel.current, place.current?.parentElement];
     if (!at || !el || !pane || typeof ResizeObserver === 'undefined') return undefined;

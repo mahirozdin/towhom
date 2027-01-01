@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { startBack } from '../src/design/back';
 import type { MailStoreCaller } from '../src/store/mailbox';
 import type { FolderOp } from '../src/store/userFolders';
-import { ACC, ACC2, type Mail, type Net, type SignInOptions, cleanUpApps, mailbox, openApp, settle, signedIn, unmount } from './app-support';
+import { ACC, ACC2, type Mail, type Net, type SignInOptions, cleanUpApps, leavingOnTime, mailbox, openApp, settle, signedIn, unmount } from './app-support';
 import { FakeFolderServer, filterOf, folderRoutes } from './folder-support';
 import { folder } from './store-support';
 
@@ -292,13 +292,16 @@ describe('the question on a phone (P26.09)', () => {
     await a.says('Moved to Faturalar');
     const panel = a.q(PANEL) as HTMLElement;
     const pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
-    await pass(8_000);
-    await act(async () => {
+    const touch = () => act(async () => {
       const once = panel.querySelector<HTMLElement>('input[value="once"]');
       for (const type of ['pointerover', 'pointerenter', 'pointerdown', 'pointerup', 'pointerleave']) once?.dispatchEvent(new PointerEvent(type, { bubbles: !/enter|leave/.test(type), pointerType: 'touch', pointerId: 9 }));
       for (const type of ['pointerenter', 'pointerleave']) panel.dispatchEvent(new PointerEvent(type, { pointerType: 'touch', pointerId: 9 }));
       once?.focus();
     });
+    leavingOnTime();
+    await touch();
+    await pass(8_000);
+    await touch();
     await pass(8_000);
     expect(a.q(PANEL)).toBe(panel);
     await pass(3_000);

@@ -23,6 +23,16 @@ import { account, memDb, message, wrapDb } from './store-support';
 import { type Step, cleanUpStep, endSteps, idleTurns, startSteps, step } from './act-support';
 import { FakeBackend } from './sync-support';
 
+// The panel after a move and the settled notices leave after 10 s of real time. Here they stay until they are closed: otherwise a test passes
+// or fails with the time the machine takes for its steps. A test about the leaving itself asks for the time (`leavingOnTime`).
+const leaves = vi.hoisted(() => ({ onTime: false }));
+vi.mock('../src/features/shell/useLeaveAfter', async (original) => {
+  const { useLeaveAfter } = await original<typeof import('../src/features/shell/useLeaveAfter')>();
+  return { useLeaveAfter: ((card, ms, ...rest) => useLeaveAfter(card, leaves.onTime ? ms : null, ...rest)) as typeof useLeaveAfter };
+});
+/** What leaves by itself does so after its time, in this test. */
+export const leavingOnTime = () => { leaves.onTime = true; };
+
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 export const PAGE = 'https://app.towhom.example';
@@ -355,6 +365,7 @@ export async function unmount(by: Step = step) {
 export function cleanUpApps() {
   beforeEach(() => {
     startSteps();
+    leaves.onTime = false;
     localStorage.clear();
     sessionStorage.clear();
     new ServerAddressStore(localStorage).save(parseServerAddress(SERVER));

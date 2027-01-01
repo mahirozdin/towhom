@@ -9,7 +9,7 @@ import { act } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { MailStoreCaller } from '../src/store/mailbox';
 import type { FolderOp } from '../src/store/userFolders';
-import { ACC, ACC2, type Mail, type Net, type SignInOptions, cleanUpApps, mailbox, openApp, settle, signedIn, unmount } from './app-support';
+import { ACC, ACC2, type Mail, type Net, type SignInOptions, cleanUpApps, leavingOnTime, mailbox, openApp, settle, signedIn, unmount } from './app-support';
 import { FakeFolderServer, filterOf, folderRoutes, operation, place, sendersOf } from './folder-support';
 import { folder } from './store-support';
 
@@ -351,6 +351,7 @@ describe('a move to a folder, once (P26.06)', () => {
     await a.says('Moved to Faturalar');
     const panel = a.q('.move-question') as HTMLElement;
     const pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+    leavingOnTime();
     await act(async () => void panel.dispatchEvent(new Event('pointerenter')));
     await pass(30_000);
     expect(a.q('.move-question')).toBe(panel);
@@ -862,11 +863,58 @@ describe('make it lasting (P26.07)', () => {
     await a.lists('m5', 'm4', 'm3', 'm2', 'm1');
   }, TIMEOUT);
 
+  it.each([['one open message', ['m2']], ['three ticked ones', ['m2', 'm3', 'm5']]])('moved before their headers were there (%s): the question comes with the headers, once they all are', async (_, ids) => {
+    const answers: (() => void)[] = [];
+    const a = await start({ has: [F], mails: [mail('m1', 1, S), mail('m2', 2, S), mail('m3', 3), mail('m4', 4, 'zeynep@posta.example'), mail('m5', 5, 'zeynep@posta.example')], prepare: (net) => net.routes?.unshift({
+      method: 'POST', path: `/v1/accounts/${ACC}/envelopes`, answer: (s) => new Promise((res) => { answers.push(() => res(a.box.envelopes(s))); }),
+    }) });
+    if (ids.length === 1) await a.open('m2');
+    else for (const id of ids) await a.press(`[data-select="${id}"]`);
+    await a.move('fat');
+    await a.says(ids.length === 1 ? 'Moved to Faturalar' : '3 messages moved to Faturalar');
+    await a.settle();
+    expect(a.q('.move-choices')).toBeNull(); // whose mail it is, nobody knows yet
+    await act(async () => answers.splice(0).forEach((go) => go()));
+    await a.shown('.move-choices');
+    expect(a.q(radio('senders'))?.closest('label')?.querySelector('b')?.textContent).toBe(ids.length === 1 ? 'Everything from this sender' : 'Everything from these 3 senders');
+    expect(a.q('.move-question-card')?.textContent).toContain(ids.length === 1 ? 'Kişi m2' : '3 messages from 3 senders');
+  }, TIMEOUT);
+
+  it('a question that comes 8 s after the move, with the headers, has its own 10 s', async () => {
+    const answers: (() => void)[] = [];
+    const a = await start({ has: [F], mails: five(), prepare: (net) => net.routes?.unshift({
+      method: 'POST', path: `/v1/accounts/${ACC}/envelopes`, answer: (s) => new Promise((res) => { answers.push(() => res(a.box.envelopes(s))); }),
+    }) });
+    await a.open('m4');
+    leavingOnTime();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+    const until = async (done: () => boolean) => {
+      for (let i = 0; i < 2000 && !done(); i++) await act(() => new Promise<void>((res) => { setImmediate(res); }));
+    };
+    const e = (key: string) => act(async () => void (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent('keydown', { key, code: key === 'v' ? 'KeyV' : '', bubbles: true, cancelable: true })));
+    await e('v');
+    await until(() => a.q('.menu-search input') !== null);
+    await a.type('.menu-search input', 'fat');
+    await e('Enter');
+    await until(() => a.title() !== null);
+    await pass(8000);
+    expect([a.title(), a.q('.move-choices')]).toEqual(['Moved to Faturalar', null]);
+    answers.splice(0).forEach((go) => go());
+    for (let i = 0; i < 20 && a.q('.move-choices') === null; i++) { await pass(50); await until(() => a.q('.move-choices') !== null); }
+    expect(a.q('.move-choices')).not.toBeNull();
+    await pass(8500);
+    expect(a.q('.move-choices')).not.toBeNull();
+    await pass(1600);
+    expect(a.q('.move-question')).toBeNull();
+  }, TIMEOUT);
+
   it('19: once a lasting choice was selected the panel waits, also after going back; then Done sends the move alone', async () => {
     const a = await start({ has: [F], mails: five() });
     await a.open('m4');
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'], shouldAdvanceTime: true });
     await a.move('fat');
+    leavingOnTime();
     await choose(a, 'senders');
     const pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
     await pass(300_000);
@@ -888,6 +936,7 @@ describe('make it lasting (P26.07)', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'], shouldAdvanceTime: true });
     await a.move('fat');
     await choose(a, 'senders');
+    leavingOnTime();
     await a.press('[data-action="move-apply"]');
     await reads(a, () => result(a), `4 messages moved. Mail from ${S} now goes to Faturalar.`);
     await act(async () => { await vi.advanceTimersByTimeAsync(11_000); });

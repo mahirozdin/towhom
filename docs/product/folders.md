@@ -102,6 +102,8 @@ The message moves at once. Then **one** panel asks about the next ones: at the l
   Drafts is offered only for drafts, and Sent only for mail the user wrote.
 - It offers no permanent choice when the target's filter already takes the sender, when the sender cannot be read or is one of the user's own addresses, and
   after a move to Primary when the source's filter does not take the sender.
+- **A message moved before its headers arrived** moves at once like any other. The question comes in the same panel once the headers of all moved messages are there, and has its whole 10 s from then.
+  If the panel ended before that, the answer is "Only this message".
 - After a move to Primary the only permanent choice is "Don't put this sender in {source} anymore".
 - **Several messages:** the senders are listed with a box each. The domain is offered only when all share one that is not public.
 - **Which place the next ones keep coming to:** the folder the message came from, if its filter takes the sender; else a pinned folder whose sender list takes all mail of the sender; else Primary. A folder that takes only some of it is not named.

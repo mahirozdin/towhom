@@ -1,6 +1,6 @@
 # Verification
 
-> Last updated: 2027-01-01 — P24.14, P26.12, P24.11, P25.09, P25.08, P25.07, P25.02, P24.08, P23.09, P23.04, P22.33, P23.05, P23.01, P22.26, P22.24, P20, P22.11, P22.09, P22.08, P17.37, P21.01, P20.13, P20.03, P17.26, P17.36, P17.35, P17.34, P17.31, P17.30, P16.29, P17.12, P16.23, P14.25, P17.03, P17.06, P17.05, P17.02, P17.01, P16.10, P14.12, P12.09, P16.01
+> Last updated: 2027-01-01 — P26, P24.14, P26.12, P24.11, P25.09, P25.08, P25.07, P25.02, P24.08, P23.09, P23.04, P22.33, P23.05, P23.01, P22.26, P22.24, P20, P22.11, P22.09, P22.08, P17.37, P21.01, P20.13, P20.03, P17.26, P17.36, P17.35, P17.34, P17.31, P17.30, P16.29, P17.12, P16.23, P14.25, P17.03, P17.06, P17.05, P17.02, P17.01, P16.10, P14.12, P12.09, P16.01
 > Source: project system ([ADR-0016](../adr/0016-project-system.md), [ADR-0018](../adr/0018-ci-self-hosted-manual-local-merge-gate.md)) · Owner of: verification layers K1–K4, the merge gate, the run test and the status of every machine-enforced gate
 
 A rule that only a document states is a wish; a gate enforces it. Every invariant in [AGENTS.md](../../AGENTS.md)
@@ -39,6 +39,8 @@ or a missing step script is a `FAIL`, never a skip.
   WebAssembly are counted, a finished test's `step` fails, and chunks load in `beforeAll`.
   Its waits (`until`, 15 s; 15 s for an `expect` of Playwright) are for a test that hangs. A fixture first waits until the
   device knows what it changes, and presses once: a press in a waiting loop starts the work anew each time.
+  The panel after a move and the settled notices do not leave by themselves there; a test about that asks for it with `leavingOnTime`
+  ([`app-support.tsx`](../../apps/client/tests/app-support.tsx)).
 - A Playwright file under `apps/client/e2e/` has no vitest test of its own: the task runs that spec with Playwright.
 - **Rust tests** (P17.26): [`rust_tests.py`](../../infra/scripts/rust_tests.py) builds with `cargo test --no-run`, then
   runs every test binary and the doctests, 8 at a time (`TOWHOM_TEST_JOBS`). Suites that assert tight times
