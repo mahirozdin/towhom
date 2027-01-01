@@ -25,20 +25,24 @@ export interface FolderChangesProps {
   onClose(): void;
 }
 
+type Trouble = 'offline' | 'failed';
 interface Pages {
   readonly items: readonly FolderHistoryItem[];
   readonly next: string | undefined;
-  readonly problem: 'offline' | 'failed' | null;
+  /** Why the newest ones could not be read. */
+  readonly problem: Trouble | null;
+  /** Why the page after the last row could not; it ends when that page comes (P25.14), the other one does not. */
+  readonly olderProblem: Trouble | null;
   readonly read: boolean;
 }
 
-const troubleOf = (e: unknown) => (e instanceof UnansweredError ? 'offline' as const : 'failed' as const);
+const troubleOf = (e: unknown): Trouble => (e instanceof UnansweredError ? 'offline' : 'failed');
 
 export function FolderChanges({ folder, history, days, said, onUndo, onClose }: FolderChangesProps) {
   const t = useT();
   const locale = useLocale();
   const { folderId, revision } = folder;
-  const [{ items, next, problem, read }, setPages] = useState<Pages>({ items: [], next: undefined, problem: null, read: false });
+  const [{ items, next, problem, olderProblem, read }, setPages] = useState<Pages>({ items: [], next: undefined, problem: null, olderProblem: null, read: false });
   const [busy, setBusy] = useState<string | null>(null);
   const turns = useRef(0);
   const list = useRef<HTMLUListElement>(null);
@@ -63,7 +67,7 @@ export function FolderChanges({ folder, history, days, said, onUndo, onClose }: 
     for (const id of known) met.current.add(id);
     setPages((p) => {
       const others = after === undefined ? [] : p.items.filter((o) => !known.has(o.operation_id));
-      return { items: [...found, ...others], next: others.length > 0 ? p.next : after, problem: null, read: true };
+      return { items: [...found, ...others], next: others.length > 0 ? p.next : after, problem: null, olderProblem: null, read: true };
     });
   }, [history, folderId]);
   /** The page after the last row. It does not end a reading of the newest ones; an answer whose place has gone does not count. */
@@ -71,9 +75,9 @@ export function FolderChanges({ folder, history, days, said, onUndo, onClose }: 
     try {
       const page = await history(folderId, cursor);
       for (const o of page.operations) met.current.add(o.operation_id);
-      setPages((p) => (p.next === cursor ? { ...p, items: [...p.items, ...page.operations], next: page.next_cursor } : p));
+      setPages((p) => (p.next === cursor ? { ...p, items: [...p.items, ...page.operations], next: page.next_cursor, olderProblem: null } : p));
     } catch (e) {
-      setPages((p) => (p.next === cursor ? { ...p, problem: troubleOf(e) } : p));
+      setPages((p) => (p.next === cursor ? { ...p, olderProblem: troubleOf(e) } : p));
     }
   };
   // another device changed the folder, or this one did: the first page is read again
@@ -92,7 +96,7 @@ export function FolderChanges({ folder, history, days, said, onUndo, onClose }: 
     if (row instanceof HTMLElement) row.focus(); // its button goes
   };
   const when = new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' });
-  const trouble = unsent ? 'offline' : problem;
+  const trouble = unsent ? 'offline' : problem ?? olderProblem;
   return (
     <Dialog wide title={t('folders.changes.title', { folder: folder.name })} className="folder-changes" described={false} onClose={onClose}
       actions={<button type="button" className="btn btn-secondary" data-autofocus="" data-action="changes-close" onClick={onClose}>{t('folders.close')}</button>}>

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // SPDX-License-Identifier: AGPL-3.0-only
 // P25.13: the list of changes of a folder while other devices go on changing it. Whatever was loaded and however much came since,
-// scrolling back by "older" meets every change once, the newest first. Over a server that pages as the real one does (50 a page).
+// scrolling back by "older" meets every change once, the newest first. P25.14: a page that came ends the failure of the one before. Over a server that pages as the real one does (50 a page).
 import { act, StrictMode } from 'react';
 import { type Root, createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -153,5 +153,48 @@ describe('the list of changes, read again', () => {
     d.s.broken = false;
     await d.press('changes-again');
     expect([d.q('.notice'), d.rows()]).toEqual([null, ids(180, 71)]);
+  });
+
+  // P25.14
+  describe('an older page that came after one that failed', () => {
+    /** "Older" twice before the first answer: one request fails, the other brings the page. */
+    const twice = async () => {
+      const d = await open(170);
+      d.s.hold = true;
+      d.s.broken = true;
+      await d.press('changes-older');
+      d.s.broken = false;
+      await d.press('changes-older');
+      d.s.hold = false;
+      return d;
+    };
+    it('ends the failure, and the next page can be asked for', async () => {
+      const d = await twice();
+      await d.answer(0);
+      expect([d.q('.notice') !== null, d.rows()]).toEqual([true, ids(170, 121)]);
+      await d.answer(1);
+      expect([d.q('.notice'), d.rows()]).toEqual([null, ids(170, 71)]);
+      await d.toTheEnd();
+      expect(d.rows()).toEqual(ids(170, 1));
+    });
+    it('the failure comes last: it does not count', async () => {
+      const d = await twice();
+      await d.answer(1);
+      await d.answer(0);
+      expect([d.q('.notice'), d.rows()]).toEqual([null, ids(170, 71)]);
+    });
+    it.each([[[0, 1, 2]], [[1, 0, 2]], [[2, 0, 1]], [[0, 2, 1]]])('says nothing about the newest ones, which failed too: answers %j', async (order) => {
+      const d = await twice();
+      d.s.hold = true;
+      d.s.broken = true;
+      await d.others(3);
+      for (const n of order) await d.answer(n);
+      expect([d.q('.notice') !== null, d.rows()]).toEqual([true, ids(170, 71)]);
+      d.s.hold = d.s.broken = false;
+      await d.press('changes-again');
+      expect([d.q('.notice'), d.rows()]).toEqual([null, ids(173, 71)]);
+      await d.toTheEnd();
+      expect(d.rows()).toEqual(ids(173, 1));
+    });
   });
 });

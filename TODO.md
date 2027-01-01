@@ -38,7 +38,7 @@
 | P22 | IN_PROGRESS | Live MVP: design, direction B | P22.27 |
 | P23 | IN_PROGRESS | Live MVP: live acceptance | P23.08 |
 | P24 | IN_PROGRESS | Folders: shared boxes, sidebar | — |
-| P25 | IN_PROGRESS | Folders: folders and filters | P25.14, P25.15 |
+| P25 | IN_PROGRESS | Folders: folders and filters | P25.15 |
 | P26 | IN_PROGRESS | Folders: Primary, strip, moving | P26.23, P26.24, P26.25 |
 | P27 | NOT_STARTED | Folders: extras, Gmail tabs | P27.01 (⏸M25) |
 
@@ -730,7 +730,7 @@ Full specification per task: [p25-folders-and-filters.md](docs/development/folde
 - [x] **P25.11 — A removed sender is not taken as moved.** The same address on a new card does not keep the removed entry's mail. Same function as P25.10, other direction: `moved` compares addresses, so a sender typed anew keeps an entry that was removed. Kaynak: P25 faz review.
 - [x] **P25.12 — Provider folder names merge as before P25.** Names that differ by U+0085 stay two rows. Kaynak: P25 faz review.
 - [x] **P25.13 — A refreshed history skips no change.** Older pages stay reachable after many new changes from another device. Kaynak: P25 faz review.
-- [ ] **P25.14 — A successful history page clears the earlier failure.** A repeated "older" that succeeds after a failed one leaves the error and hides the next page. Kaynak: P25 faz review.
+- [x] **P25.14 — A successful history page clears the earlier failure.** A repeated "older" that succeeds after a failed one leaves the error and hides the next page. Kaynak: P25 faz review.
 - [ ] **P25.15 — A merged sender list keeps who owns an ended sender.** After a conflict answer joins two lists into one row, removing the new sender also drops the ended one. Kaynak: P25 faz review.
 
 ### Kabul kriterleri
