@@ -301,6 +301,8 @@ function withOptimistic(state: PagerState, layer: ReadonlyMap<string, Optimistic
   return { ...state, items };
 }
 
+const unreadIn = (rows: readonly StoredMessage[]) => rows.filter((m) => !m.flags.seen).length;
+
 // An action's urgent update (the optimistic layer: rows leave, flags flip) must stay within the ≤ 50 ms feedback
 // budget, so the panes it does not change skip that render: the mailbox tree and the open
 // message's reader re-render only when their own props change (their callbacks are stable).
@@ -636,8 +638,6 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
   const inPrimary = current.kind === 'view' && current.view === 'primary';
   // P26.21: new mail that a pinned folder can still take waits for its headers, in the list and in the number
   const { state: pagerState, held: heldMail, unread: heldNumber, counted: countedHeld, waits: rowsWait } = useHeldRows(pager, inPrimary, active, own.list);
-  const tree = useMemo(() => (heldNumber === null || !wholeTree.views.some((v) => v.view === 'primary' && v.count !== heldNumber) ? wholeTree
-    : { ...wholeTree, views: wholeTree.views.map((v) => (v.view === 'primary' ? { ...v, count: heldNumber } : v)) }), [wholeTree, heldNumber]);
   /** The list in the list pane that is not made of received mail; null = the selected view or folder (P22.03). */
   const [chosenEntry, setEntry] = useState<ListEntry | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -682,6 +682,11 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
   }, [hiddenKey]);
   const optimistic = useMemo(() => withOptimistic(listState, layer), [listState, layer]);
   const shown = rem.visible(optimistic.items);
+  // what the user did with the rows of Primary is in its number with the rows, before the list is read again
+  const ownUnread = heldNumber === null ? null
+    : Math.max(0, heldNumber - unreadIn(pagerState.items) + unreadIn(rem.visible((searching ? withOptimistic(pagerState, layer) : optimistic).items)));
+  const tree = useMemo(() => (ownUnread === null || !wholeTree.views.some((v) => v.view === 'primary' && v.count !== ownUnread) ? wholeTree
+    : { ...wholeTree, views: wholeTree.views.map((v) => (v.view === 'primary' ? { ...v, count: ownUnread } : v)) }), [wholeTree, ownUnread]);
   // Snoozed mail left the selection with its rows: a tick that came back hours later would be what the next key acts on (P22.44).
   const asleep = selected.size === 0 || shown.length === optimistic.items.length ? []
     : optimistic.items.filter((m) => selected.has(m.messageId) && !shown.includes(m)).map((m) => m.messageId);

@@ -394,4 +394,25 @@ describe('new mail that a pinned folder can still take (P26.21)', () => {
     a.stop();
     expect(a.lists()).toEqual(['m3,m2,m1']);
   }, TIMEOUT);
+
+  // P26 close review: the count is read at once after an action, the list may answer much later
+  it.each([['archive', 'm3,m1'], ['read', 'm3,m2,m1']])('the number follows what the user did with the rows, not the next answer of the list: %s', async (action, rows) => {
+    const a = await primary({ has: [] });
+    await a.press('.inbox-select[data-select="m2"]');
+    await a.shown('.mail-list .mail-actions [data-action="archive"]:not([aria-disabled])');
+    const wait = gate();
+    const list = LocalStore.prototype.listInbox;
+    vi.spyOn(LocalStore.prototype, 'listInbox').mockImplementation(async function (this: LocalStore, q) {
+      await wait.opened;
+      return list.call(this, q);
+    });
+    await a.press(`.mail-list .mail-actions [data-action="${action}"]`);
+    await a.until(() => a.number() === '2');
+    expect([a.rows().join(), a.number()]).toEqual([rows, '2']);
+    a.states.length = 0;
+    await act(async () => wait.open());
+    await a.wait(300);
+    a.stop();
+    expect([a.rows().join(), a.number(), a.states.filter((x) => !x.number.startsWith('2'))]).toEqual([rows, '2', []]);
+  }, TIMEOUT);
 });
