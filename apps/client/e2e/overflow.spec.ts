@@ -153,8 +153,9 @@ for (const [what, locale, dir, textScale] of [['EN', 'en-GB', 'ltr', 1], ['TR', 
     const all = ['primary', ...EIGHT_FOLDERS().map((f) => f.folder_id)];
     const shown = () => page.locator('.strip-items > li:not([hidden]) > button').evaluateAll((x) => x.map((b) => (b as HTMLElement).dataset['strip'] ?? ''));
     // the strip measures its items a moment after a resize or a new number: read before, the row is the one of the last width
+    // on a phone the same observer scrolls the open item into view, before the frame is drawn
     const laidOut = () => page.evaluate(async () => {
-      const row = () => [...document.querySelectorAll<HTMLElement>('.strip-items > li')].map((x) => (x.hidden ? '-' : '+')).join('');
+      const row = () => [...document.querySelectorAll<HTMLElement>('.strip-items > li')].map((x) => (x.hidden ? '-' : '+')).join('') + String(document.querySelector('.strip-items')?.scrollLeft);
       for (let was = '', same = 0; same < 5;) {
         await new Promise((done) => { requestAnimationFrame(() => setTimeout(done)); });
         const now = row();
@@ -208,6 +209,7 @@ for (const [what, locale, dir, textScale] of [['EN', 'en-GB', 'ltr', 1], ['TR', 
     for (const width of [390, 360]) {
       await page.setViewportSize({ width, height: 844 });
       await expect(page.locator('.folder-strip[data-phone]')).toBeVisible();
+      await laidOut();
       expect(await shown(), `${width}`).toEqual(all);
       await expect(page.locator('[data-action="strip-more"]')).toHaveCount(0);
       const within = async (id: string) => {
