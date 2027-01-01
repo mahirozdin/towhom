@@ -34,7 +34,7 @@ async function start(o: SignInOptions & { features?: string[]; has?: FolderOp[];
   const server = new FakeFolderServer();
   for (const op of o.has ?? []) server.other(op);
   folderRoutes(net, server);
-  mailbox(net, ACC, { folders: [folder('in', 'INBOX', 'inbox'), folder('ju', 'Spam', 'junk')], mails: o.mails ?? [mail('m1', 1)] });
+  mailbox(net, ACC, { folders: [folder('in', 'INBOX', 'inbox'), folder('ju', 'Spam', 'junk'), folder('ar', 'Arşiv', 'archive')], mails: o.mails ?? [mail('m1', 1)] });
   const b = await openApp(net, o);
   const q = <T extends HTMLElement = HTMLElement>(selector: string) => b.el.querySelector<T>(selector);
   const app = {
@@ -352,6 +352,18 @@ describe('new mail that a pinned folder can still take (P26.21)', () => {
     const numbers = a.states.map((x) => parseInt(x.number, 10));
     expect(numbers.at(-1)).toBe(99); // "99+"
     expect(numbers).toEqual([...numbers].sort((x, y) => x - y));
+  }, TIMEOUT);
+
+  it('P26 close review: a thousand newer messages outside Primary: a held row is not in the number', async () => {
+    const junk = Array.from({ length: 1001 }, (_, i) => ({ ...mail(`j${i}`, 1, NEW), folders: ['ju'], receivedAt: new Date(Date.UTC(2026, 11, 21, 10, 0, i)).toISOString().replace('.000Z', 'Z') }));
+    const a = await primary({ mails: [mail('m1', 1, NEW), mail('m2', 2, NEW), mail('m3', 3, NEW), ...junk] });
+    await a.arrive(mail('n1', 30));
+    await a.wait(400);
+    a.headers.open();
+    await a.until(() => a.q('.tree-item[data-user-folder="A"] .tree-count')?.textContent === '1');
+    await a.wait(1200);
+    a.stop();
+    expect([a.lists(), a.numbers()]).toEqual([['m3,m2,m1'], ['3']]);
   }, TIMEOUT);
 
   it('P26.25: the count sees new mail before the list does: the number waits for the row', async () => {

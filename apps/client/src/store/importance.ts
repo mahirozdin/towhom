@@ -235,7 +235,7 @@ export interface Arrival {
 export interface Arrivals {
   /** All of it that came at `from` or later, in any order. */
   readonly mail: readonly Arrival[];
-  /** The time `ARRIVALS_NEAR` messages down; null = there are not so many, and `mail` is all. */
+  /** The time `ARRIVALS_NEAR` of them down; null = there are not so many, and `mail` is all. */
   readonly from: string | null;
   /** The mailboxes that know which messages they have: only what comes into these is new mail. None while this device fills. */
   readonly live: readonly string[];

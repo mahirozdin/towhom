@@ -120,6 +120,7 @@ baseline was recorded again. 2026-12-30, development host, all four surfaces in 
 - **`boxCounts` is recorded without a verdict.** The number of Primary is one more pass over the unread mail: compared with the tables above, about 30 to 55 ms on Chromium. All numbers of the sidebar were over their goal of 300 ms before and are about
   80 to 125 ms further from it now, by the same comparison of two runs.
 - **The names of the newest mail in the count (P26.23) cost nothing that can be measured:** Chromium, the same corpus, 2027-01-01, load average 3.5 to 16: `boxCounts` 535 ms without and 527 ms with them (median of 20 in turn, measured by hand); `primary` 17.2 / 19.4 ms, and the gate is green.
+  Since the names go as far down as 1,000 of Primary itself (P26 close review, same day): a store of 100,000 messages in Node, 30 % in Primary, median of 12: 218 ms with and 191 ms without them when 5 are unread, 366 and 354 ms when all are; the gate on Chromium is green, `primary` 17.2 / 19.7 ms.
 - **NOT RUN:** a phone and Safari (MV-09, MV-10), OPFS, and 99 % of the mail in pinned folders (the trial in [ADR-0037](../adr/0037-user-folders-and-filters.md#where-membership-is-computed)).
 
 ### The preview of a filter (P25.08)

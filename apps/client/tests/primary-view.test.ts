@@ -351,6 +351,24 @@ describe('what can still leave Primary (P26.21)', () => {
     expect([primaryUnread, arrivals?.mail.length, arrivals?.from]).toEqual([1003, 1001, iso(2)]);
   });
 
+  it('P26 close review: the newest mail of Primary, however much newer mail lies elsewhere', async () => {
+    const d = await mailboxes(own('A', filterOf(S), 1, 1));
+    await mail(d, { m: { from: M }, n: { from: null } });
+    const sent = Array.from({ length: 1001 }, (_, i) => message(`s${i}`, iso(10 + i), ['b-se']));
+    await d.store.upsertMessages('b', sent);
+    await d.store.putEnvelopes(sent.map((m) => letter(m.message_id, M)));
+    const { arrivals, primaryUnread } = await d.store.boxCounts(undefined, undefined, undefined, true);
+    expect(arrivals?.mail.map((m) => [m.messageId, m.waits]).sort()).toEqual([['m', false], ['n', true]]);
+    expect([primaryUnread, arrivals?.from, arrivals?.live]).toEqual([2, null, ['a', 'b']]);
+  });
+
+  it('P26 close review: many of the same second at the end of the newest ones are all named', async () => {
+    const d = await mailboxes();
+    await d.store.upsertMessages('a', Array.from({ length: 1010 }, (_, i) => message(`m${i}`, iso(i < 20 ? 0 : i), ['a-in'])));
+    const { arrivals, primaryUnread } = await d.store.boxCounts(undefined, undefined, undefined, true);
+    expect([primaryUnread, arrivals?.mail.length, arrivals?.from]).toEqual([1010, 1010, iso(0)]);
+  });
+
   it('a device that still fills has no new mail: more than 1,000 messages without headers', async () => {
     const d = await mailboxes();
     const all = Array.from({ length: 1001 }, (_, i) => message(`m${i}`, iso(i), ['a-in']));

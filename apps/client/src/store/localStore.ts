@@ -1095,7 +1095,10 @@ export class LocalStore {
           FROM ${MSG_FROM} WHERE ${where}) c`, [missedSince, ...(on ? screenerWaitingBind(since) : []), ...bind]);
       const allMail = allMailFolders(this.db);
       const primary = inboxWhere(snoozed ? { snoozed } : {}, 'primary', since);
-      const boxes = [...(['archive', 'junk', 'trash'] as const).map((view) => inboxWhere({}, view, null, allMail)), primary];
+      const near = arrivals ? this.readArrivals(primary) : null;
+      // all of its unread mail is named: no second walk for their number
+      const named = near?.from === null ? near.mail.filter((m) => m.unread).length : null;
+      const boxes = [...(['archive', 'junk', 'trash'] as const).map((view) => inboxWhere({}, view, null, allMail)), ...(named === null ? [primary] : [])];
       const [shared] = this.db.selectArrays(`SELECT ${boxes.map((b) =>
         `(SELECT count(*) FROM ${MSG_FROM} WHERE coalesce(o.seen, m.seen) = 0 AND ${b.where})`).join(', ')}`, boxes.flatMap((b) => b.bind));
       const n = (i: number) => Number(r?.[i] ?? 0);
@@ -1103,25 +1106,27 @@ export class LocalStore {
       return {
         importantUnread: n(0), review: n(1),
         ...(on ? { screener: n(6) } : {}),
-        actionRequired: n(2), awaitingReply: n(3), possiblyMissed: n(4), allUnread: n(5), primaryUnread: Number(shared?.[3] ?? 0),
+        actionRequired: n(2), awaitingReply: n(3), possiblyMissed: n(4), allUnread: n(5), primaryUnread: named ?? Number(shared?.[3] ?? 0),
         archiveUnread: Number(shared?.[0] ?? 0), junkUnread: Number(shared?.[1] ?? 0), trashUnread: Number(shared?.[2] ?? 0),
         categories: categorized
           ? Object.fromEntries(SMART_CATEGORIES.map((c, i) => [c, n(8 + i)])) as Record<SmartCategory, number>
           : null,
-        ...(arrivals ? { arrivals: this.readArrivals(primary) } : {}),
+        ...(near ? { arrivals: near } : {}),
       };
     });
   }
 
-  /** `primary`: the clause of its list. Of the newest mail only, so it costs the same in a mailbox of any size. */
+  /** `primary`: the clause of its list. However much newer mail lies outside Primary, the newest of Primary are named. */
   private readArrivals(primary: ReturnType<typeof inboxWhere>): Arrivals {
-    const end = this.db.selectValue(`SELECT received_at FROM messages ORDER BY received_at DESC, message_id DESC LIMIT 1 OFFSET ${ARRIVALS_NEAR}`);
-    const from = end === undefined || end === null ? null : String(end);
     const unread = 'coalesce(o.seen, m.seen) = 0';
     const loading = 'm.envelope IS NULL AND m.envelope_state = 0';
-    const mail = this.db.selectArrays(`SELECT m.message_id, m.account_id, m.received_at, m.size, ${loading} AND NOT ${PLACED}, ${unread}
+    const named = (time: string, bind: SqlValue[], end = '') => this.db.selectArrays(`SELECT m.message_id, m.account_id, m.received_at, m.size, ${loading} AND NOT ${PLACED}, ${unread}
       FROM messages m INDEXED BY messages_received_idx LEFT JOIN message_overlay o ON o.message = m.id
-      WHERE m.received_at >= ? AND (${unread} OR (${loading})) AND ${primary.where}`, [from ?? '', ...primary.bind]);
+      WHERE ${time} AND (${unread} OR (${loading})) AND ${primary.where} ${end}`, [...bind, ...primary.bind]);
+    let mail = named('1', [], `ORDER BY m.received_at DESC, m.message_id DESC LIMIT ${ARRIVALS_NEAR + 1}`);
+    const from = mail.length > ARRIVALS_NEAR ? String(mail.at(-1)?.[2]) : null;
+    // all that came at that second
+    if (from !== null) mail = [...mail.filter((m) => String(m[2]) !== from), ...named('m.received_at = ?', [from])];
     const missing = Number(this.db.selectValue(`SELECT count(*) FROM (SELECT 1 FROM messages INDEXED BY messages_unindexed_idx
       WHERE envelope IS NULL AND envelope_state = 0 LIMIT ${FILL_FROM + 1})`));
     return {
