@@ -16,7 +16,12 @@
       },
       {
         "id": "GHSA-p9q2-3w37-w9wr",
-        "reason": "npm minimatch 11.0.11, dev-only via eslint, typescript-eslint and glob (rimraf of @capacitor/cli). The fix (11.0.25, 2026-12-25) is under the seven days a new npm release waits here. The advisory is CPU time for a hostile glob pattern; the only patterns are those of this repository's own lint configuration and scripts, and nothing from it ships in the client or the mobile binaries. Review: from 2027-01-02 update the lockfile to minimatch 11.0.25 or later and remove this entry.",
+        "reason": "npm minimatch 11.0.23, dev-only via eslint, typescript-eslint and glob (rimraf of @capacitor/cli). The fix (11.0.25, 2026-12-25) is under the seven days a new npm release waits here. The advisory is CPU time for a hostile glob pattern; the only patterns are those of this repository's own lint configuration and scripts, and nothing from it ships in the client or the mobile binaries. Review: from 2027-01-02 update the lockfile to minimatch 11.0.25 or later and remove this entry.",
+        "until": "2027-01-09"
+      },
+      {
+        "id": "GHSA-w4g8-mp59-hhc3",
+        "reason": "npm glob 15.0.12, dev-only via @capacitor/cli 9.2.0 > rimraf 6.1.6. The fix (15.0.14, 2026-12-25T21:52Z) is under the seven days a new npm release waits here. The advisory is a custom childrenIgnored() exclusion that a literal path prefix in a pattern walks past; the CLI deletes the fixed folders of this repository's own generated native projects through rimraf and gives no exclusion and no pattern of somebody else, and nothing from it ships in the client or the mobile binaries. Review: from 2027-01-02 update the lockfile to glob 15.0.14 or later and remove this entry.",
         "until": "2027-01-09"
       },
       {
