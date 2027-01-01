@@ -5,7 +5,8 @@
 // "Also apply to earlier mail" off: before T the filter says what it said, from T on what stands here (P25.01 "Dates"): a new
 // entry starts at T, one that is gone or changed ends there. An entry that had ended before goes for good when it is removed; when it
 // is changed it stays, because it says nothing about new mail. A sender of a list has no ID, so its row remembers it (`held`):
-// the same address typed anew does not bring a removed entry back (P25.11).
+// the same address typed anew does not bring a removed entry back (P25.11), and removing that one does not take away an entry the row
+// has from before (`had`, P25.15).
 // No clock: the times come from the caller.
 import { newDraftId } from '../../composer/draftId';
 import { allRecipients } from '../../composer/recipients';
@@ -31,8 +32,10 @@ export interface DraftRow {
   /** The ID of a row under "Except". */
   readonly id: string;
   readonly window: Window;
-  /** Senders of a saved list that this row stood for and whose value was not removed: changed while the row or its card stands. */
+  /** Senders of a saved list that this row stands for by a value of its own. They go with that value. */
   readonly held?: readonly SenderEntry[];
+  /** Those it stood for before it, or a row of its card, asked for something else. They go with the row or its card, never with a value. */
+  readonly had?: readonly SenderEntry[];
 }
 /** Rows joined by "and". */
 export interface DraftCard {
@@ -102,35 +105,47 @@ export function draftOf(definition: FolderDefinition, base: FolderDefinition = d
   };
 }
 
-const withHeld = (r: DraftRow, more: readonly SenderEntry[] = []): DraftRow => (more.length === 0 ? r : { ...r, held: [...(r.held ?? []), ...more.filter((e) => !r.held?.includes(e))] });
-const heldOf = (rows: readonly DraftRow[]) => rows.flatMap((r) => r.held ?? []);
-/** Senders the first row of a card stands for as well. */
-const holding = (c: DraftCard, more: readonly SenderEntry[]): DraftCard => ({ ...c, rows: c.rows.map((r, i) => (i === 0 ? withHeld(r, more) : r)) });
+const heldOf = (rows: readonly DraftRow[]) => rows.flatMap((r) => [...(r.held ?? []), ...(r.had ?? [])]);
+const withHad = (r: DraftRow, more: readonly SenderEntry[]): DraftRow => (more.length === 0 ? r : { ...r, had: [...(r.had ?? []), ...more.filter((e) => !r.had?.includes(e))] });
+/** Senders the first row of a card stands for as well, whatever its values are. */
+const holding = (c: DraftCard, more: readonly SenderEntry[]): DraftCard => ({ ...c, rows: c.rows.map((r, i) => (i === 0 ? withHad(r, more) : r)) });
 
-/** The draft with another definition in its place. Every condition goes on standing for the senders it stood for: it is found by its ID or, for those of a list, in the list, never by an address that another condition has too. */
+/** The draft with another definition in its place. Every condition goes on standing for the senders it stood for: it is found by its ID or, for those of a list, in the list, never by an address that another condition has too. Lists that become one row keep which of them a value stood for, and which the row had before (P25.15). */
 export function redraft(d: FilterDraft, definition: FolderDefinition): FilterDraft {
   const next = draftOf(definition, d.base);
   const names = (list: readonly SenderEntry[], e: SenderEntry) => list.some((o) => sameSender(o, e) && overlaps(o, e));
   // of a list: not those the other definition took out
-  const inList = (was: readonly DraftRow[], now: readonly SenderEntry[]) => heldOf(was).filter((e) => names(now, e) || !was.some((r) => names(r.senders, e)));
+  const inList = (r: DraftRow, was: readonly DraftRow[]): DraftRow => ({
+    ...r, held: was.flatMap((o) => (o.held ?? []).filter((e) => names(r.senders, e) || !names(o.senders, e))), had: was.flatMap((o) => o.had ?? []),
+  });
   const listed = d.cards.filter(isList).flatMap((c) => c.rows);
   const known = new Set(d.cards.map((c) => c.id));
-  const held = new Map<string, SenderEntry[]>();
+  let cards = next.cards.map((c): DraftCard => ({ ...c, rows: c.rows.map((r) => ({ ...r, held: [] })) }));
   for (const card of d.cards.filter((c) => !isList(c))) {
     // a card whose senders had their own times is one for each time now (`cardsOf`): the one that names a sender at its time stands for it
     const others = (c: DraftCard) => c.rows.filter((r) => r.field !== 'from' && isFilled(r)).map((r) => rowOf(r));
-    const parts = next.cards.filter((c) => c.id === card.id || (!isList(c) && !known.has(c.id) && same(others(c), others(card))));
-    for (const e of heldOf(card.rows)) {
-      const part = parts.find((c) => same(c.window, both(card.window, e)) && c.rows.some((r) => r.field === 'from' && r.senders.some((o) => sameSender(o, e))));
-      const to = part?.id ?? card.id;
-      held.set(to, [...(held.get(to) ?? []), e]);
+    const parts = cards.filter((c) => c.id === card.id || (!isList(c) && !known.has(c.id) && same(others(c), others(card))));
+    const has = (r: DraftRow, e: SenderEntry) => r.senders.some((o) => sameSender(o, e));
+    const put = (e: SenderEntry, by: DraftRow | null) => {
+      const to = parts.find((c) => same(c.window, both(card.window, e)) && c.rows.some((r) => r.field === 'from' && has(r, e)))?.id ?? card.id;
+      cards = cards.map((c) => {
+        if (c.id !== to) return c;
+        const own = by && c.rows.find((r) => r.field === by.field && has(r, e));
+        return own ? { ...c, rows: c.rows.map((r) => (r.key === own.key ? { ...r, held: [...(r.held ?? []), e] } : r)) } : holding(c, [e]);
+      });
+    };
+    for (const r of card.rows) {
+      for (const e of r.held ?? []) put(e, r);
+      for (const e of r.had ?? []) put(e, null);
     }
   }
-  const bare = (r: DraftRow): DraftRow => ({ ...r, held: [] });
   return {
     ...next,
-    cards: next.cards.map((c) => holding({ ...c, rows: c.rows.map(bare) }, isList(c) ? inList(listed, c.rows.flatMap((r) => r.senders)) : held.get(c.id) ?? [])),
-    except: next.except.map((r) => withHeld(bare(r), r.field === 'from' ? inList(d.except.filter((o) => o.field === 'from'), r.senders) : d.except.find((o) => o.id === r.id)?.held)),
+    cards: cards.map((c) => (isList(c) ? { ...c, rows: c.rows.map((r, i) => (i === 0 ? inList(r, listed) : r)) } : c)),
+    except: next.except.map((r) => {
+      const own = d.except.find((o) => o.id === r.id);
+      return r.field === 'from' ? inList(r, d.except.filter((o) => o.field === 'from')) : { ...r, held: own?.held ?? [], had: own?.had ?? [] };
+    }),
   };
 }
 
@@ -426,12 +441,15 @@ export function changeDraft(d: FilterDraft, a: DraftAction): FilterDraft {
     case 'size':
       return withRow(a.row, (r) => ({ ...r, bytes: a.bytes }));
     case 'field': // people stay when the row asks for other people
-      return withRow(a.row, (r) => ({ ...row(a.field, r.id, { key: r.key, window: a.field === 'from' ? ALWAYS : r.window, held: r.held ?? [] }), senders: hasSenders(r.field) && hasSenders(a.field) ? r.senders.map(plain) : [] }));
+      return withRow(a.row, (r) => {
+        const next = row(a.field, r.id, { key: r.key, window: a.field === 'from' ? ALWAYS : r.window });
+        return hasSenders(r.field) && hasSenders(a.field) ? { ...next, senders: r.senders.map(plain), held: r.held ?? [], had: r.had ?? [] } : withHad(next, heldOf([r]));
+      });
     case 'row':
       return a.card === null ? { ...d, except: [...d.except, row(a.field, a.id)] }
         : { ...d, cards: d.cards.map((c) => (c.key === a.card ? { ...c, rows: [...c.rows, row(a.field, a.id)] } : c)) };
     case 'card':
-      return { ...d, cards: [...(isBlank(d) ? [] : d.cards), { key: a.id, id: a.id, window: ALWAYS, rows: [row(a.field, `${a.id}/0`, isBlank(d) ? { held: heldOf(d.cards.flatMap((c) => c.rows)) } : {})] }] };
+      return { ...d, cards: [...(isBlank(d) ? [] : d.cards), { key: a.id, id: a.id, window: ALWAYS, rows: [row(a.field, `${a.id}/0`, isBlank(d) ? { had: heldOf(d.cards.flatMap((c) => c.rows)) } : {})] }] };
     case 'drop': { // a card that stands without the row was changed
       const card = d.cards.find((c) => c.rows.some((r) => r.key === a.row));
       const left = withRow(a.row, () => null);
@@ -442,8 +460,9 @@ export function changeDraft(d: FilterDraft, a: DraftAction): FilterDraft {
       return { ...d, cards: cards.length > 0 ? cards : [blank()] };
     }
     case 'refuse': {
+      const less = (list: readonly SenderEntry[] = []) => list.filter((s) => !sameSender(s, a.sender));
       const left = !a.listed ? d : {
-        ...d, cards: d.cards.map((c) => (isList(c) ? { ...c, rows: c.rows.map((r) => ({ ...r, senders: r.senders.filter((s) => !sameSender(s, a.sender)), held: (r.held ?? []).filter((s) => !sameSender(s, a.sender)) })) } : c)),
+        ...d, cards: d.cards.map((c) => (isList(c) ? { ...c, rows: c.rows.map((r) => ({ ...r, senders: less(r.senders), held: less(r.held), had: less(r.had) })) } : c)),
       };
       const open = new Set(d.cards.flatMap((c) => c.rows).filter((r) => !isFilled(r)).map((r) => r.key)); // begun by the user, perhaps with a text in it
       const kept = left.cards.map((c) => (isList(c) ? { ...c, rows: c.rows.filter((r) => isFilled(r) || open.has(r.key)) } : c)).filter((c) => c.rows.length > 0);

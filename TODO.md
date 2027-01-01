@@ -1,7 +1,7 @@
 # ToWhom Master TODO — P0 → P27
 
 - **Plan sürümü:** 1.0 · **Baseline:** 2026-12-03 · **Kaynak blueprint:** v2.0 ([docs/blueprint/email-client-blueprint-v2.0.md](docs/blueprint/email-client-blueprint-v2.0.md))
-- **Genel durum:** P0–P9 under way, P11 started; manual items block P0, P2, P3; P20–P23 (live MVP round), P24 and P25 have open tasks; P26 (Primary) has review findings open, P27 comes next (status summary below).
+- **Genel durum:** P0–P9 under way, P11 started; manual items block P0, P2, P3; P20, P22 and P23 (live MVP round) have open tasks; P24 and P25 wait for the phase end; P26 (Primary) has review findings open, P27 comes next (status summary below).
 
 > Structural keywords stay Turkish because the task tooling parses them; all else is English. Phases are an order, not a schedule.
 
@@ -38,7 +38,7 @@
 | P22 | IN_PROGRESS | Live MVP: design, direction B | P22.27 |
 | P23 | IN_PROGRESS | Live MVP: live acceptance | P23.08 |
 | P24 | IN_PROGRESS | Folders: shared boxes, sidebar | — |
-| P25 | IN_PROGRESS | Folders: folders and filters | P25.15 |
+| P25 | IN_PROGRESS | Folders: folders and filters | — |
 | P26 | IN_PROGRESS | Folders: Primary, strip, moving | P26.23, P26.24, P26.25 |
 | P27 | NOT_STARTED | Folders: extras, Gmail tabs | P27.01 (⏸M25) |
 
@@ -731,7 +731,7 @@ Full specification per task: [p25-folders-and-filters.md](docs/development/folde
 - [x] **P25.12 — Provider folder names merge as before P25.** Names that differ by U+0085 stay two rows. Kaynak: P25 faz review.
 - [x] **P25.13 — A refreshed history skips no change.** Older pages stay reachable after many new changes from another device. Kaynak: P25 faz review.
 - [x] **P25.14 — A successful history page clears the earlier failure.** A repeated "older" that succeeds after a failed one leaves the error and hides the next page. Kaynak: P25 faz review.
-- [ ] **P25.15 — A merged sender list keeps who owns an ended sender.** After a conflict answer joins two lists into one row, removing the new sender also drops the ended one. Kaynak: P25 faz review.
+- [x] **P25.15 — A merged sender list keeps who owns an ended sender.** After a conflict answer joins two lists into one row, removing the new sender also drops the ended one. Kaynak: P25 faz review.
 
 ### Kabul kriterleri
 - All 12 scenarios give the same result on server and client; another user or tenant gets `404` (E17).

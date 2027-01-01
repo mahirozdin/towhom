@@ -523,6 +523,104 @@ describe('15: earlier mail off', () => {
         answer(e);
         expect(later(e).senders).toContainEqual(ended);
       });
+      // P25.15: a row stands for an ended sender by its value, or because it had it before; only the value takes it away
+      describe('two lists that became one row keep which condition had it', () => {
+        /** The row that had the ended sender asks for somebody else now; the same address is typed anew on a card of its own. */
+        const two = () => {
+          const e = editor(list);
+          toSubject(e);
+          e.does({ type: 'field', row: e.card().rows[0]?.key ?? '', field: 'from' });
+          e.type(e.card().rows[0], 'b@c.example');
+          typedAnew(e);
+          return e;
+        };
+        const remove = (e: ReturnType<typeof editor>, value: string, rows = e.draft.cards.flatMap((c) => c.rows)) => {
+          const row = rows.find((r) => r.senders.some((s) => s.value === value));
+          e.does({ type: 'remove', row: row?.key ?? '', index: row?.senders.findIndex((s) => s.value === value) ?? -1 });
+        };
+        it.each([0, 1, 2])('the new one is removed after %i answers: the ended one stays', (answers) => {
+          const e = two();
+          for (let i = 0; i < answers; i++) answer(e);
+          if (answers > 0) expect(e.draft.cards, 'one row').toHaveLength(1);
+          expect(later(e).senders).toContainEqual(ended);
+          remove(e, S);
+          const d = later(e);
+          expect(d.senders).toEqual([ended, { ...other, after: T }]);
+          expect([november(d), at(d, 'x', T)]).toEqual([true, false]);
+          accepted(d);
+        });
+        it('the other one is removed: both of the address stay; the whole card: none', () => {
+          const [a, b] = [two(), two()];
+          for (const e of [a, b]) answer(e);
+          remove(a, 'b@c.example');
+          expect(later(a).senders).toEqual([ended, { ...address(S), after: T }]);
+          b.does({ type: 'dropCard', card: b.card().key });
+          expect(later(b).senders).toEqual([]);
+        });
+        it('the answer takes the new one out: the ended one stays', () => {
+          const e = two();
+          e.does({ type: 'replace', draft: redraft(e.draft, filter({ senders: [other] })) });
+          expect(later(e).senders).toEqual([ended, { ...other, after: T }]);
+        });
+        it('the value that had it is removed after an answer: it is gone', () => {
+          const e = editor(filter({ senders: [other, ended] }));
+          e.does({ type: 'card', field: 'from', id: id(50) });
+          e.type(e.card(1).rows[0], 'c@c.example');
+          answer(e);
+          remove(e, S);
+          expect(later(e).senders).toEqual([other, { ...address('c@c.example'), after: T }]);
+        });
+        it('two rows under Except', () => {
+          const e = editor(filter({ senders: [domain('firma.example')], except: { senders: [ended], rows: [] } }));
+          const row = e.draft.except[0]?.key ?? '';
+          e.does({ type: 'field', row, field: 'subject' });
+          e.does({ type: 'field', row, field: 'from' });
+          e.type(e.draft.except[0], 'b@c.example');
+          e.does({ type: 'row', card: null, field: 'from', id: id(60) });
+          e.type(e.draft.except[1], S);
+          answer(e);
+          expect(e.draft.except).toHaveLength(1);
+          remove(e, S, [...e.draft.except]);
+          const { senders } = later(e).except;
+          expect(senders).toContainEqual(ended);
+          expect(senders).not.toContainEqual({ ...address(S), after: T });
+        });
+        it('without an answer: typed anew in the very row that asked for something else, and in what is left of its card', () => {
+          const e = editor(list);
+          toSubject(e);
+          e.does({ type: 'field', row: e.card().rows[0]?.key ?? '', field: 'from' });
+          e.type(e.card().rows[0], `b@c.example, ${S}`);
+          remove(e, S);
+          expect(later(e).senders).toEqual([ended, { ...other, after: T }]);
+          const f = editor(list);
+          toSubject(f);
+          f.row('from');
+          f.type(f.card().rows[1], `b@c.example, ${S}`);
+          f.does({ type: 'drop', row: f.card().rows[0]?.key ?? '' });
+          remove(f, S);
+          expect(later(f).senders).toEqual([ended, { ...other, after: T }]);
+        });
+        it.each([false, true])('a value in the second row of a card, answered: %s: it goes with that value', (asked) => {
+          const e = editor(list);
+          const saved = filter({ cards: [{ id: id(50), rows: [{ field: 'subject', any: ['fatura'] }, { field: 'from', any: [address(S), other] }] }] });
+          e.does({ type: 'replace', draft: draftOf(saved, list) });
+          if (asked) answer(e);
+          expect(later(e).senders).toEqual([ended]);
+          remove(e, S);
+          expect(later(e).senders).toEqual([]);
+        });
+        it.each([false, true])('on a card with more rows its value goes on deciding, answered: %s', (asked) => {
+          const e = editor(list);
+          e.type(e.card().rows[0], 'b@c.example');
+          e.row('subject');
+          e.type(e.card().rows[1], 'fatura');
+          e.does({ type: 'field', row: e.card().rows[0]?.key ?? '', field: 'to_cc' });
+          if (asked) answer(e);
+          expect(later(e).senders).toEqual([ended]);
+          remove(e, S);
+          expect(later(e).senders).toEqual([]);
+        });
+      });
       it('a sender the answer takes out is gone', () => {
         const e = editor(filter({ senders: [other, ended] }));
         e.does({ type: 'replace', draft: redraft(e.draft, filter({ senders: [other] })) });
