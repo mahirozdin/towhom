@@ -37,6 +37,8 @@ export interface SyncEngineOptions {
   maxSnapshotsPerRun?: number;
   /** New mail of a page that was just applied (P21.09); a run that stops later has told it already. */
   onArrived?(messageIds: readonly string[]): void;
+  /** P25.05: the user's own folders may have changed: the feed said so, or a snapshot took the place of what it would have said. */
+  onFolders?(): void;
 }
 
 export interface SyncReport {
@@ -132,6 +134,7 @@ export class SyncEngine {
         const res = await store.applyChangePage(accountId, page);
         report.changePages++;
         if (res.arrived) this.opts.onArrived?.(res.arrived);
+        if (res.folders) this.opts.onFolders?.();
         report.applied += res.applied;
         report.skipped += res.skipped;
         cursor = page.next_cursor;
@@ -164,7 +167,10 @@ export class SyncEngine {
       }
       const res = await store.applySnapshotPage(accountId, page, token === undefined);
       report.snapshotPages++;
-      if (res.done) return;
+      if (res.done) {
+        this.opts.onFolders?.();
+        return;
+      }
       token = page.next_page_token;
       if (token === undefined) return;
     }

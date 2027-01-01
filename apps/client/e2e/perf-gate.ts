@@ -16,13 +16,24 @@
 //     e2e/actions-support.ts) gets one second, fresh run and fails only when that run fails too. A real regression of
 //     the code is in both runs. Other failures (no samples, no baseline, an enforced budget, a functional assertion)
 //     never get a second run.
+//   * Quiet machine (P24.14): on a busy machine a measured time is also the time of the other work, and more runs would only let
+//     a slow action pass. So `untilQuiet` waits before the first timed window of the action feedback until the one-minute load
+//     average is at or below the number of processors, ten minutes at most. Then the budget decides, quiet or not;
+//     tests/load/api.rs has the same rule for the metadata API.
 
-export const METRICS = ['list', 'openCached', 'openHtml', 'searchSimple', 'searchComplex', 'frame'] as const;
+import { availableParallelism, loadavg } from 'node:os';
+
+export const METRICS = ['list', 'openCached', 'openHtml', 'searchSimple', 'searchComplex', 'frame',
+  // the user's own folders (P25.06): the first page of a folder of half the mail, of 50 messages and of none, and any list while a scan runs
+  'folderMany', 'folderFew', 'folderNone', 'listWhileScan',
+  // Primary with 70 % of the mail in eight pinned folders (P26.01)
+  'primary'] as const;
 export type Metric = (typeof METRICS)[number];
 
 /** [TARGET] p95 budgets (blueprint §16.1). */
 export const BUDGET_MS: Record<Metric, number> = {
   list: 50, openCached: 100, openHtml: 100, searchSimple: 100, searchComplex: 300, frame: 16.7,
+  folderMany: 50, folderFew: 50, folderNone: 50, listWhileScan: 100, primary: 50,
 };
 export const REGRESSION_FACTOR = 2;
 export const REGRESSION_SLACK_MS = 5;
@@ -133,6 +144,33 @@ export async function withSecondOpinion(attempt: (n: 1 | 2) => Promise<void>, on
     if (!(e instanceof OverBudget)) throw e;
     onRetry?.(e);
     await attempt(2);
+  }
+}
+
+/** How long a run waits for a quiet machine before its first timed window, in all. */
+export const QUIET_WAIT_MS = 600_000;
+const QUIET_POLL_MS = 5_000;
+
+export interface Quiet { quiet: boolean; load: number; cpus: number; waitedMs: number }
+export interface QuietMachine { load: () => number; cpus: number; now: () => number; sleep: (ms: number) => Promise<unknown>; say: (line: string) => void }
+
+/**
+ * Waits until the one-minute load average is at or below the number of processors, at most QUIET_WAIT_MS, with a line per
+ * minute. It never fails and never measures: the caller measures once after it, and the budget decides. A system without a
+ * load average (Windows) reads 0 and does not wait.
+ */
+export async function untilQuiet(o: Partial<QuietMachine> = {}): Promise<Quiet> {
+  const { load = () => loadavg()[0] ?? 0, cpus = availableParallelism(), now = Date.now, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), say = console.log } = o;
+  const start = now();
+  for (let said = 0; ;) {
+    const at = load();
+    const waitedMs = now() - start;
+    if (at <= cpus || waitedMs >= QUIET_WAIT_MS) return { quiet: at <= cpus, load: at, cpus, waitedMs };
+    if (waitedMs >= said * 60_000) {
+      say(`waiting for a quiet machine: load ${at.toFixed(1)} on ${cpus} processors, ${Math.floor(waitedMs / 60_000)} of ${QUIET_WAIT_MS / 60_000} minutes`);
+      said = Math.floor(waitedMs / 60_000) + 1;
+    }
+    await sleep(QUIET_POLL_MS);
   }
 }
 

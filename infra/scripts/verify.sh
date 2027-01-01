@@ -87,6 +87,11 @@ case "$mode" in
     run "arch:check" npm run -s arch:check  # I-05/I-11 crate graph + client features (P4.11), cheap → always
     grep -qE '^(backend/.+/src/|apps/|tests/security(/|$))' <<<"$all" &&
       run "security:check" npm run -s security:check  # P17.05: SAST + secret history + security registry
+    if contracts=$(grep -E '^contracts(/|$)' <<<"$all"); then  # P25.02: both sides that run a contract's example files
+      mapfile -t contracts <<<"$contracts"
+      if ! readers=$(python3 infra/scripts/affected.py --readers "${contracts[@]}"); then broken "contract readers" "affected.py --readers failed"; fi
+      while IFS= read -r p; do [ -z "$p" ] || set -- "$@" "$p"; done <<<"$readers"
+    fi
     if [ $# -eq 0 ]; then
       skip "narrow test" "no paths given (npm run verify:task -- <path>)"
     fi

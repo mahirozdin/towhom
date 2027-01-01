@@ -36,6 +36,11 @@ const msg = (id: string, days: number, folders: string[]): MessageMeta => ({
   flags: { seen: false, flagged: false, answered: false, draft: false },
 });
 
+/** `?signIn=1` or 2: so many mailboxes whose provider refused the sign-in; the first of them has a name of 60 characters. */
+const signIn = Number(params.get('signIn') ?? '0');
+const LONG_NAME = 'muhasebe.ve.tedarik.zinciri.birimi.kuzey@uzunkurumadi.example';
+const width = Number(params.get('width') ?? '1280');
+
 type Mode = 'ok' | 'offline' | 'down';
 const net = { mode: (params.get('net') ?? 'ok') as Mode };
 let ops = 0;
@@ -68,8 +73,8 @@ const bodySource: BodySource = async (_a, id) => ({ kind: 'text', content: `Fetc
 async function seed(): Promise<void> {
   await store.open({ instanceId: globalThis.location.origin, organizationId: 'org-e2e-health' }, { persistent: false });
   await store.call('setOfflineScopeDefault', 'full');
-  await store.call('upsertAccount', acct('acc-a', 'gmail'));
-  await store.call('upsertAccount', acct('acc-b', 'outlook'));
+  await store.call('upsertAccount', acct('acc-a', 'gmail', signIn > 1 ? 'auth_required' : 'connected'));
+  await store.call('upsertAccount', acct('acc-b', 'outlook', signIn > 0 ? 'auth_required' : 'connected'));
   await store.call('upsertFolders', 'acc-a', [fold('a-in', 'Gelen Kutusu', 'inbox'), fold('a-ar', 'Arşiv', 'archive')]);
   await store.call('upsertFolders', 'acc-b', [fold('b-in', 'INBOX', 'inbox'), fold('b-ar', 'Archive', 'archive')]);
   await store.call('upsertMessages', 'acc-a', [msg('a1', 2, ['a-in']), msg('a2', 45, ['a-in']), msg('a3', 200, ['a-in'])]);
@@ -101,7 +106,7 @@ Object.assign(globalThis, {
 });
 
 const locale: Locale = params.get('locale') === 'tr' ? 'tr' : 'en';
-applyAppearance(document.documentElement, { theme: 'light', contrast: 'standard', density: 'comfortable', motion: 'reduced' });
+applyAppearance(document.documentElement, { theme: 'light', contrast: 'standard', density: 'comfortable', motion: 'reduced', textScale: Number(params.get('textScale') ?? '1') });
 document.documentElement.lang = locale;
 
 /** What the surface reports (never asks for persistence: that prompt belongs to the app's first run). */
@@ -111,6 +116,8 @@ async function storage(): Promise<StorageStatus> {
   const est = await s?.estimate?.().catch(() => undefined);
   return { persisted, ...(est?.quota === undefined ? {} : { quota: est.quota }), ...(est?.usage === undefined ? {} : { usage: est.usage }) };
 }
+
+const ADDRESSES = new Map([['acc-a', 'deniz@ornek.com.tr'], ['acc-b', LONG_NAME]]);
 
 function Harness() {
   const [ready, setReady] = useState(false);
@@ -129,7 +136,8 @@ function Harness() {
   return (
     <main id="app-root" data-seeded={ready}>
       <I18nProvider locale={locale}>
-        {ready ? <MailWorkspace classification store={store} bodySource={bodySource} actions={actions} health={health} refreshKey={refresh} width={1280} /> : null}
+        {ready ? <MailWorkspace classification store={store} bodySource={bodySource} actions={actions} health={health} refreshKey={refresh} width={width}
+          {...(signIn > 0 ? { addresses: ADDRESSES, onSettings: () => undefined } : {})} /> : null}
       </I18nProvider>
     </main>
   );

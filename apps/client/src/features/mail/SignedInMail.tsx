@@ -23,14 +23,16 @@ import { OpenDraftsContext } from '../../composer/openDrafts';
 import type { WorkspaceCommands } from '../commands/useWorkspaceCommands';
 import type { BodySource, MailStoreCaller } from '../../store/mailbox';
 import type { SmartBoxSource } from '../../sync/smartBoxes';
+import type { UserFolderSource } from '../../sync/userFolders';
 import { RemainingBoxes, useRemainingBoxes } from '../boxes/RemainingBoxes';
 import { SmartBoxes } from '../boxes/SmartBoxes';
+import { useFolderRefusals } from '../folders/refusals';
 import type { WorkspaceReminders } from '../reminders/Reminders';
 import { useMailboxAddresses } from '../mailboxes/mailboxAddresses';
 import { Settings, type SettingsPage, type SettingsProps } from '../settings/Settings';
 import type { TypedSignatures } from '../settings/SignatureSettings';
 import { useWaitingApprovals } from '../approvals/useWaitingApprovals';
-import { MODEL_COMMANDS } from '../commands/shortcuts';
+import { absentCommands } from '../commands/shortcuts';
 import { Notices } from '../shell/Notices';
 import { NotifyPrompt, type NotifyQuestion } from '../shell/NotifyPrompt';
 import type { Shell } from '../shell/shell';
@@ -78,6 +80,8 @@ export interface SignedInMailProps {
   actionViews?: WorkspaceActionViews;
   /** Custom boxes (`createSmartBoxSource`). */
   smartBoxes: SmartBoxSource;
+  /** P25.07: the user's own folders (`createUserFolderSource`); omitted = the server keeps none. */
+  userFolders?: UserFolderSource;
   /** P12.10: snooze, follow-up, scheduled sends and working hours (`createRemindersSource`); omitted = none. */
   reminders?: WorkspaceReminders;
   /** P12.21: the composer's From choices (`createSenderAliasSource`); omitted = From is the account's own address. */
@@ -96,7 +100,7 @@ export interface SignedInMailProps {
 const LIBRARY = ['drafts', 'boxes'] as const;
 const WITHOUT_BOXES = ['drafts'] as const;
 
-export function SignedInMail({ shell, store, bodySource, classification, listAttachments, attachmentFiles, remoteContent, refreshKey, kick, onVisible, actions, commands, health, search, screener, actionViews, smartBoxes, reminders, senders, drafts, arrivals, notifyQuestion, settings }: SignedInMailProps) {
+export function SignedInMail({ shell, store, bodySource, classification, listAttachments, attachmentFiles, remoteContent, refreshKey, kick, onVisible, actions, commands, health, search, screener, actionViews, smartBoxes, userFolders, reminders, senders, drafts, arrivals, notifyQuestion, settings }: SignedInMailProps) {
   const t = useT();
   const { screen, show, signOut, lockChanged } = shell;
   const [boxesOpen, setBoxesOpen] = useState(false);
@@ -139,6 +143,7 @@ export function SignedInMail({ shell, store, bodySource, classification, listAtt
   } }), [draftId, list]);
   const openDrafts = useContext(OpenDraftsContext);
   const notices = useMailNotices({ store, openDrafts, onQueued: actions?.onQueued });
+  useFolderRefusals(userFolders, notices.folderTold);
   const openBoxes = useCallback(() => setBoxesOpen(true), []);
   const library = useMemo(() => ({ entries: hasBoxes ? LIBRARY : WITHOUT_BOXES, open: openBoxes }), [hasBoxes, openBoxes]);
   const openSettings = useCallback(() => show('settings'), [show]);
@@ -173,6 +178,7 @@ export function SignedInMail({ shell, store, bodySource, classification, listAtt
           {...(shell.inbox === undefined ? {} : { inboxTurn: shell.inbox })}
           {...(settings ? { onSettings: openSettings, waiting } : {})}
           {...(reminders ? { reminders } : {})}
+          {...(userFolders ? { userFolders } : {})}
           {...(senders ? { senders } : {})}
           addresses={addresses}
           {...(drafts ? { drafts } : {})}
@@ -190,7 +196,7 @@ export function SignedInMail({ shell, store, bodySource, classification, listAtt
       {section === 'settings' && settings ? (
         <div className="settings-screen">
           <Settings store={store} labels={labels} {...settings} {...(security ? { security } : {})} {...(refreshKey === undefined ? {} : { refreshKey })}
-            reading={{ markRead: actions !== undefined, screener: screener !== undefined, commands, ...(classification ? {} : { absent: MODEL_COMMANDS }) }}
+            reading={{ markRead: actions !== undefined, screener: screener !== undefined, commands, absent: absentCommands(classification, userFolders !== undefined) }}
             {...(reminders ? { hours: reminders.source } : {})} page={page} onPage={setPage} signatures={signatures} onSignatures={setSignatures} waiting={waiting} onWaiting={setWaiting}
             onBack={showMail} onSignOut={signOut} {...(shell.addAccount ? { onAddAccount: shell.addAccount } : {})} />
         </div>

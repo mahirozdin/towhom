@@ -6,12 +6,15 @@
 //   * the avatar has the first letters of the first two words in the app's language, one for an address;
 //   * the date is the time today, "Yesterday", day and month this year, else with the year; the whole date is in `title`;
 //   * the mailbox is its name before the @, or the whole address when two mailboxes share that name;
+//   * in Primary the first unpinned folder that has the message too, in the order of the sidebar, before the attachment; its name is
+//     cut after 16 characters to the eye only, and more folders are a number (P26.01);
 //   * a list that comes after an error is measured: as many rows as the pane is high (P22.10).
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { applyAppearance } from '../src/design/appearance';
 import { InboxList } from '../src/features/mail/InboxList';
+import type { FolderTag } from '../src/features/mail/InboxRow';
 import { rowAccounts } from '../src/features/mail/rowAccount';
 import type { Locale } from '../src/i18n';
 import { I18nProvider } from '../src/i18n/I18nProvider';
@@ -47,7 +50,7 @@ const ACCOUNTS = [['a-1', 'ayse@example.com'], ['a-2', 'info@example.org']] as c
 const named = (accounts: readonly (readonly [string, string])[] = ACCOUNTS) =>
   rowAccounts(accounts.map(([accountId]) => ({ accountId, providerPreset: 'other', connectionState: 'connected' as const })), new Map(accounts));
 
-async function show(items: StoredMessage | StoredMessage[], o: { locale?: Locale; accounts?: ReturnType<typeof named> } = {}) {
+async function show(items: StoredMessage | StoredMessage[], o: { locale?: Locale; accounts?: ReturnType<typeof named>; tags?: ReadonlyMap<string, FolderTag> } = {}) {
   host = document.createElement('div');
   document.body.append(host);
   const r = createRoot(host);
@@ -56,7 +59,7 @@ async function show(items: StoredMessage | StoredMessage[], o: { locale?: Locale
   await act(async () => r.render(
     <I18nProvider locale={o.locale ?? 'en'}>
       <InboxList state={{ items: [items].flat(), hasMore: false, loading: false, error: false }} selectedId={null} onOpen={() => undefined} onLoadMore={() => undefined}
-        selection={{ selected: new Set(), onToggle: () => undefined }} {...(accounts ? { account: (id: string) => accounts.get(id) } : {})} />
+        selection={{ selected: new Set(), onToggle: () => undefined }} {...(accounts ? { account: (id: string) => accounts.get(id) } : {})} {...(o.tags ? { folderTags: o.tags } : {})} />
     </I18nProvider>));
   return host;
 }
@@ -191,6 +194,37 @@ describe('compact rows (P22.03a)', () => {
     const el = await show(msg({ snippet: 'Ekte.' }));
     expect(el.querySelector('.avatar, .inbox-snippet')).toBeNull();
     expect(el.querySelector<HTMLElement>('li')?.style.height).toBe('48px');
+  });
+});
+
+describe('the folder in a row of Primary (P26.01)', () => {
+  const LONG = '\u{1F4DA}'.repeat(3) + 'Çamlık İlkokulu velileri'; // a sign outside the BMP is one character
+  const tags = new Map<string, FolderTag>([['v', { name: 'Vergi', icon: 'file-text', color: 3 }], ['o', { name: LONG, icon: 'folder', color: 0 }], ['b', { name: '<b>x</b>', icon: 'none', color: 9 }]]);
+  const inFolders = (folders: string[], over: Over = {}, byHand = false): StoredMessage => ({ ...msg(over), userFolders: { byHand, folders } });
+
+  it('is before the attachment and in the accessible name, in the order of the sidebar with the number of the others', async () => {
+    const el = await show(inFolders(['pinned', 'o', 'v'], { attachment: true }), { tags });
+    expect(spoken(row(el))).toEqual(['Ayşe', 'Konu', 'Folder: Vergi', ' +1', 'Has attachment', '14:30'].map((x) => (x === '14:30' ? expect.any(String) : x)));
+    const tag = el.querySelector<HTMLElement>('.inbox-meta > .inbox-tag');
+    expect(tag?.nextElementSibling?.className).toBe('inbox-attachment');
+    expect([tag?.title, tag?.querySelector<HTMLElement>('.folder-ink')?.dataset['ink']]).toEqual([`Folder: Vergi, ${LONG}`, '3']);
+    expect([...tag?.querySelectorAll('[aria-hidden="true"]:not(svg)') ?? []].map((x) => x.textContent)).toEqual(['Vergi', ' +1']);
+  });
+
+  it('cuts a long name after 16 characters and says it whole, in Turkish; a name with signs is plain text', async () => {
+    const el = await show(inFolders(['o']), { tags, locale: 'tr' });
+    expect(text(el, '.inbox-tag-name')).toBe('\u{1F4DA}\u{1F4DA}\u{1F4DA}Çamlık İlkoku…');
+    expect(text(el, '.inbox-tag > .visually-hidden')).toBe(`Klasör: ${LONG}`);
+    await act(async () => root?.unmount());
+    const plain = await show(inFolders(['b']), { tags });
+    expect([text(plain, '.inbox-tag-name'), plain.querySelector('b')]).toEqual(['<b>x</b>', null]);
+  });
+
+  it('nothing for a message in no unpinned folder, one the user put into Primary, or in another list', async () => {
+    for (const [m, more] of [[inFolders(['pinned']), { tags }], [inFolders([], {}, true), { tags }], [inFolders(['v']), {}]] as const) {
+      expect((await show(m, more)).querySelector('.inbox-tag')).toBeNull();
+      await act(async () => root?.unmount());
+    }
   });
 });
 

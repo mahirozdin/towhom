@@ -1,6 +1,6 @@
 # ADR-0032: Envelopes arrive in two steps, and the user's work never waits for background sync
 
-- **Status:** Accepted — amends ADR-0028 (bounded fetch, "once per message", filling after a run)
+- **Status:** Accepted — amends ADR-0028 (bounded fetch, "once per message", filling after a run); amended 2026-12-29 for filters (below)
 - **Date:** 2026-12-24
 - **Sources:** owner approval 2026-12-24; live run against a real Gmail account 2026-12-24; ADR-0005, ADR-0006,
   ADR-0007, [ADR-0028](0028-message-envelopes-transient-fetch.md)
@@ -45,6 +45,14 @@ User work waits in two queues:
   that field the answer is today's full envelope, so the contract change is additive (I-16).
 - The provider trait gets a bulk header read whose default reads one message at a time, so JMAP keeps working until it
   has its own bulk call.
+
+**Amendment 2026-12-29 for filters** ([ADR-0037](0037-user-folders-and-filters.md)). The filter fields of the first version need nothing new. Two changes come later:
+
+- **[DECISION] With the field "Newsletter" (P27)** step 1 also reads `List-Id` and `List-Unsubscribe` and answers only whether the message is list mail and its list
+  identifier. As with the rest, nothing is stored on the backend. A message whose envelope is older than the field is unknown, never "no newsletter".
+- **[DESIGN] Filling order (P25):** visible rows, then senders in the filters of pinned folders, then newest first. The middle step stays only if a live measurement shows a gain.
+  **Not built (P25.06, 2026-12-30):** the measurement needs a real mailbox, and `live.sh` is started by a person only. Without a measured gain the app fills visible rows, then newest first.
+  The middle step is open until MV-15 of [TODO](../../TODO.md) is run: a gain builds it, no gain strikes it here.
 
 ### User work first
 

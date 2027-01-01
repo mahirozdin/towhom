@@ -89,6 +89,7 @@ function oracle(db: MemDb, actions: LocalAction[], accountId = ACC): Projection[
   const inbox = folders.filter(([, r]) => r === 'inbox').map(([f]) => f);
   const archive = folders.filter(([, r]) => r === 'archive').map(([f]) => f).sort()[0];
   const trash = folders.filter(([, r]) => r === 'trash').map(([f]) => f).sort()[0];
+  const junk = folders.filter(([, r]) => r === 'junk').map(([f]) => f);
   const known = new Set(folders.map(([f]) => f));
   return base(db, accountId).map((m) => {
     let { seen, flagged } = m.flags;
@@ -100,8 +101,11 @@ function oracle(db: MemDb, actions: LocalAction[], accountId = ACC): Projection[
       if (a.kind === 'move' && a.targetFolderId !== null && known.has(a.targetFolderId)) locs = [a.targetFolderId];
       if (a.kind === 'trash') locs = trash === undefined ? [] : [trash];
       if (a.kind === 'archive') {
-        locs = locs.filter((f) => !inbox.includes(f) && f !== trash);
-        if (archive !== undefined && !locs.includes(archive)) locs.push(archive);
+        // The provider moves the message out of all its folders (P24.05); archived already = nothing to do. No archive
+        // folder: it refuses, and until then the message is out of the inbox and Trash.
+        const archived = archive !== undefined && locs.includes(archive) && !locs.some((f) => inbox.includes(f) || f === trash || junk.includes(f));
+        if (archive === undefined) locs = locs.filter((f) => !inbox.includes(f) && f !== trash);
+        else if (!archived) locs = [archive];
       }
     }
     return { ...m, flags: { ...m.flags, seen, flagged }, folders: locs.sort() };
@@ -326,6 +330,42 @@ describe('outbox and optimistic projection (P6.05)', () => {
       expect(await store.listActions(ACC), name).toEqual([]);
       expect(await store.getMessage(mid), name).toMatchObject({ folderIds: later, pending: false });
     }
+  });
+
+  // P24.05: both adapters move an archived message to the archive folder alone, so it leaves Spam and its own folder at once.
+  it.each<['imap' | 'jmap', string, string[], string[]]>([
+    ['imap', 'Spam', ['junk'], ['archive']],
+    ['imap', 'its own folder', ['bills'], ['archive']],
+    ['imap', 'Trash', ['trash'], ['archive']],
+    ['jmap', 'Spam', ['junk'], ['archive']],
+    ['jmap', 'the inbox and two folders', ['inbox', 'bills', 'work'], ['archive']],
+    ['jmap', 'Archive and the inbox', ['archive', 'bills', 'inbox'], ['archive']],
+    ['jmap', 'Archive and another folder: archived already', ['archive', 'bills'], ['archive', 'bills']],
+    ['jmap', 'no folder', [], ['archive']],
+  ])('on %s archive from %s: shown as the provider will have it, before and after the sync (P24.05)', async (protocol, _l, before, after) => {
+    const s = await setup(11, protocol);
+    const f: Record<string, string> = {
+      inbox: s.inbox.folder_id, archive: s.archive.folder_id, trash: s.trash.folder_id, work: s.work.folder_id,
+      junk: s.b.addFolder('Spam', 'junk').folder_id, bills: s.b.addFolder('Faturalar').folder_id,
+    };
+    const at = (names: string[]) => names.map((x) => f[x] as string).sort();
+    const m = idOf(s.ms, 0);
+    s.b.move(m, at(before));
+    await s.engine.sync(ACC);
+    const here = async () => (await s.store.getMessage(m))?.folderIds;
+    expect(await here()).toEqual(at(before));
+    s.b.deferApply = true;
+    await s.store.enqueueAction({ accountId: ACC, kind: 'archive', messageIds: [m] }, NOW);
+    expect(await here(), 'at once').toEqual(at(after));
+    await s.outbox.flush();
+    await s.engine.sync(ACC);
+    expect(await here(), 'sent, not applied').toEqual(at(after));
+    if (after.length === 1) {
+      s.b.applyDeferred();
+      await s.engine.sync(ACC);
+      expect(await here(), 'synced').toEqual(at(after));
+    }
+    expect(await s.store.listActions(ACC)).toEqual([]);
   });
 
   it('on Gmail the undo of a delete goes back to INBOX, else to a label, and to All Mail only without one', async () => {
@@ -694,6 +734,32 @@ describe('outbox and optimistic projection (P6.05)', () => {
     expect(b.messages.get(m)?.flags).toEqual({ seen: false, flagged: false, answered: true, draft: false });
     expect(await visible(store)).toEqual(serverProjection(b).messages);
     expect(await store.listActions(ACC)).toEqual([]);
+  });
+
+  it('two devices move the same message: both show the place the server applied last (P24.04)', async () => {
+    for (const ours of ['first', 'last'] as const) {
+      const { b, store, engine, outbox, ms, work, trash, clock } = await setup();
+      const m = idOf(ms, 0);
+      // this device puts it in the folder, the other one in Trash
+      await store.enqueueAction({ accountId: ACC, kind: 'move', targetFolderId: work.folder_id, messageIds: [m] }, NOW);
+      if (ours === 'last') b.move(m, [trash.folder_id]);
+      await outbox.flush();
+      if (ours === 'first') b.move(m, [trash.folder_id]);
+      const other = await crashable();
+      const place = ours === 'last' ? work.folder_id : trash.folder_id;
+      await engine.sync(ACC);
+      await outbox.poll();
+      clock.advance(30_000);
+      await outbox.feedRead(ACC, clock.now());
+      await engine.sync(ACC);
+      await new SyncEngine({ api: b, store: other.store }).sync(ACC);
+      for (const s of [store, other.store]) {
+        const rows = (await visible(s)).filter((x) => x.id === m);
+        expect(rows.map((x) => x.folders), ours).toEqual([[place]]);
+        expect((await s.getMessage(m))?.pending).toBe(false);
+      }
+      expect(await store.listActions(ACC)).toEqual([]);
+    }
   });
 
   it('an accepted action is not reconciled early while an earlier one on the same message is still open', async () => {

@@ -12,6 +12,7 @@
 //     change, so a reconciled provider snapshot replaces the base and the overlay follows;
 //   - per-field merge: an action only touches its own field (seen, flagged or the location set).
 import type { MailActionKind, MailActionRequest, Operation } from '../generated/api';
+import type { AllMailFolder } from './importance';
 import { run, type SqlDb, type SqlValue } from './sql';
 
 export type LocalActionState =
@@ -167,9 +168,11 @@ export function applyIntent(
         // a message in Trash or Spam is not in INBOX: already archived
         return s.folders.some((f) => roles.alone.has(f)) ? s : { ...s, folders: relabelled(s.folders, roles, roles.all, roles.all) };
       }
-      const kept = s.folders.filter((f) => !roles.inbox.has(f) && f !== roles.trash);
-      if (roles.archive !== null && !kept.includes(roles.archive)) kept.push(roles.archive);
-      return { ...s, folders: kept.sort() };
+      // no folder to archive to: the server refuses it
+      if (roles.archive === null) return { ...s, folders: s.folders.filter((f) => !roles.inbox.has(f) && f !== roles.trash) };
+      // the provider moves the message there, out of every other folder (P24.05); archived already = nothing to do
+      const archived = s.folders.includes(roles.archive) && !s.folders.some((f) => roles.inbox.has(f) || roles.alone.has(f));
+      return archived ? s : { ...s, folders: [roles.archive] };
     }
     case 'trash':
       return { ...s, folders: roles.trash === null ? [] : [roles.trash] };
@@ -192,6 +195,17 @@ export function foldersAreLabels(db: SqlDb, accountId: string): boolean {
   return db.selectValue(`SELECT 1 FROM folders f JOIN message_locations a ON a.folder_id = f.folder_id
     JOIN message_locations o ON o.message = a.message AND o.folder_id <> a.folder_id
     WHERE f.account_id = ? AND f.role = 'all' LIMIT 1`, [accountId]) !== undefined;
+}
+
+/**
+ * The All Mail folders that stand for Archive (P24.01): of the mailboxes with labels and without an archive folder, as
+ * `rolesOf` has it for an action. The roles are asked first: `foldersAreLabels` may read all of All Mail.
+ */
+export function allMailFolders(db: SqlDb): AllMailFolder[] {
+  return db.selectArrays(`SELECT account_id, folder_id FROM folders f WHERE role = 'all'
+      AND NOT EXISTS (SELECT 1 FROM folders x WHERE x.account_id = f.account_id AND x.role = 'archive') ORDER BY account_id, folder_id`)
+    .map(([accountId, folderId]) => ({ accountId: String(accountId), folderId: String(folderId) }))
+    .filter((f) => foldersAreLabels(db, f.accountId));
 }
 
 export function folderRoles(db: SqlDb, accountId: string): FolderRoles {

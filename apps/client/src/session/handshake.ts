@@ -125,9 +125,9 @@ export async function handshake(
 
 /**
  * Whether the server says it offers `feature` (ADR-0030): `classification` = it sorts mail with a decision model, `ai` =
- * an AI provider can answer. A missing flag means "not offered"; it is never inferred from the data on this device.
+ * an AI provider can answer, `user_folders` = it keeps the user's own folders (P25.05). A missing flag means "not offered"; it is never inferred from the data on this device.
  */
-export function offers(server: Pick<ServerIdentity, 'features'>, feature: 'classification' | 'ai'): boolean {
+export function offers(server: Pick<ServerIdentity, 'features'>, feature: 'classification' | 'ai' | 'user_folders'): boolean {
   return server.features.includes(feature);
 }
 

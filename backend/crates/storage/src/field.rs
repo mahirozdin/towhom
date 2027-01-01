@@ -116,6 +116,9 @@ pub enum HashPurpose {
     ApprovalRecipients,
     /// A declared From alias of a mailbox account (`sender_aliases.address_hash`, P12.21).
     SenderAlias,
+    /// A request that changes a user's folders (`folder_operations.request_digest`, `folder_requests.request_digest`,
+    /// P25.03; [`FieldKeyring::digest`]). Keyed, because a plain hash of a short folder name could be guessed.
+    FolderRequest,
 }
 
 impl HashPurpose {
@@ -128,6 +131,7 @@ impl HashPurpose {
             Self::ApprovalPayload => b"approval-payload",
             Self::ApprovalRecipients => b"approval-recipients",
             Self::SenderAlias => b"sender-alias",
+            Self::FolderRequest => b"folder-request",
         }
     }
 }

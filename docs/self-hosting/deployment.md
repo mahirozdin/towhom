@@ -1,6 +1,6 @@
 # Self-hosted deployment and custom server address
 
-> Last updated: 2026-12-28 — P23.14, P23.12, P23.04, P21.14, P21.12, P20.15, P20.13, P17.29, P17.25, P17.15, P16.21, P16.10, P14.13, P14.12, P16.01, P16.02, P16.08, P10.13
+> Last updated: 2026-12-30 — P25.04, P23.14, P23.12, P23.04, P21.14, P21.12, P20.15, P20.13, P17.29, P17.25, P17.15, P16.21, P16.10, P14.13, P14.12, P16.01, P16.02, P16.08, P10.13
 > Source: blueprint §15.2–15.3 · Owner of: the self-host deployment bundle, production compose requirements, official apps with a custom server address, self-hosted mobile push options
 
 Self-hosting is allowed by the [license](licensing.md) without feature or usage limits. A backend account is
@@ -244,6 +244,7 @@ its client is configured. `--fake-provider` refuses the mailbox variables; `--re
 | `DATABASE_URL` or `DATABASE_URL_FILE` | `postgres://…` of a login role that is a member of `towhom_app` (each connection runs `SET ROLE towhom_app`: no superuser, no `BYPASSRLS`). `_FILE` names a secret file. Both unset → no composition root |
 | `TOWHOM_CURSOR_KEYS_FILE` | Required. Secret file of change-feed cursor keys, one `<id>:<64 hex>` per line (id 0–255): the first line signs, later lines still verify (rotation: prepend the new key, drop the old one after the cursor lifetime) |
 | `TOWHOM_DB_MAX_CONNECTIONS` | Request pool size, 1–1000 (default 16); the change-feed listener uses one more, dedicated connection (plan `max_connections` + 1 per process) |
+| `TOWHOM_FOLDER_HISTORY_DAYS` | Days a change to a user's own folders can be undone, 1–3650 (default 90, P25.04). Older changes become part of the folders and their history is deleted: at the user's next change, else by an hourly sweep |
 | `TOWHOM_QUOTA_ORGANIZATION`, `TOWHOM_QUOTA_USER`, `TOWHOM_QUOTA_AGENT`, `TOWHOM_QUOTA_MAILBOX` | `<requests>/<seconds>` per subject; unset = unlimited (plan limits are an open item) |
 | `TOWHOM_BILLING` | `self_hosted` (default) or `official_cloud` (P15.07). Self-hosted: the local entitlement provider — every organization gets the `self_hosted` plan with everything unlocked, no billing record is read and no billing vendor is ever called (I-12). Official cloud: the plan matrix |
 | `TOWHOM_ABUSE_CONFIG_FILE` | `official_cloud` only: the free-tier abuse controls JSON (`plans`, `require_verified_account`, `connection_attempts` / `sends` / `send_burst` as `{"count", "window_s"}`; [commercial model](../product/commercial-model.md#free-tier-abuse-controls)) in front of mailbox connect and send; unset = no controls (amounts [TBD]); set on a self-hosted instance it is a configuration error, never enforced |

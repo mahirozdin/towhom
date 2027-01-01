@@ -30,7 +30,7 @@ test('collapsed sidebar at 1440 px: the heading is whole, the filter is an icon 
   await expect(page.locator('.workspace')).toHaveAttribute('data-sidebar', 'closed');
   await expect(text).toBeHidden();
   await expect(page.locator('.unified-filter .icon')).toBeVisible();
-  await expect(page.getByRole('combobox', { name: 'Posta kutusu' })).toBeVisible();
+  await expect(page.getByRole('combobox', { name: 'Hesap' })).toBeVisible();
   expect(await page.locator('.pane-title').evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
 });
 

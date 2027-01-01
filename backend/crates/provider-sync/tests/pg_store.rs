@@ -100,6 +100,8 @@ fn remote_folder(id: &str, name: &str, role: Option<FolderRole>, uv: Option<u32>
     RemoteFolder {
         provider_id: OpaqueId::new(id).expect("folder id"),
         name: name.to_owned(),
+        path: None,
+        parent: None,
         role,
         uidvalidity: uv.and_then(NonZeroU32::new),
     }
@@ -1026,4 +1028,106 @@ async fn a_fresh_adapter_that_cannot_open_inbox_once_does_not_empty_it() {
     let all = map.get(ALL).expect("all").to_string();
     let rows = rows_by_id(&db).await;
     assert!(rows.len() == 2 && rows.iter().all(|(_, at)| at.contains(&all)));
+}
+
+/// P24.02: a folder stored before the migration gets its path from the next listing, a renamed parent changes its children
+/// too, the same list again changes nothing, and no change event carries a name.
+#[tokio::test]
+async fn a_folder_listing_stores_the_path_and_announces_a_changed_one() {
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let leases = claim(&pool, "worker-1", T0).await;
+    let epoch = leases.iter().find(|(a, _)| a == ACCT_A).expect("lease").1;
+    let s = store(&pool, "worker-1", epoch, T0 + 1_000);
+    let with = |id: &str, name: &str, path: Option<&[&str]>| RemoteFolder {
+        path: path.map(|p| p.iter().map(|x| (*x).to_owned()).collect()),
+        ..remote_folder(id, name, None, None)
+    };
+    let stored = async || -> Vec<(String, Option<Vec<String>>, i64)> {
+        sqlx::query_as("SELECT provider_id, path, revision FROM folders WHERE deleted_at IS NULL ORDER BY provider_id")
+            .fetch_all(&db)
+            .await
+            .expect("folders")
+    };
+    let events = async || -> Vec<(String, String)> {
+        sqlx::query_as("SELECT kind, safe_payload::text FROM change_log ORDER BY id")
+            .fetch_all(&db)
+            .await
+            .expect("events")
+    };
+    let own = |p: &[&str]| Some(p.iter().map(|x| (*x).to_owned()).collect::<Vec<_>>());
+
+    // As the rows were before the migration.
+    let before = [with("f", "Fatura", None), with("p", "\u{130}\u{15f}", None)];
+    let (map, _) = s.sync_folders(&account(), &before).await.expect("before");
+    assert_eq!(
+        stored().await,
+        [("f".into(), None, 1), ("p".into(), None, 1)]
+    );
+
+    let listed = [
+        with("f", "Fatura", Some(&["\u{130}\u{15f}", "Fatura"])),
+        with("p", "\u{130}\u{15f}", Some(&["\u{130}\u{15f}"])),
+    ];
+    let (same_ids, c) = s.sync_folders(&account(), &listed).await.expect("listed");
+    assert_eq!((c.created, c.updated, c.deleted, c.unchanged), (0, 2, 0, 0));
+    assert_eq!(same_ids, map);
+    assert_eq!(
+        stored().await,
+        [
+            ("f".into(), own(&["\u{130}\u{15f}", "Fatura"]), 2),
+            ("p".into(), own(&["\u{130}\u{15f}"]), 2)
+        ]
+    );
+    let after_listing = events().await;
+    let (_, c) = s.sync_folders(&account(), &listed).await.expect("again");
+    assert_eq!((c.updated, c.unchanged), (0, 2));
+    assert_eq!(events().await, after_listing);
+
+    // The parent is renamed: the child keeps its name and still changes.
+    let renamed = [
+        with("f", "Fatura", Some(&["Work", "Fatura"])),
+        with("p", "Work", Some(&["Work"])),
+    ];
+    let (_, c) = s.sync_folders(&account(), &renamed).await.expect("renamed");
+    assert_eq!((c.updated, c.unchanged), (2, 0));
+    let new: Vec<(String, String)> = events().await.split_off(after_listing.len());
+    assert_eq!(new.len(), 2);
+    assert!(new.iter().all(|(kind, _)| kind == "folder.updated"));
+    for (_, payload) in events().await {
+        assert!(
+            !payload.contains("Fatura") && !payload.contains("Work"),
+            "{payload}"
+        );
+    }
+
+    // What a path cannot be is stored as not known; the folder stays.
+    let deep: Vec<&str> = vec!["x"; 65];
+    let long = "x".repeat(1_025);
+    for bad in [&deep[..], &[], &["a", ""], &[long.as_str(), "b"]] {
+        let odd = [
+            with("f", "Fatura", Some(bad)),
+            with("p", "Work", Some(&["Work"])),
+        ];
+        s.sync_folders(&account(), &odd).await.expect("odd path");
+        assert_eq!(stored().await[0].1, None, "{} parts", bad.len());
+    }
+    // The database holds the same bounds.
+    for bad in [
+        "'{}'",
+        "array_fill('x'::text, ARRAY[65])",
+        "ARRAY['a', '']",
+        "ARRAY['a', NULL]",
+        "ARRAY[['a'], ['b']]",
+        "ARRAY[repeat('x', 65537)]",
+    ] {
+        let sql = format!("UPDATE folders SET path = {bad} WHERE provider_id = 'p'");
+        let e = sqlx::query(sqlx::AssertSqlSafe(sql))
+            .execute(&db)
+            .await
+            .expect_err(bad);
+        assert!(e.to_string().contains("folders_path_check"), "{bad}: {e}");
+    }
 }

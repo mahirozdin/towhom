@@ -21,8 +21,10 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, type Page } from '@playwright/test';
 import { palettes } from '../src/design/tokens';
+import en from '../src/i18n/locales/en.json' with { type: 'json' };
+import tr from '../src/i18n/locales/tr.json' with { type: 'json' };
 import { ProductBackend } from './journeys-support';
-import { ridesOutNetworkChange, test } from './network-change';
+import { ownReloadsEnded, ridesOutNetworkChange, test } from './network-change';
 import { SessionBackend } from './session-support';
 
 /** English and Turkish, each light and dark (P22.03: every list in all four). */
@@ -59,6 +61,8 @@ const SCREENS: [string, string, number][] = [
   ['workspace', '?density=compact&locale=tr', 1280],
   ['workspace', '?density=compact&theme=dark', 1280],
   ['workspace', '?density=compact&locale=tr&theme=dark', 1280],
+  ['workspace', '?folders=1', 1280],
+  ['workspace', '?folders=1&locale=tr&theme=dark', 1280],
   ['reader', '', 1280],
   ['reader', '?locale=tr', 1280],
   ['inbox', '', 1280],
@@ -93,6 +97,312 @@ for (const [name, query, width] of SCREENS) {
     const errors = await harness(page, name, query);
     await expect(page.locator('#app-root button').first()).toBeVisible();
     expect(await serious(page)).toEqual([]);
+    expect(errors).toEqual([]);
+  });
+}
+
+// P25.07: the folders of the user with their menu and dialogs, English and Turkish, light and dark, beside the list and on a phone.
+for (const [query, width] of [['', 1280], ['&locale=tr&theme=dark', 1280], ['&locale=tr', 390], ['&theme=dark', 390]] as const) {
+  test(`axe: folders, their menu and dialogs${query} at ${width}px (P25.07)`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 800 });
+    const errors = await harness(page, 'workspace', `?folders=1${query}`);
+    if (width < 640) await page.locator('[data-action="boxes"]').click();
+    const row = page.locator('.folder-row').first();
+    const more = row.locator('[data-action="folder-more"]');
+    await more.focus();
+    await page.keyboard.press('Enter');
+    await expect(row.locator('[role="menuitem"]').first()).toBeFocused();
+    expect(await serious(page), 'menu').toEqual([]);
+    await page.keyboard.press('Escape');
+    for (const item of ['filter', 'rename', 'look', 'delete']) {
+      await more.click();
+      await row.locator(`[data-menu-item="${item}"]`).click();
+      await expect(page.locator('.dialog')).toBeVisible();
+      expect(await serious(page), item).toEqual([]);
+      await page.keyboard.press('Escape');
+      await expect(more).toBeFocused();
+    }
+    await page.locator('[data-action="folder-new"]').click();
+    await expect(page.locator('.folder-editor #folder-name')).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(page.locator('.field-error')).toBeVisible();
+    expect(await serious(page), 'refused').toEqual([]);
+    await page.keyboard.press('Escape');
+    // the page of a folder (P25.09): the line, the editor in its place, the changes, no filter
+    await row.locator('.tree-item').click();
+    await expect(page.locator('.filter-line')).toBeVisible();
+    expect(await serious(page), 'page').toEqual([]);
+    await page.locator('[data-action="filter-line"]').focus();
+    await page.keyboard.press('Enter');
+    await expect(page.locator(width < 640 ? '.folder-editor' : '.filter-place')).toBeVisible();
+    await expect(page.locator('.preview-row').first()).toBeVisible();
+    expect(await serious(page), 'in place').toEqual([]);
+    await page.keyboard.press('Escape');
+    await expect(page.locator('[data-action="filter-line"]')).toBeFocused();
+    await page.locator('[data-action="folder-page-more"]').click();
+    await page.locator('[data-menu-item="changes"]').click();
+    await expect(page.locator('.change-row')).toHaveCount(4);
+    expect(await serious(page), 'changes').toEqual([]);
+    await page.keyboard.press('Escape');
+    if (width < 640) await page.locator('[data-action="boxes"]').click();
+    await page.locator('[data-user-folder="uf-3"]').click();
+    await expect(page.locator('.folder-empty')).toBeVisible();
+    expect(await serious(page), 'empty').toEqual([]);
+    expect(errors).toEqual([]);
+  });
+}
+
+// P26.03: the strip with eight pinned folders: axe with and without the open menu, and every item once with Tab, then the list.
+for (const [query, width] of [['', 1024], ['&theme=dark', 1024], ['&locale=tr', 1024], ['&locale=tr&theme=dark', 1024], ['', 390], ['&locale=tr&theme=dark', 390]] as const) {
+  test(`axe and Tab: the strip of the pinned folders${query} at ${width}px (P26.03)`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 800 });
+    const errors = await harness(page, 'workspace', `?folders=pinned&commands=1${query}`);
+    const shown = page.locator('.folder-strip li:not([hidden]) > button, .folder-strip .strip-more:not([hidden]) > button');
+    await expect(page.locator('[data-strip="uf-1"] .strip-count')).toHaveText(/1$/); // its scan never ends here
+    expect(await serious(page), 'closed').toEqual([]);
+    const n = await shown.count();
+    expect(n).toBeGreaterThan(3);
+    await shown.first().focus();
+    for (let i = 0; i < n; i++) {
+      await expect(shown.nth(i)).toBeFocused();
+      const ring = await shown.nth(i).evaluate((x) => [getComputedStyle(x).outlineStyle, Number.parseFloat(getComputedStyle(x).outlineWidth), Number.parseFloat(getComputedStyle(x).outlineOffset)]);
+      expect(ring[0], `${i}`).not.toBe('none');
+      expect(Number(ring[1]) + Number(ring[2]), `${i}: inside the item`).toBeLessThanOrEqual(0);
+      await page.keyboard.press('ArrowRight'); // no tab list
+      await expect(shown.nth(i)).toBeFocused();
+      await page.keyboard.press('Tab');
+    }
+    expect(await page.evaluate(() => document.activeElement?.closest('.mail-list') !== null)).toBe(true);
+    if (width >= 640) {
+      await page.locator('[data-action="strip-more"]').focus();
+      await page.keyboard.press('Enter');
+      await expect(page.locator('.strip-more [role="menuitem"]').first()).toBeFocused();
+      expect(await serious(page), 'menu').toEqual([]);
+      await page.keyboard.press('End');
+      await page.keyboard.press('Enter');
+      await expect(page.locator('[data-strip="uf-8"]')).toHaveAttribute('aria-current', 'page');
+      await expect(page.locator('[data-action="strip-more"]')).toBeFocused();
+      expect(await serious(page), 'the hidden one, opened').toEqual([]);
+    }
+    expect(errors).toEqual([]);
+  });
+}
+
+// P26.14, 9: a row is held over a target, over one that is off and over nothing: axe, and every text and icon measured, because axe leaves out what
+// has its ground from a pseudo-element, as the targets do.
+const faint = (page: Page) => page.evaluate(() => {
+  const canvas = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+  if (!canvas) throw new Error('no canvas');
+  type Rgba = [number, number, number, number];
+  const read = (color: string): Rgba => {
+    canvas.clearRect(0, 0, 1, 1);
+    canvas.fillStyle = color;
+    canvas.fillRect(0, 0, 1, 1);
+    const [r = 0, g = 0, b = 0, a = 0] = canvas.getImageData(0, 0, 1, 1).data;
+    return [r, g, b, a / 255];
+  };
+  const over = (top: Rgba, under: Rgba): Rgba => [0, 1, 2].map((i) => (top[i] ?? 0) * top[3] + (under[i] ?? 0) * (1 - top[3])).concat(1) as Rgba;
+  const light = (c: Rgba) => [0.2126, 0.7152, 0.0722].reduce((sum, w, i) => {
+    const v = (c[i] ?? 0) / 255;
+    return sum + w * (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+  }, 0);
+  const ratio = (a: Rgba, b: Rgba) => (Math.max(light(a), light(b)) + 0.05) / (Math.min(light(a), light(b)) + 0.05);
+  /** Every ground from the page up to the element, and how much of the element is seen. */
+  const ground = (el: Element) => {
+    const up: Element[] = [];
+    for (let x: Element | null = el; x; x = x.parentElement) up.unshift(x);
+    let under: Rgba = [255, 255, 255, 1];
+    let seen = 1;
+    for (const x of up) {
+      const style = getComputedStyle(x);
+      seen *= Number(style.opacity);
+      under = over(read(style.backgroundColor), under);
+      for (const part of ['::before', '::after']) {
+        const s = getComputedStyle(x, part);
+        if (s.content !== 'none' && s.zIndex === '-1') under = over(read(s.backgroundColor), under);
+      }
+    }
+    return { under, seen };
+  };
+  const out = new Set<string>();
+  const test = (el: Element, color: string, least: number, what: string) => {
+    const box = el.getBoundingClientRect();
+    if (box.width <= 1 || box.height <= 1 || !el.checkVisibility({ opacityProperty: true, visibilityProperty: true }) || el.closest('.visually-hidden, :disabled, [aria-disabled="true"]')) return;
+    const { under, seen } = ground(el);
+    const [r, g, b, a] = read(color);
+    const is = ratio(over([r, g, b, a * seen], under), under);
+    if (is < least) out.add(`${is.toFixed(2)} ${what} in ${el.closest('[class]')?.className.toString() ?? el.tagName}`);
+  };
+  const texts = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  let n = 0;
+  while (texts.nextNode()) {
+    const el = texts.currentNode.parentElement;
+    if (!el || !texts.currentNode.textContent?.trim() || el.closest('script, style, noscript')) continue;
+    n++;
+    test(el, getComputedStyle(el).color, 4.5, `"${texts.currentNode.textContent.trim().slice(0, 30)}"`);
+  }
+  for (const icon of document.querySelectorAll('svg.icon')) test(icon, getComputedStyle(icon).color, 3, 'icon');
+  for (const el of document.querySelectorAll('[data-drop="on"], [data-drop="over"]')) {
+    const inner = ['::before', '::after'].map((part) => getComputedStyle(el, part)).find((s) => s.content !== 'none' && s.boxShadow !== 'none')?.boxShadow ?? getComputedStyle(el).boxShadow;
+    const color = /^(?:rgba?|color)\([^)]*\)/.exec(inner)?.[0];
+    if (el.parentElement && el.getBoundingClientRect().width > 0) test(el, color ?? 'transparent', 3, 'frame');
+  }
+  return { n, faint: [...out] };
+});
+for (const query of ['', '&theme=dark', '&contrast=more', '&theme=dark&contrast=more', '&locale=tr&density=compact'] as const) {
+  test(`contrast: every text while a message is dragged${query} (P26.14)`, async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const errors = await harness(page, 'workspace', `?folders=pinned&labels=1&foot=1&actions=1&commands=1${query}`);
+    const middle = async (selector: string) => {
+      const box = await page.locator(selector).boundingBox();
+      if (!box) throw new Error(`no ${selector}`);
+      return [box.x + box.width / 2, box.y + box.height / 2] as const;
+    };
+    /** Holds the row over each of them. */
+    const hold = async (id: string, ...targets: [string, string | null][]) => {
+      await page.mouse.move(...await middle(`.inbox-row[data-message-id="${id}"]`));
+      await page.mouse.down();
+      for (const [target, drop] of targets) {
+        await page.mouse.move(...await middle(target), { steps: 4 });
+        if (drop !== null) await expect(page.locator(target)).toHaveAttribute('data-drop', drop);
+        const seen = await faint(page);
+        expect(seen.n, target).toBeGreaterThan(60);
+        expect(seen.faint, target).toEqual([]);
+        expect(await serious(page), target).toEqual([]);
+      }
+      await page.keyboard.press('Escape');
+      await page.mouse.up();
+    };
+    await page.locator('.inbox-row[data-message-id="a2"]').click();
+    await page.locator('[data-select="a1"]').check();
+    await page.locator('[data-select="a2"]').check();
+    await hold('a1', ['.folder-row > [data-user-folder="uf-4"]', 'over'], ['[data-strip="uf-2"]', 'over'], ['.reader-message', null]);
+    await hold('b1', ['.tree-item[data-view="junk"]', 'off']); // unticked, and its mailbox has no Spam
+    await page.locator('.tree-item[data-view="junk"]').click();
+    await hold('a6', ['[data-strip="uf-2"]', 'off'], ['.folder-row > [data-user-folder="uf-1"]', 'off']);
+    expect(errors).toEqual([]);
+  });
+}
+
+// P26.09: the selection, the sheet of the folders and the question of a phone, by keyboard: axe in each state, and the focus stays where it belongs.
+for (const query of ['', '&locale=tr&theme=dark', '&dir=rtl', '&locale=tr&textScale=2'] as const) {
+  test(`axe and keyboard: moving on a phone${query} (P26.09)`, async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    const errors = await harness(page, 'workspace', `?folders=ask&actions=1&commands=1${query}`);
+    await page.locator('.inbox-row[data-message-id="f47"]').focus();
+    await page.keyboard.press('x');
+    await expect(page.locator('.selection-bar')).toBeVisible();
+    expect(await serious(page), 'selection').toEqual([]);
+    await page.keyboard.press('v');
+    await expect(page.locator('.move-sheet input')).toBeFocused();
+    expect(await serious(page), 'folders').toEqual([]);
+    await page.keyboard.press('Shift+Tab');
+    await expect(page.locator('[data-action="move-sheet-close"]')).toBeFocused();
+    await page.keyboard.press('Tab');
+    await page.keyboard.type('fatura');
+    await page.keyboard.press('Enter');
+    await expect(page.locator('.move-question')).toBeVisible();
+    await expect(page.locator('#workspace-list-title')).toBeFocused();
+    expect(await serious(page), 'question').toEqual([]);
+    await page.locator('.move-option input[value="senders"]').check();
+    await expect(page.locator('.move-earlier li')).toHaveCount(3);
+    expect(await serious(page), 'for good').toEqual([]);
+    await page.locator('[data-action="move-apply"]').click();
+    await expect(page.locator('[data-action="move-finish"]')).toBeVisible();
+    expect(await serious(page), 'result').toEqual([]);
+    expect(errors).toEqual([]);
+  });
+}
+
+// P26.04: the pin of a row, the question for the ninth pin and the menu of a strip item, by keyboard: axe, sizes, and inside the window.
+for (const [query, width, height] of [['', 1440, 900], ['&locale=tr&theme=dark', 1440, 900], ['&theme=dark', 700, 420], ['', 390, 844], ['&locale=tr&theme=dark', 390, 844]] as const) {
+  test(`axe: the pin and the question for the ninth${query} at ${width}px (P26.04)`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    const errors = await harness(page, 'workspace', `?folders=ninth${query}`);
+    if (width < 1024) await page.locator('[data-action="boxes"], [data-action="toggle-sidebar"]').filter({ visible: true }).first().click();
+    const pin = page.locator('[data-pin="uf-9"]');
+    await pin.scrollIntoViewIfNeeded();
+    const box = async (of: typeof pin) => (await of.boundingBox()) ?? { x: 0, y: 0, width: 0, height: 0 };
+    const size = await box(pin);
+    if (width < 640) expect(Math.min(size.width, size.height)).toBeGreaterThanOrEqual(44);
+    else expect([size.width, size.height]).toEqual([32, 32]);
+    await pin.focus();
+    await page.keyboard.press('Enter');
+    const swap = page.locator('.pin-swap');
+    await expect(page.locator('[data-replace="uf-1"]')).toBeFocused();
+    expect(await serious(page), 'question').toEqual([]);
+    await swap.evaluate((x) => Promise.all(x.getAnimations().map((a) => a.finished)));
+    const [q, close] = [await box(swap), await box(page.locator('[data-action="pin-swap-close"]'))];
+    expect(q.x >= 0 && q.y >= 0 && q.x + q.width <= width && q.y + q.height <= height, JSON.stringify(q)).toBe(true);
+    if (width < 640) expect([q.x, q.width, q.y + q.height]).toEqual([0, width, height]); // a sheet
+    else {
+      expect([q.width, close.width, close.height]).toEqual([272, 32, 32]);
+      expect(q.x).toBeGreaterThanOrEqual(size.x + size.width);
+      expect(await page.locator('.pin-swap .menu-item').evaluateAll((all) => all.map((x) => x.getBoundingClientRect().height))).toEqual(Array(8).fill(36));
+    }
+    for (let i = 0; i < 9; i++) await page.keyboard.press('Tab'); // the eight and the close button, then the first again
+    await expect(page.locator('[data-replace="uf-1"]')).toBeFocused();
+    for (const [key, id] of [['ArrowDown', 2], ['End', 8], ['ArrowDown', 1], ['ArrowUp', 8], ['Home', 1]] as const) { // P26.19
+      await page.keyboard.press(key);
+      await expect(page.locator(`[data-replace="uf-${id}"]`)).toBeFocused();
+    }
+    await page.keyboard.press('Escape');
+    await expect(swap).toHaveCount(0);
+    await expect(pin).toBeFocused();
+    if (width === 1440) {
+      const item = page.locator('[data-strip="uf-2"]');
+      await item.focus();
+      await page.keyboard.press('Shift+F10');
+      await expect(page.locator('.strip-menu [data-menu-item="earlier"]')).toBeFocused();
+      expect(await serious(page), 'menu of the strip').toEqual([]);
+      const [menu, own] = [await box(page.locator('.strip-menu .menu')), await box(item)];
+      expect([Math.round(menu.x), menu.y >= own.y + own.height]).toEqual([Math.round(own.x), true]);
+      await page.keyboard.press('Enter');
+      await expect(page.locator('.folder-strip li').nth(1).locator('[data-strip]')).toHaveAttribute('data-strip', 'uf-2');
+      await expect(item).toBeFocused();
+    }
+    expect(errors).toEqual([]);
+  });
+}
+
+// P25.09: the other states of a folder's page. A state without its own look is still another text and another control.
+for (const [query, width] of [['', 1280], ['&locale=tr&theme=dark', 1280], ['&locale=tr', 390], ['&theme=dark', 390]] as const) {
+  test(`axe: every state of a folder's page${query} at ${width}px (P25.09)`, async ({ page }) => {
+    test.setTimeout(90_000);
+    await page.setViewportSize({ width, height: 800 });
+    const errors: string[] = [];
+    const open = async (state: string) => {
+      if (width < 640) await page.locator('[data-action="boxes"]').click();
+      await page.locator(`[data-user-folder="uf-${state}"]`).click();
+      await expect(page.locator(`[data-selection="user-folder:uf-${state}"] .folder-filter`)).toBeVisible();
+    };
+    // what only this state draws, so that no other page is looked at by mistake
+    const STATES = [
+      ['paused', '.filter-line[data-tone="warning"] [data-action="folder-resume"]'],
+      ['nothing', '.folder-empty[data-inbox="empty"]'],
+      ['scanning', '.folder-empty[data-inbox="scanning"]'],
+      ['partly', '.folder-scan'],
+      ['newer', '.filter-line[data-static]'],
+      ['waits', '.filter-line[data-tone="warning"] [data-action="open-filter"]'],
+    ] as const;
+    errors.push(...await harness(page, 'workspace', `?folders=states${query}`));
+    for (const [state, own] of STATES) {
+      await open(state);
+      await expect(page.locator(own)).toBeVisible();
+      expect(await serious(page), state).toEqual([]);
+    }
+    await page.locator('[data-action="folder-page-more"]').click();
+    await page.locator('[data-menu-item="changes"]').click();
+    await expect(page.locator('.folder-changes [data-action="changes-again"]')).toBeVisible();
+    expect(await serious(page), 'changes without a connection').toEqual([]);
+    // a public computer: the same scan with its reason, in the empty page and over a list
+    errors.push(...await harness(page, 'workspace', `?folders=public${query}`));
+    const reason = (query.includes('locale=tr') ? tr : en)['folders.temporary'];
+    for (const [state, own] of [['scanning', '.folder-empty'], ['partly', '.folder-scan']] as const) {
+      await open(state);
+      await expect(page.locator(own)).toContainText(reason);
+      expect(await serious(page), `public computer, ${state}`).toEqual([]);
+    }
     expect(errors).toEqual([]);
   });
 }
@@ -341,7 +651,7 @@ for (const query of ['', '?locale=tr', '?theme=dark', '?locale=tr&theme=dark']) 
 }
 
 for (const query of ['', '&density=compact'].flatMap((density) => LOOKS.map((look) => `?reminders=1&drafts=1${density}${look}`))) {
-  test(`axe and keyboard: Starred, Sent, Snoozed, Scheduled and Follow-ups${query} (P22.03)`, async ({ page }) => {
+  test(`axe and keyboard: Starred, Sent, Archive, Spam, Trash, Snoozed, Scheduled and Follow-ups${query} (P22.03)`, async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
     const errors = await harness(page, 'workspace', query);
     const open = async (selector: string) => {
@@ -355,6 +665,12 @@ for (const query of ['', '&density=compact'].flatMap((density) => LOOKS.map((loo
     await open('[data-view="starred"]');
     await expect(page.locator('.inbox-empty')).toBeVisible();
     expect(await serious(page)).toEqual([]);
+    // the boxes over all mailboxes (P24.06): with a row, and Trash without one
+    for (const [view, id] of [['archive', 'a5'], ['junk', 'a6'], ['trash', null]] as const) {
+      await open(`[data-view="${view}"]`);
+      await expect(page.locator(id === null ? '.inbox-empty' : `.inbox-row[data-message-id="${id}"]`)).toBeVisible();
+      expect(await serious(page), view).toEqual([]);
+    }
     for (const [name, rows] of [['scheduled', 2], ['followups', 1], ['snoozed', 1]] as const) {
       await open(`[data-library="${name}"]`);
       await expect(page.locator('.reminder-item')).toHaveCount(rows);
@@ -514,6 +830,8 @@ for (const [locale, theme] of [['en-GB', 'light'], ['tr-TR', 'dark']] as const) 
     await other.goto('/');
     await expect(other.locator('[data-start="elsewhere"]')).toBeVisible();
     expect(await serious(other)).toEqual([]);
+    expect(await ownReloadsEnded(other)).toEqual([]);
+    await ownReloadsEnded(page);
     expect(errors).toEqual([]);
     await context.close();
   });
@@ -528,13 +846,14 @@ for (const [browserLocale, lang] of [['tr-TR', 'tr'], ['en-GB', 'en'], ['de-DE',
     await expect(page.locator('html')).toHaveAttribute('lang', lang);
     await expect(page.locator('html')).toHaveAttribute('dir', 'ltr');
     expect(await serious(page)).toEqual([]);
+    expect(await ownReloadsEnded(page)).toEqual([]);
     await context.close();
   });
 }
 
 const NAMES = {
-  'en-GB': { go: 'Continue in your browser', open: 'Continue to your inbox', all: 'All Inbox', boxes: 'Custom boxes', settings: 'Settings' },
-  'tr-TR': { go: 'Tarayıcıda devam et', open: 'Gelen kutunuza devam edin', all: 'Tüm Gelen Kutusu', boxes: 'Özel kutular', settings: 'Ayarlar' },
+  'en-GB': { go: 'Continue in your browser', open: 'Continue to your inbox', start: 'Primary', boxes: 'Custom boxes', settings: 'Settings' },
+  'tr-TR': { go: 'Tarayıcıda devam et', open: 'Gelen kutunuza devam edin', start: 'Birincil', boxes: 'Özel kutular', settings: 'Ayarlar' },
 } as const;
 for (const locale of ['en-GB', 'tr-TR'] as const) {
   test(`axe and keyboard: the shipped app on a server without a decision model and AI, ${locale} (P21.11)`, async ({ browser }) => {
@@ -562,7 +881,7 @@ for (const locale of ['en-GB', 'tr-TR'] as const) {
     await expect(page.locator('[data-step="first-inbox"]')).toBeVisible();
     expect(await serious(page)).toEqual([]);
     await press(names.open);
-    await expect(page.locator('#workspace-list-title')).toHaveText(names.all, { timeout: 45_000 });
+    await expect(page.locator('#workspace-list-title')).toHaveText(names.start, { timeout: 45_000 });
     expect(await serious(page)).toEqual([]);
     await press(names.boxes);
     await expect(page.locator('.box-item')).toHaveCount(1);
@@ -580,6 +899,7 @@ for (const locale of ['en-GB', 'tr-TR'] as const) {
     await page.keyboard.press('Enter');
     await expect(page.locator('[data-ai="unavailable"]')).toBeVisible();
     expect(await serious(page)).toEqual([]);
+    await ownReloadsEnded(page);
     expect(errors).toEqual([]);
     await context.close();
   });
@@ -645,6 +965,7 @@ for (const locale of ['en-GB', 'tr-TR'] as const) {
     await page.keyboard.type('e?#');
     await expect(page.locator('#mail-search-text')).toHaveValue('e?#');
     await expect(list).toHaveCount(0);
+    await ownReloadsEnded(page);
     expect(errors).toEqual([]);
     await context.close();
   });
@@ -718,7 +1039,7 @@ for (const [name, query, width] of [
     };
     await open('text');
     expect(await serious(page)).toEqual([]);
-    for (const [button, layer] of [['more', '[role="menu"]'], ['move', '.menu-search'], ['snooze', '[data-reminder-picker="snooze"]']] as const) {
+    for (const [button, layer] of [['more', '[role="menu"]'], ['move', '.menu-search, .move-sheet'], ['snooze', '[data-reminder-picker="snooze"]']] as const) {
       await press(`.reader-bar [data-action="${button}"]`);
       await expect(page.locator(layer)).toBeInViewport({ ratio: 1 });
       expect(await serious(page), button).toEqual([]);
@@ -788,6 +1109,7 @@ test('Snooze on the day of a clock change says the time that counts (P22.04)', a
   await expect(page.locator('[data-reminder-result]')).toHaveText(/Sunday, March 28, 2027 at 3:30.AM/);
   await page.locator('[data-action="reminder-custom"]').click();
   await expect.poll(() => page.evaluate(() => (globalThis as unknown as { __towhomE2E: { reminders: string[] } }).__towhomE2E.reminders)).toEqual(['snooze 2027-03-28T01:30:00.000Z']);
+  expect(await ownReloadsEnded(page)).toEqual([]);
   await context.close();
 });
 
@@ -947,16 +1269,16 @@ test('keyboard only: a message, list steps, views, the palette and the shortcut 
   await expect(subject).toHaveText(first ?? '');
   expect(await page.locator(`.inbox-row[data-message-id="${firstId}"]`).getAttribute('aria-current')).not.toBeNull();
 
-  // Shift+R → Needs review, the palette → Important
-  const important = await listTitle.textContent();
+  // Shift+R → Needs review, the palette → Primary
+  const start = await listTitle.textContent();
   await page.keyboard.press('Shift+R');
-  await expect(listTitle).not.toHaveText(important ?? '');
+  await expect(listTitle).not.toHaveText(start ?? '');
   // the focused row left with the old list: the focus moved to the list heading, not to <body>
   expect(await focused(page)).toBe('h1');
   await page.keyboard.press('Control+k');
-  await page.keyboard.type('Go to Important');
+  await page.keyboard.type('Go to Primary');
   await page.keyboard.press('Enter');
-  await expect(listTitle).toHaveText(important ?? '');
+  await expect(listTitle).toHaveText(start ?? '');
 
   // Mod+K: the palette opens with the focus in its field; Tab stays inside the dialog
   const before = await focused(page);
@@ -979,7 +1301,7 @@ test('keyboard only: a message, list steps, views, the palette and the shortcut 
   await page.keyboard.type('Needs review');
   await page.keyboard.press('Enter');
   await expect(palette).toHaveCount(0);
-  await expect(listTitle).not.toHaveText(important ?? '');
+  await expect(listTitle).not.toHaveText(start ?? '');
   expect(await focused(page)).not.toBe('body');
 
   // the shortcut dialog from the palette: focus inside, Tab stays inside, Escape closes it

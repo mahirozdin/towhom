@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // What menus and dialogs share: the focus goes into them and comes back, never to <body>.
-import { type RefObject, useEffect, useLayoutEffect } from 'react';
+import { type RefObject, useCallback, useEffect, useLayoutEffect } from 'react';
+import { placePanel } from './room';
 
 const isLost = () => document.activeElement === null || document.activeElement === document.body;
 const canTake = (el: HTMLElement | null): el is HTMLElement =>
@@ -48,4 +49,29 @@ export function usePressOutside(layer: RefObject<HTMLElement | null>, opener: Re
     document.addEventListener('mousedown', onDown, true);
     return () => document.removeEventListener('mousedown', onDown, true);
   }, [layer, opener, onOutside]);
+}
+
+const placeNow = (panel: RefObject<HTMLElement | null>, opener: RefObject<HTMLElement | null>, up: boolean) => {
+  if (panel.current && opener.current) placePanel(panel.current, opener.current, up);
+};
+
+/**
+ * Puts the panel where its button has room (`room.ts`): before the focus goes in, and again whenever the button or what is in the panel
+ * may have changed. The returned function does it at once, for a panel whose content changes by itself.
+ */
+export function usePlaced(panel: RefObject<HTMLElement | null>, opener: RefObject<HTMLElement | null>, up: boolean): () => void {
+  const place = useCallback(() => placeNow(panel, opener, up), [panel, opener, up]);
+  useLayoutEffect(place);
+  useEffect(() => {
+    const again = (e: Event) => {
+      if (!(e.target instanceof Node) || !panel.current?.contains(e.target)) place();
+    };
+    addEventListener('resize', again);
+    document.addEventListener('scroll', again, true);
+    return () => {
+      removeEventListener('resize', again);
+      document.removeEventListener('scroll', again, true);
+    };
+  }, [panel, place]);
+  return place;
 }

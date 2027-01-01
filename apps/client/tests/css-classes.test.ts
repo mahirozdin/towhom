@@ -6,6 +6,7 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { consentCss } from '../src/design/css/consent';
+import { foldersCss } from '../src/design/css/folders';
 import { onboardingCss } from '../src/design/css/onboarding';
 import { buildLayoutStylesheet } from '../src/design/layout';
 
@@ -16,11 +17,11 @@ const HOOKS = new Set(`account-deletion-info ai-credits app-lock approval-queue 
   mail mail-search-done mailbox-name mailbox-state outgoing-state pane-kind plan-panel reader-details reader-note reader-panel-empty reader-remote reader-unsubscribe
   reminder-dialog reminder-reason reminder-state settings-account settings-byok-keys settings-mailboxes settings-models settings-senders-list
   settings-server shortcut-keys shortcut-settings sync-health sync-health-explain sync-health-last sync-health-level sync-health-mailboxes sync-health-pending
-  sync-health-storage sync-health-waiting tree-badge unified unified-toolbar workspace-reader`.split(/\s+/));
+  sync-health-storage sync-health-waiting tree-badge tree-items unified unified-toolbar workspace-reader`.split(/\s+/));
 
 const SRC = join(import.meta.dirname, '../src');
 const files = readdirSync(SRC, { recursive: true, encoding: 'utf8' }).filter((f) => f.endsWith('.tsx')).map((f) => [f, readFileSync(join(SRC, f), 'utf8')] as const);
-const rules = new Set([...[buildLayoutStylesheet(), onboardingCss, consentCss].join('\n').matchAll(/\.([a-zA-Z][\w-]*)/g)].map((m) => m[1] as string));
+const rules = new Set([...[buildLayoutStylesheet(), foldersCss, onboardingCss, consentCss].join('\n').matchAll(/\.([a-zA-Z][\w-]*)/g)].map((m) => m[1] as string));
 
 /** What stands between the braces that open at `at`. */
 function braces(s: string, at: number): string {

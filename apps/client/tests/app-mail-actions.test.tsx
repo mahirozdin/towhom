@@ -5,7 +5,7 @@
 // Expected:
 //   * an action shows its result in the same interaction and leaves at once, not with the 30 s tick; offline it stays
 //     on the device and leaves exactly once when the connection returns;
-//   * several rows are one request per mailbox;
+//   * several rows are one request per mailbox; a move goes to the folder of each mailbox, with one notice and one Undo (P24.04);
 //   * Undo takes an unsent action back without a request, reverses a sent one with a new action, and never says
 //     "Undone" for a message that is not back;
 //   * "When I open a message": nothing is marked before the stored choice is known, and nothing when it cannot be read;
@@ -14,7 +14,9 @@ import { act } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { MailRuntimeStore } from '../src/app/mailRuntimes';
 import { ApiError } from '../src/generated/api';
-import { ACC, ACC2, cleanUpApps, mailbox, openApp, type Mail, type MountedApp, type Net, type SignInOptions } from './app-support';
+import {
+  ACC, ACC2, ACC3, cleanUpApps, connectivity, mailbox, openApp, signedIn, threeMailboxes, unmount, type Mail, type MountedApp, type Net, type SignInOptions,
+} from './app-support';
 import { folder } from './store-support';
 
 cleanUpApps();
@@ -263,6 +265,104 @@ describe('mail actions in the shipped app (P21.02a)', () => {
     await app.shown('[data-action="undo"]');
     await app.press('[data-action="undo"]');
     await app.shown(`${IN_READER} [data-action="star"]`);
+  }, TIMEOUT);
+});
+
+describe('a move over three mailboxes (P24.04)', () => {
+  const FATURALAR = '[data-folder-target=\'path:["faturalar"]\']';
+  const ALL = ['a1', 'g1', 'j1'];
+  const INBOX = [['a-in'], ['g-in', 'g-all'], ['j-in']];
+  const MOVED = [
+    [ACC, { action: 'move', message_ids: ['a1'], target_folder_id: 'a-fa' }],
+    [ACC2, { action: 'move', message_ids: ['g1'], target_folder_id: 'g-fa' }],
+    [ACC3, { action: 'move', message_ids: ['j1'], target_folder_id: 'j-fa' }],
+  ];
+  const byAccount = (seen: MountedApp['seen'], from = 0) => seen.slice(from).filter((s) => s.method === 'POST' && s.path === '/v1/actions').map((s) => {
+    const { account_id: account, ...body } = s.body as { account_id: string };
+    return [account, body];
+  }).sort((x, y) => (String(x[0]) < String(y[0]) ? -1 : 1));
+
+  async function three() {
+    const net: Net = { online: true };
+    const { places } = threeMailboxes(net);
+    const app = await openApp(net);
+    const rows = () => [...app.el.querySelectorAll<HTMLElement>('.inbox-row')].map((x) => x.dataset['messageId']);
+    await app.until(() => rows().length === 3);
+    await app.settle();
+    const says = async (text: string) => {
+      const now = () => app.el.querySelector('.mail-notice [role="status"]')?.textContent ?? null;
+      await app.until(() => now() === text);
+      expect(now()).toBe(text);
+    };
+    const go = (online: boolean) => act(async () => {
+      vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(online);
+      net.online = online;
+      if (online) app.c.online();
+    });
+    /** Ticks all three and moves them to Faturalar. */
+    const move = async () => {
+      for (const id of ALL) await app.press(`[data-select="${id}"]`);
+      await app.onTicked('move');
+      await app.press(FATURALAR);
+    };
+    const has = (selector: string) => app.el.querySelector(selector) !== null;
+    return Object.assign(app, { has, places, rows, says, go, move });
+  }
+
+  it('each message goes to the folder of its own mailbox; Undo after they were sent moves all three back', async () => {
+    const app = await three();
+    await app.move();
+    expect(app.rows()).toEqual([]);
+    await app.says('Moved: 3 messages');
+    await app.until(() => byAccount(app.seen).length === 3);
+    await app.settle();
+    expect(byAccount(app.seen)).toEqual(MOVED);
+    expect(app.places().map((x) => x?.filter((f) => f.endsWith('-fa')))).toEqual([['a-fa'], ['g-fa'], ['j-fa']]);
+    await app.press('[data-action="undo"]');
+    await app.says('3 messages are being moved back.');
+    await app.until(() => app.rows().length === 3);
+    expect(app.rows()).toEqual(ALL);
+    await app.until(() => byAccount(app.seen).length === 6);
+    expect(app.places().map((x) => x?.some((f) => f.endsWith('-in')))).toEqual([true, true, true]);
+    expect(app.has('[data-action="undo"]')).toBe(false);
+  }, TIMEOUT);
+
+  it('Undo before anything was sent: "Undone", no request', async () => {
+    const app = await three();
+    await app.go(false);
+    await app.move();
+    await app.says('Moved: 3 messages');
+    await app.press('[data-action="undo"]');
+    await app.says('Undone');
+    await app.until(() => app.rows().length === 3);
+    expect(app.rows()).toEqual(ALL);
+    await app.go(true);
+    await app.settle();
+    expect(byAccount(app.seen)).toEqual([]);
+    expect(app.places()).toEqual(INBOX);
+  }, TIMEOUT);
+
+  it('offline, closed and started again: the rows stay away and each move is sent once', async () => {
+    const app = await three();
+    await app.go(false);
+    await app.move();
+    await app.says('Moved: 3 messages');
+    expect(app.rows()).toEqual([]);
+    await app.settle();
+    expect(byAccount(app.seen)).toEqual([]);
+    await unmount();
+    // the first try offline waits at most 1 s before the action is due again
+    await act(() => new Promise((res) => setTimeout(res, 1_100)));
+    vi.restoreAllMocks();
+    app.net.online = true;
+    const from = app.seen.length;
+    const again = await signedIn(app.store, app.seen, app.net, connectivity());
+    await again.until(() => byAccount(app.seen, from).length === 3);
+    await again.settle();
+    await act(() => new Promise((res) => setTimeout(res, 300)));
+    expect(byAccount(app.seen, from)).toEqual(MOVED);
+    expect(again.el.querySelector('.workspace')).not.toBeNull();
+    expect(again.el.querySelectorAll('.inbox-row')).toHaveLength(0);
   }, TIMEOUT);
 });
 

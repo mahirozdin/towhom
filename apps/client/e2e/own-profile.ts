@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test as base } from '@playwright/test';
-import { ridesOutNetworkChange } from './network-change';
+import { providePage, ridesOutNetworkChange } from './network-change';
 
 export const test = base.extend({
   context: async ({ context, playwright, browserName, baseURL, launchOptions, locale, timezoneId, reducedMotion }, provide) => {
@@ -19,5 +19,5 @@ export const test = base.extend({
       rmSync(profile, { recursive: true, force: true });
     }
   },
-  page: async ({ context }, provide) => provide(ridesOutNetworkChange(await context.newPage())),
+  page: async ({ context }, provide) => providePage(ridesOutNetworkChange(await context.newPage()), provide),
 });

@@ -43,10 +43,12 @@ Bundled into the client build (apps/client):
                      OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION
                      OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE
                      USE OR PERFORMANCE OF THIS SOFTWARE.
-                     These of them are derived from the Feather project: arrow-left, calendar, check,
-                     chevron-down, chevron-left, chevron-right, chevron-up, circle-alert, clock, code, download,
-                     ellipsis, external-link, italic, lock, log-in, log-out, minus, octagon-alert, plus, search,
-                     server, trash-2, triangle-alert, x. For them: MIT License, Copyright (c) 2013-present Cole
+                     These of them are derived from the Feather project: arrow-left, at-sign,
+                     calendar, check, chevron-down, chevron-left, chevron-right, chevron-up,
+                     circle-alert, circle-pause, clock, code, download, ellipsis, external-link,
+                     info, italic, lock, log-in, log-out, minimize-2, minus, octagon-alert, plus, search,
+                     server, trash-2, triangle-alert, type, x. For them: MIT License, Copyright (c)
+                     2013-present Cole
                      Bemis: Permission is hereby granted, free of charge, to any person obtaining a copy of this
                      software and associated documentation files (the "Software"), to deal in the Software
                      without restriction, including without limitation the rights to use, copy, modify, merge,
@@ -107,5 +109,11 @@ Compiled into the backend (backend/, full list in backend/Cargo.lock):
   webpki-roots 1.0.12 CDLA-Permissive-2.0 (Mozilla root store data via the CCADB), Copyright rustls contributors
   untrusted 0.9.0    ISC, Copyright 2015-2016 Brian Smith
   subtle 2.6.1       BSD-3-Clause, Copyright (c) 2016-2017 Isis Agora Lovecruft, Henry de Valence
+  idna 1.1.0         MIT OR Apache-2.0, Copyright (c) 2013-2025 The rust-url developers
+  unicode-normalization 0.1.26
+                     MIT OR Apache-2.0, Copyright (c) 2015 The Rust Project Developers
+  Public Suffix List 2026-12-23 (data, contracts/folder-schema/public-mail-domains.v1.json, part "shared_endings")
+                     MPL-2.0, https://publicsuffix.org/list/, cut to the ICANN rules with more than one label;
+                     the file is its own source form, license text: https://mozilla.org/MPL/2.0/
 Build and test tools (not distributed) are listed in apps/client/package.json and
 pnpm-lock.yaml; licensing policy: docs/self-hosting/licensing.md.

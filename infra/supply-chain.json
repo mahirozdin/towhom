@@ -10,118 +10,23 @@
     ],
     "ignore": [
       {
-        "id": "GHSA-25mm-r35j-6hgm",
-        "reason": "npm tar 7.5.24, dev-only via @capacitor/cli 9.1.1 (requires tar ^7.5.3; fixed only in tar 8, every 8.x under two weeks old). The CLI extracts only its own bundled native templates (util/template.js, util/spm.js), never user or remote archives; nothing from it ships in the client or the mobile binaries. Review: move to tar 8 when @capacitor/cli allows it (P6.09).",
+        "id": "GHSA-q375-c72j-q2hj",
+        "reason": "npm tar 8.1.12, dev-only via @capacitor/cli 9.2.0. The fix (8.2.1, 2026-12-25) is under the seven days a new npm release waits here. The advisory is in creating an archive on Windows from file names with an encoded drive letter; the CLI creates none, it only extracts its own bundled native templates (util/template.js, util/spm.js); nothing from it ships in the client or the mobile binaries. Review: from 2027-01-02 update the lockfile to tar 8.2.1 or later and remove this entry.",
         "until": "2027-01-09"
       },
       {
-        "id": "GHSA-343g-5v7x-x325",
-        "reason": "npm tar 7.5.24, dev-only via @capacitor/cli 9.1.1 (requires tar ^7.5.3; fixed only in tar 8, every 8.x under two weeks old). The CLI extracts only its own bundled native templates (util/template.js, util/spm.js), never user or remote archives; nothing from it ships in the client or the mobile binaries. Review: move to tar 8 when @capacitor/cli allows it (P6.09).",
+        "id": "GHSA-p9q2-3w37-w9wr",
+        "reason": "npm minimatch 11.0.23, dev-only via eslint, typescript-eslint and glob (rimraf of @capacitor/cli). The fix (11.0.25, 2026-12-25) is under the seven days a new npm release waits here. The advisory is CPU time for a hostile glob pattern; the only patterns are those of this repository's own lint configuration and scripts, and nothing from it ships in the client or the mobile binaries. Review: from 2027-01-02 update the lockfile to minimatch 11.0.25 or later and remove this entry.",
         "until": "2027-01-09"
       },
       {
-        "id": "GHSA-3wwj-8j6r-q339",
-        "reason": "npm tar 7.5.24, dev-only via @capacitor/cli 9.1.1 (requires tar ^7.5.3; fixed only in tar 8, every 8.x under two weeks old). The CLI extracts only its own bundled native templates (util/template.js, util/spm.js), never user or remote archives; nothing from it ships in the client or the mobile binaries. Review: move to tar 8 when @capacitor/cli allows it (P6.09).",
-        "until": "2027-01-09"
-      },
-      {
-        "id": "GHSA-4pf9-5fpx-xmr6",
-        "reason": "npm tar 7.5.24, dev-only via @capacitor/cli 9.1.1 (requires tar ^7.5.3; fixed only in tar 8, every 8.x under two weeks old). The CLI extracts only its own bundled native templates (util/template.js, util/spm.js), never user or remote archives; nothing from it ships in the client or the mobile binaries. Review: move to tar 8 when @capacitor/cli allows it (P6.09).",
-        "until": "2027-01-09"
-      },
-      {
-        "id": "GHSA-5qxq-cgm8-6j7r",
-        "reason": "npm tar 7.5.24, dev-only via @capacitor/cli 9.1.1 (requires tar ^7.5.3; fixed only in tar 8, every 8.x under two weeks old). The CLI extracts only its own bundled native templates (util/template.js, util/spm.js), never user or remote archives; nothing from it ships in the client or the mobile binaries. Review: move to tar 8 when @capacitor/cli allows it (P6.09).",
-        "until": "2027-01-09"
-      },
-      {
-        "id": "GHSA-6wwr-g865-f46r",
-        "reason": "npm tar 7.5.24, dev-only via @capacitor/cli 9.1.1 (requires tar ^7.5.3; fixed only in tar 8, every 8.x under two weeks old). The CLI extracts only its own bundled native templates (util/template.js, util/spm.js), never user or remote archives; nothing from it ships in the client or the mobile binaries. Review: move to tar 8 when @capacitor/cli allows it (P6.09).",
-        "until": "2027-01-09"
-      },
-      {
-        "id": "GHSA-72fp-85cc-g945",
-        "reason": "npm tar 7.5.24, dev-only via @capacitor/cli 9.1.1 (requires tar ^7.5.3; fixed only in tar 8, every 8.x under two weeks old). The CLI extracts only its own bundled native templates (util/template.js, util/spm.js), never user or remote archives; nothing from it ships in the client or the mobile binaries. Review: move to tar 8 when @capacitor/cli allows it (P6.09).",
-        "until": "2027-01-09"
-      },
-      {
-        "id": "GHSA-7c32-79xj-j3jp",
-        "reason": "npm tar 7.5.24, dev-only via @capacitor/cli 9.1.1 (requires tar ^7.5.3; fixed only in tar 8, every 8.x under two weeks old). The CLI extracts only its own bundled native templates (util/template.js, util/spm.js), never user or remote archives; nothing from it ships in the client or the mobile binaries. Review: move to tar 8 when @capacitor/cli allows it (P6.09).",
-        "until": "2027-01-09"
-      },
-      {
-        "id": "GHSA-9239-v992-p74f",
-        "reason": "npm tar 7.5.24, dev-only via @capacitor/cli 9.1.1 (requires tar ^7.5.3; fixed only in tar 8, every 8.x under two weeks old). The CLI extracts only its own bundled native templates (util/template.js, util/spm.js), never user or remote archives; nothing from it ships in the client or the mobile binaries. Review: move to tar 8 when @capacitor/cli allows it (P6.09).",
-        "until": "2027-01-09"
-      },
-      {
-        "id": "GHSA-98v3-7xjr-fg83",
-        "reason": "npm tar 7.5.24, dev-only via @capacitor/cli 9.1.1 (requires tar ^7.5.3; fixed only in tar 8, every 8.x under two weeks old). The CLI extracts only its own bundled native templates (util/template.js, util/spm.js), never user or remote archives; nothing from it ships in the client or the mobile binaries. Review: move to tar 8 when @capacitor/cli allows it (P6.09).",
-        "until": "2027-01-09"
-      },
-      {
-        "id": "GHSA-9hmx-4f52-v64x",
-        "reason": "npm tar 7.5.24, dev-only via @capacitor/cli 9.1.1 (requires tar ^7.5.3; fixed only in tar 8, every 8.x under two weeks old). The CLI extracts only its own bundled native templates (util/template.js, util/spm.js), never user or remote archives; nothing from it ships in the client or the mobile binaries. Review: move to tar 8 when @capacitor/cli allows it (P6.09).",
-        "until": "2027-01-09"
-      },
-      {
-        "id": "GHSA-ffhw-4r4q-5cwv",
-        "reason": "npm tar 7.5.24, dev-only via @capacitor/cli 9.1.1 (requires tar ^7.5.3; fixed only in tar 8, every 8.x under two weeks old). The CLI extracts only its own bundled native templates (util/template.js, util/spm.js), never user or remote archives; nothing from it ships in the client or the mobile binaries. Review: move to tar 8 when @capacitor/cli allows it (P6.09).",
-        "until": "2027-01-09"
-      },
-      {
-        "id": "GHSA-gvrf-jx37-rjv5",
-        "reason": "npm tar 7.5.24, dev-only via @capacitor/cli 9.1.1 (requires tar ^7.5.3; fixed only in tar 8, every 8.x under two weeks old). The CLI extracts only its own bundled native templates (util/template.js, util/spm.js), never user or remote archives; nothing from it ships in the client or the mobile binaries. Review: move to tar 8 when @capacitor/cli allows it (P6.09).",
-        "until": "2027-01-09"
-      },
-      {
-        "id": "GHSA-hqgx-p3r3-2cfg",
-        "reason": "npm tar 7.5.24, dev-only via @capacitor/cli 9.1.1 (requires tar ^7.5.3; fixed only in tar 8, every 8.x under two weeks old). The CLI extracts only its own bundled native templates (util/template.js, util/spm.js), never user or remote archives; nothing from it ships in the client or the mobile binaries. Review: move to tar 8 when @capacitor/cli allows it (P6.09).",
-        "until": "2027-01-09"
-      },
-      {
-        "id": "GHSA-jmj2-9c5q-vw73",
-        "reason": "npm tar 7.5.24, dev-only via @capacitor/cli 9.1.1 (requires tar ^7.5.3; fixed only in tar 8, every 8.x under two weeks old). The CLI extracts only its own bundled native templates (util/template.js, util/spm.js), never user or remote archives; nothing from it ships in the client or the mobile binaries. Review: move to tar 8 when @capacitor/cli allows it (P6.09).",
-        "until": "2027-01-09"
-      },
-      {
-        "id": "GHSA-mhqm-9wj8-w7r4",
-        "reason": "npm tar 7.5.24, dev-only via @capacitor/cli 9.1.1 (requires tar ^7.5.3; fixed only in tar 8, every 8.x under two weeks old). The CLI extracts only its own bundled native templates (util/template.js, util/spm.js), never user or remote archives; nothing from it ships in the client or the mobile binaries. Review: move to tar 8 when @capacitor/cli allows it (P6.09).",
-        "until": "2027-01-09"
-      },
-      {
-        "id": "GHSA-mpg7-vg3p-wc3m",
-        "reason": "npm tar 7.5.24, dev-only via @capacitor/cli 9.1.1 (requires tar ^7.5.3; fixed only in tar 8, every 8.x under two weeks old). The CLI extracts only its own bundled native templates (util/template.js, util/spm.js), never user or remote archives; nothing from it ships in the client or the mobile binaries. Review: move to tar 8 when @capacitor/cli allows it (P6.09).",
-        "until": "2027-01-09"
-      },
-      {
-        "id": "GHSA-p96f-8xj2-g85p",
-        "reason": "npm tar 7.5.24, dev-only via @capacitor/cli 9.1.1 (requires tar ^7.5.3; fixed only in tar 8, every 8.x under two weeks old). The CLI extracts only its own bundled native templates (util/template.js, util/spm.js), never user or remote archives; nothing from it ships in the client or the mobile binaries. Review: move to tar 8 when @capacitor/cli allows it (P6.09).",
-        "until": "2027-01-09"
-      },
-      {
-        "id": "GHSA-qv2w-fc3h-pm27",
-        "reason": "npm tar 7.5.24, dev-only via @capacitor/cli 9.1.1 (requires tar ^7.5.3; fixed only in tar 8, every 8.x under two weeks old). The CLI extracts only its own bundled native templates (util/template.js, util/spm.js), never user or remote archives; nothing from it ships in the client or the mobile binaries. Review: move to tar 8 when @capacitor/cli allows it (P6.09).",
-        "until": "2027-01-09"
-      },
-      {
-        "id": "GHSA-rgjp-p5j7-w36x",
-        "reason": "npm tar 7.5.24, dev-only via @capacitor/cli 9.1.1 (requires tar ^7.5.3; fixed only in tar 8, every 8.x under two weeks old). The CLI extracts only its own bundled native templates (util/template.js, util/spm.js), never user or remote archives; nothing from it ships in the client or the mobile binaries. Review: move to tar 8 when @capacitor/cli allows it (P6.09).",
-        "until": "2027-01-09"
-      },
-      {
-        "id": "GHSA-wpwg-r92p-fjjh",
-        "reason": "npm tar 7.5.24, dev-only via @capacitor/cli 9.1.1 (requires tar ^7.5.3; fixed only in tar 8, every 8.x under two weeks old). The CLI extracts only its own bundled native templates (util/template.js, util/spm.js), never user or remote archives; nothing from it ships in the client or the mobile binaries. Review: move to tar 8 when @capacitor/cli allows it (P6.09).",
-        "until": "2027-01-09"
-      },
-      {
-        "id": "GHSA-xm6h-2993-3ch9",
-        "reason": "npm tar 7.5.24, dev-only via @capacitor/cli 9.1.1 (requires tar ^7.5.3; fixed only in tar 8, every 8.x under two weeks old). The CLI extracts only its own bundled native templates (util/template.js, util/spm.js), never user or remote archives; nothing from it ships in the client or the mobile binaries. Review: move to tar 8 when @capacitor/cli allows it (P6.09).",
+        "id": "GHSA-w4g8-mp59-hhc3",
+        "reason": "npm glob 15.0.12, dev-only via @capacitor/cli 9.2.0 > rimraf 6.1.6. The fix (15.0.14, 2026-12-25T21:52Z) is under the seven days a new npm release waits here. The advisory is a custom childrenIgnored() exclusion that a literal path prefix in a pattern walks past; the CLI deletes the fixed folders of this repository's own generated native projects through rimraf and gives no exclusion and no pattern of somebody else, and nothing from it ships in the client or the mobile binaries. Review: from 2027-01-02 update the lockfile to glob 15.0.14 or later and remove this entry.",
         "until": "2027-01-09"
       },
       {
         "id": "GHSA-rwwr-mcmf-whxp",
-        "reason": "npm plist 3.1.1, dev-only via @capacitor/cli 9.1.1 (native-run, xcode > simple-plist; all require plist ^3, also in @capacitor/cli 9.2.0). The advisory is in parseBinary, the binary property-list parser first shipped in plist 5.0.0; 3.1.1 has only the XML parser, so the vulnerable code is not installed, and the fix (5.0.1) is an ESM-only major outside the required range. Nothing from it ships in the client or the mobile binaries. Review: remove when plist leaves the lockfile or reaches 5.0.1; never keep it for plist 5.0.0.",
+        "reason": "npm plist 3.1.1, dev-only via @capacitor/cli 9.2.0 (native-run, xcode > simple-plist; all require plist ^3). The advisory is in parseBinary, the binary property-list parser first shipped in plist 5.0.0; 3.1.1 has only the XML parser, so the vulnerable code is not installed, and the fix (5.0.1) is an ESM-only major outside the required range. Nothing from it ships in the client or the mobile binaries. Review: remove when plist leaves the lockfile or reaches 5.0.1; never keep it for plist 5.0.0.",
         "until": "2027-03-22"
       }
     ]

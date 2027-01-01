@@ -4,9 +4,10 @@
 //   * after Archive in a label the button stands at the same pixels and is off, so a second click there deletes nothing;
 //   * a row whose headers are on their way is as high as the others, and its two lines stand inside it;
 //   * under a draft one line stands in place of the answers and fits, from 390 to 1440 px.
-import { expect, type Page, test } from '@playwright/test';
+import { expect, type Page } from '@playwright/test';
 import { APPEARANCE_VERSION } from '../src/design/appearance';
 import { BOXES, DesignBackend, NOW, openDesign } from './design-support';
+import { test } from './network-change';
 
 test.use({ timezoneId: 'Europe/Istanbul', locale: 'tr-TR', reducedMotion: 'reduce' });
 

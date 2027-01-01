@@ -4,12 +4,12 @@
 // whole app and act() presses its real buttons: a design change that moves or renames what the guards read turns this test
 // red instead of showing or changing somebody's mail. Expected values: docs/development/live-mvp/p23-live-acceptance.md,
 // "First red tests" of P23.01c. All mail and addresses are synthetic.
-import { existsSync, mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  type LivePage, OutageWatch, TAG, act, attach, compose, discard, openDraft, openMessage, openNotified, ownAddresses, pressFile, pressKey, providerRefused, recordNotifications, reply, requireManualMarkOnOpen, send, shot,
+  FOLDER, type LivePage, MAILBOX, OutageWatch, TAG, act, attach, compose, discard, openDraft, openFolder, openMessage, openNotified, ownAddresses, pressFile, pressKey, providerRefused, recordNotifications, reply, requireManualMarkOnOpen, send, shot,
 } from '../e2e/live-support';
 import { replySubject } from '../src/composer/reply';
 import { step } from './act-support';
@@ -53,7 +53,8 @@ function readable(): string {
   return seen.join('\n');
 }
 
-/** The page of the driver over jsdom. `pictures`: what could be read when each screenshot was taken. */
+/** The page of the driver over jsdom. `pictures`: what can be read on each picture `take` kept. One that was thrown away, because something
+ *  changed while it was taken, is none of them: how often that happens depends on the machine. */
 function pageOf(app: MountedApp) {
   const pictures: string[] = [];
   const filled: string[] = [];
@@ -84,18 +85,16 @@ function pageOf(app: MountedApp) {
     waitForSelector: (selector: string, o?: { state?: string }) => there(selector, o?.state !== 'detached'),
     waitForTimeout: (ms: number) => step(() => new Promise((res) => setTimeout(res, ms))),
     frames: () => [null, ...document.querySelectorAll('iframe')].map((f) => ({ evaluate: async () => f?.srcdoc ?? '' })),
-    screenshot: vi.fn(async () => {
-      pictures.push(readable());
-      return Buffer.from('picture');
-    }),
+    screenshot: vi.fn(async () => Buffer.from(readable())),
   };
   return { page: page as unknown as LivePage, pictures, filled, screenshot: page.screenshot };
 }
 
 /** `conversation`: these messages are one. */
-async function start(mails: Mail[], over: Partial<Net> = {}, conversation: string[] = []) {
+async function start(mails: Mail[], over: Partial<Net> = {}, conversation: string[] = [], folders = FOLDERS, second = false) {
   const net: Net = { online: true, accounts: [ACC], ...over };
-  const box = mailbox(net, ACC, { folders: FOLDERS, mails });
+  const box = mailbox(net, ACC, { folders, mails });
+  if (second) mailbox(net, ACC2, { folders: [folder('g-inbox', 'INBOX', 'inbox'), folder('g-user', 'Özel klasör')], mails: [] });
   for (const id of conversation) {
     const meta = box.feed.messages.get(id);
     if (meta) meta.thread_id = 't-conversation';
@@ -114,7 +113,11 @@ async function start(mails: Mail[], over: Partial<Net> = {}, conversation: strin
   const actions = () => app.seen.filter((s) => s.method === 'POST' && s.path === '/v1/actions').map((s) => s.body as Record<string, unknown>);
   return { ...app, ...driver, box, shown, actions };
 }
-const take = (a: { page: LivePage }, name = 'picture') => shot(a.page, name, dir, OWN);
+const take = async (a: { page: LivePage; pictures: string[] }, name = 'picture') => {
+  const path = await shot(a.page, name, dir, OWN);
+  a.pictures.push(readFileSync(path, 'utf8'));
+  return path;
+};
 const PRIVATE = ['Zeynep', 'zeynep@', 'Fatura', 'Borcunuz', 'Özel klasör', OWNER, PEER];
 const nothingPrivate = (text: string | undefined) => {
   expect(text).toBeTruthy();
@@ -250,6 +253,34 @@ describe('shot', () => {
     expect(a.pictures[0]).not.toContain('live.peer');
   }, TIMEOUT);
 
+  it('counts only the picture it kept: a sync that ends while one is taken makes it take another', async () => {
+    const a = await start([ours('m-1', 30)]);
+    let end = (): void => undefined;
+    const held = new Promise<void>((res) => { end = res; });
+    a.net.routes?.unshift({ method: 'GET', path: `/v1/accounts/${ACC}/changes`, answer: async () => {
+      await held;
+      return a.box.feed.getAccountChanges({ accountId: ACC, cursor: 'cur.0.sig' });
+    } });
+    await step(() => a.c.online());
+    const foot = () => a.el.querySelector('.sync-foot')?.textContent;
+    await a.until(() => foot() === 'Syncing…');
+    const real = a.screenshot.getMockImplementation() as () => Promise<Buffer<ArrayBuffer>>;
+    a.screenshot.mockImplementationOnce(async () => {
+      const picture = await real();
+      end();
+      await a.until(() => foot() !== 'Syncing…');
+      return picture;
+    });
+    await take(a, 'first');
+    expect(a.screenshot).toHaveBeenCalledTimes(2);
+    await a.openSettings('accounts');
+    await a.settle();
+    await take(a, 'second');
+    expect(a.pictures).toHaveLength(2);
+    expect(a.pictures[0]).not.toContain('Syncing');
+    expect(a.pictures[1]).toContain('Mailboxes');
+  }, TIMEOUT);
+
   it('keeps no picture of something that changed while it was taken', async () => {
     const a = await start([ours('m-1', 30)]);
     const title = a.el.querySelector('#workspace-list-title') as HTMLElement;
@@ -266,8 +297,7 @@ describe('shot', () => {
       late.className = 'late';
       late.textContent = 'Zeynep yazdı';
       a.el.append(late);
-      a.pictures.push(readable());
-      return Buffer.from('picture');
+      return Buffer.from(readable());
     });
     await take(a, 'late'); // what appears later was never shown
     nothingPrivate(a.pictures.at(-1));
@@ -410,6 +440,59 @@ describe('opening and changing mail', () => {
   }, TIMEOUT);
 });
 
+// P24.08: the sidebar has one row per box and per folder name, and an account is a row with its state only
+describe('finding the boxes, the folders and the mailbox', () => {
+  const PLACES = [folder('f-inbox', 'INBOX', 'inbox'), folder('f-archive', 'Arşiv', 'archive'), folder('f-junk', 'İstenmeyen', 'junk'), folder('f-trash', 'Çöp', 'trash'), folder('f-user', 'Özel klasör')];
+  const at = (id: string, minute: number, where: string) => ours(id, minute, undefined, { folders: [where] });
+  const ALL = [at('m-1', 50, 'f-inbox'), at('m-ar', 40, 'f-archive'), at('m-ju', 30, 'f-junk'), at('m-tr', 20, 'f-trash'), at('m-us', 10, 'f-user')];
+  const rows = (a: MountedApp) => [...a.el.querySelectorAll<HTMLElement>('.inbox-row')].map((x) => x.dataset['messageId']);
+  const lists = async (a: MountedApp, ...ids: string[]) => {
+    await a.until(() => rows(a).join() === ids.join());
+    expect(rows(a)).toEqual(ids);
+  };
+
+  it('opens Archive, Spam, Trash and the inbox by their role, and a folder by its row; one row says how the mailbox is connected', async () => {
+    const a = await start(ALL, {}, [], PLACES);
+    for (const [role, id] of [['archive', 'm-ar'], ['junk', 'm-ju'], ['trash', 'm-tr'], ['inbox', 'm-1']] as const) {
+      await openFolder(a.page, role);
+      await lists(a, id);
+    }
+    const own = a.el.querySelectorAll<HTMLElement>(FOLDER);
+    expect([...own].map((x) => [x.dataset['folderId'], x.querySelector('.tree-name')?.textContent])).toEqual([['f-user', 'Özel klasör']]);
+    await a.press(FOLDER);
+    await lists(a, 'm-us');
+    const mailboxes = [...a.el.querySelectorAll<HTMLElement>(MAILBOX)];
+    expect(mailboxes.map((x) => [x.dataset['account'], x.dataset['state'], x.querySelector('.tree-mailbox-name') !== null])).toEqual([[ACC, 'connected', true]]);
+  }, TIMEOUT);
+
+  it('moves a tagged message from Archive to the inbox, which has no folder row, and nobody else\'s', async () => {
+    const a = await start([...ALL, mail('m-x', 5, { folders: ['f-archive'] })], {}, [], PLACES);
+    await requireManualMarkOnOpen(a.page);
+    await openFolder(a.page, 'archive');
+    await lists(a, 'm-ar', 'm-x');
+    await openMessage(a.page, 'm-ar', OWN);
+    await a.shown('article.reader');
+    await expect(act(a.page, 'move', 'role:"], *', OWN)).rejects.toThrow(/no such action/);
+    await act(a.page, 'move', 'role:inbox', OWN);
+    await a.until(() => a.actions().length > 0);
+    await a.settle();
+    expect(a.box.feed.messages.get('m-ar')?.folder_ids).toEqual(['f-inbox']);
+    expect(a.box.feed.messages.get('m-x')?.folder_ids).toEqual(['f-archive']);
+    expect(a.actions()).toHaveLength(1);
+  }, TIMEOUT);
+
+  it('shows no folder name and no address of the sidebar, also not in the text that says where a folder is', async () => {
+    const net: Partial<Net> = { accounts: [ACC, ACC2] };
+    const a = await start(ALL, net, [], PLACES, true);
+    await a.until(() => a.el.querySelectorAll(MAILBOX).length === 2 && a.el.querySelector(FOLDER) !== null);
+    expect(readable()).toContain('Özel klasör');
+    await take(a, 'sidebar');
+    nothingPrivate(a.pictures[0]);
+    expect(a.pictures[0]).toContain('Folders in your accounts');
+    expect(a.pictures[0]).not.toMatch(/towhom\.test|In generic/);
+  }, TIMEOUT);
+});
+
 describe('writing', () => {
   const drafts = (a: MountedApp) => a.seen.filter((s) => s.path.startsWith('/v1/drafts') && s.method !== 'GET');
 
@@ -494,7 +577,7 @@ describe('the provider refuses the account', () => {
     await a.until(() => a.el.querySelector('[data-connection="auth_required"]') !== null);
     expect(await providerRefused(a.page)).toBe(true);
     await a.press('[data-action="open-inbox"]');
-    await a.until(() => a.el.querySelector('.workspace [data-section="mailbox"][data-state="auth_required"]') !== null);
+    await a.until(() => a.el.querySelector('.workspace [data-section="accounts"] [data-state="auth_required"]') !== null);
     expect(a.el.querySelector('[data-connection]')).toBeNull();
     expect(await providerRefused(a.page)).toBe(true);
   }, TIMEOUT);

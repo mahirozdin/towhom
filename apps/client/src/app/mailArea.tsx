@@ -45,7 +45,7 @@ import { createAccountIdentities } from '../sync/accountIdentity';
 import { createAiSource } from '../sync/ai';
 import { createEnvelopeReader } from '../sync/envelopes';
 import { createNotificationPreviewSource, createPushRegistrar, pushAvailable } from '../sync/push';
-import type { MailHints } from '../sync/hints';
+import type { FolderResults, MailHints } from '../sync/hints';
 import { createRemindersSource } from '../sync/reminders';
 import { createRemoteImageSource, createUnsubscribeSource } from '../sync/remoteContent';
 import { createScreenerDecider } from '../sync/screener';
@@ -53,6 +53,25 @@ import { createServerSearchSource } from '../sync/search';
 import { createSmartBoxSource } from '../sync/smartBoxes';
 import { createAttachmentLister, createAttachmentSource, createBodySource } from '../sync/streams';
 import { createTaskCorrector } from '../sync/taskCorrection';
+import { createUserFolderSource } from '../sync/userFolders';
+
+/** This profile asked the browser to keep its storage (P25.06). */
+const KEEP_ASKED_SETTING = 'storage.keep_asked';
+
+/**
+ * Asks the browser once per profile not to clear the store by itself (ADR-0037 measure 5): with folders a cleared store costs
+ * minutes, because every message is read and tested again. Whatever it answers, it is not asked twice.
+ */
+function askToKeepStorage(store: MailStoreCaller, surface: Pick<PlatformAdapter, 'requestPersistentStorage'>): () => void {
+  let asked: Promise<unknown> | null = null;
+  return () => {
+    asked ??= (async () => {
+      if (await store.call('getSetting', KEEP_ASKED_SETTING) === true) return;
+      await store.call('setSetting', KEEP_ASKED_SETTING, true);
+      await surface.requestPersistentStorage();
+    })().catch(() => undefined);
+  };
+}
 
 // Before the area renders: this module is loaded right before it (P22.01).
 installStyles('mail', mailCss);
@@ -74,6 +93,10 @@ export interface MailAreaProps {
   hints?: MailHints;
   /** P20.05: runs the mail runtimes now (a Send was queued); P21.02: with an account ID, that mailbox's (a mail action). */
   kick?(accountId?: string): void;
+  /** P25.05: sends what the user did with their folders (it was just queued); `now`: also what waits for its next try (P25.08). */
+  kickFolders?(now?: boolean): void;
+  /** P25.07: what the server did with it. */
+  folderResults?: FolderResults;
   /** P20.08: told which messages are on screen, the open one first (their previews are fetched first). */
   onVisible?(messageIds: readonly string[]): void;
   /** P21.02: the mail runtimes and the storage status of this surface, for the sync health line. */
@@ -83,7 +106,7 @@ export interface MailAreaProps {
   /** P22.02: new mail came in this session; what the button of the question about notifications does. */
   notifyAsk?: { enable(): Promise<boolean> };
   /** This surface: capability flags, notifications, push for Settings, and the save dialog of an attachment (P21.04). */
-  surface: Pick<PlatformAdapter, 'capabilities' | 'subscribePush' | 'unsubscribePush' | 'pushSubscribed' | 'devicePlatform' | 'appleBrowser' | 'saveFile' | 'copyText' | 'notify' | 'notificationsDenied'>;
+  surface: Pick<PlatformAdapter, 'capabilities' | 'subscribePush' | 'unsubscribePush' | 'pushSubscribed' | 'devicePlatform' | 'appleBrowser' | 'saveFile' | 'copyText' | 'requestPersistentStorage' | 'notify' | 'notificationsDenied'>;
   /** P21.05: a public computer: its drafts are gone with the page, and the composer says so. */
   publicComputer?: boolean;
   /** P12.10: what decides whether the server can push to this device; omitted = no push. */
@@ -109,7 +132,7 @@ export interface MailAreaSettings extends Pick<SettingsProps, 'server' | 'checkS
   preparePush?(): Promise<unknown>;
 }
 
-export function MailArea({ shell, api, organizationId, store, features, refreshKey, hints, kick, onVisible, health, arrivals, notifyAsk, surface, publicComputer = false, push, settings, onSwitchServer, onAccountDeleted }: MailAreaProps) {
+export function MailArea({ shell, api, organizationId, store, features, refreshKey, hints, kick, kickFolders, folderResults, onVisible, health, arrivals, notifyAsk, surface, publicComputer = false, push, settings, onSwitchServer, onAccountDeleted }: MailAreaProps) {
   const classification = offers({ features }, 'classification');
   const canPush = push ? pushAvailable(surface, push.server, push.publicComputer) : false;
   const identities = useMemo(() => createAccountIdentities(store, createSenderAliasSource(api, { organizationId })), [store, api, organizationId]);
@@ -138,6 +161,12 @@ export function MailArea({ shell, api, organizationId, store, features, refreshK
       drafts: { api, organizationId, temporary: publicComputer },
     };
   }, [api, organizationId, canPush, surface, publicComputer, identities, classification, hints]);
+  const withFolders = offers({ features }, 'user_folders');
+  const folders = useMemo(() => (withFolders ? createUserFolderSource(store, () => kickFolders?.(), {
+    onRetry: () => kickFolders?.(true), temporary: publicComputer,
+    history: (folderId, cursor) => api.listFolderOperations({ organizationId, folderId, ...(cursor === undefined ? {} : { cursor }) }),
+    ...(publicComputer ? {} : { onUsed: askToKeepStorage(store, surface) }), ...(folderResults ? { results: folderResults } : {}),
+  }) : undefined), [api, organizationId, store, withFolders, kickFolders, publicComputer, surface, folderResults]);
   const actions = useMemo<WorkspaceActions>(() => ({ onQueued: (accountIds) => accountIds.forEach((id) => kick?.(id)) }), [kick]);
   const commands = useMemo<WorkspaceCommands>(() => {
     const device = surface.devicePlatform();
@@ -204,5 +233,5 @@ export function MailArea({ shell, api, organizationId, store, features, refreshK
       plan: createPlanSource(api, organizationId),
     };
   }, [api, organizationId, surface, settings, onSwitchServer, onAccountDeleted, identities, newMail, answered]);
-  return <SignedInMail shell={shell} store={store} classification={classification} refreshKey={refreshKey} actions={actions} commands={commands} health={health} {...(kick ? { kick } : {})} {...(onVisible ? { onVisible } : {})} {...(arrivals ? { arrivals } : {})} {...(notifyQuestion ? { notifyQuestion } : {})} {...sources} {...(settingsProps ? { settings: settingsProps } : {})} />;
+  return <SignedInMail shell={shell} store={store} classification={classification} refreshKey={refreshKey} actions={actions} commands={commands} health={health} {...(kick ? { kick } : {})} {...(onVisible ? { onVisible } : {})} {...(arrivals ? { arrivals } : {})} {...(notifyQuestion ? { notifyQuestion } : {})} {...sources} {...(folders ? { userFolders: folders } : {})} {...(settingsProps ? { settings: settingsProps } : {})} />;
 }

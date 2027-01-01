@@ -11,10 +11,10 @@ import { useT } from '../../i18n/I18nProvider';
 import type { MessageKey } from '../../i18n';
 import {
   type BindingCheck, type Bindings, aliasOf, COMMAND_IDS, type CommandId, DEFAULT_BINDINGS, type ShortcutEnv, checkBinding, chordFromEvent,
-  formatChord, isSingleKey, resolveBindings,
+  formatChord, isSingleKey, PINNED_COMMANDS, resolveBindings,
 } from './shortcuts';
 
-export const COMMAND_LABEL: Readonly<Record<CommandId, MessageKey>> = {
+const COMMAND_LABEL: Readonly<Record<Exclude<CommandId, PinnedCommand>, MessageKey>> = {
   'palette.open': 'commands.cmd.paletteOpen',
   'compose.new': 'commands.cmd.composeNew',
   'compose.send': 'mail.compose.send',
@@ -22,6 +22,7 @@ export const COMMAND_LABEL: Readonly<Record<CommandId, MessageKey>> = {
   'mail.archive': 'commands.cmd.archive',
   'mail.trash': 'mail.actions.trash',
   'mail.move': 'commands.cmd.move',
+  'folders.makePermanent': 'commands.cmd.makePermanent',
   'mail.reply': 'mail.compose.reply',
   'mail.replyAll': 'mail.compose.replyAll',
   'mail.forward': 'mail.compose.forward',
@@ -36,19 +37,29 @@ export const COMMAND_LABEL: Readonly<Record<CommandId, MessageKey>> = {
   'nav.previous': 'commands.cmd.previous',
   'nav.open': 'commands.cmd.open',
   'nav.back': 'commands.cmd.back',
+  'nav.primary': 'commands.cmd.primary',
   'nav.important': 'commands.cmd.important',
   'nav.review': 'commands.cmd.review',
   'nav.all': 'commands.cmd.all',
   'nav.drafts': 'commands.cmd.drafts',
   'settings.open': 'commands.cmd.settings',
   'filter.allAccounts': 'commands.cmd.allAccounts',
+  'folders.new': 'folders.new',
   'shortcuts.open': 'commands.cmd.shortcuts',
 };
+
+type PinnedCommand = (typeof PINNED_COMMANDS)[number];
+const pinnedAt = (c: CommandId) => (PINNED_COMMANDS as readonly CommandId[]).indexOf(c) + 1;
+/** How a command is called; `say` translates. */
+export function commandLabel(say: (key: MessageKey, params?: Record<string, string | number>) => string, c: CommandId): string {
+  const n = pinnedAt(c);
+  return n > 0 ? say('commands.cmd.pinned', { n }) : say(COMMAND_LABEL[c as Exclude<CommandId, PinnedCommand>]);
+}
 
 type Group = 'navigation' | 'writing' | 'message';
 const GROUPS: readonly Group[] = ['navigation', 'writing', 'message'];
 const WRITING: readonly CommandId[] = ['compose.new', 'compose.send', 'mail.reply', 'mail.replyAll', 'mail.forward'];
-const groupOf = (c: CommandId): Group => (WRITING.includes(c) ? 'writing' : c.startsWith('mail.') ? 'message' : 'navigation');
+const groupOf = (c: CommandId): Group => (WRITING.includes(c) ? 'writing' : c.startsWith('mail.') || c === 'folders.makePermanent' ? 'message' : 'navigation');
 
 export interface ShortcutSettingsProps {
   bindings: Bindings;
@@ -72,7 +83,7 @@ export function ShortcutSettings({ bindings, env, absent = [], onChange, onClose
   }, [recording]);
   const keys = env.keys;
   const shown = (chord: string | null) => (chord === null ? t('commands.shortcuts.none') : formatChord(chord, keys));
-  const label = (c: CommandId) => t(COMMAND_LABEL[c]);
+  const label = (c: CommandId) => commandLabel(t, c);
   const check = (c: CommandId, chord: string | null) =>
     checkBinding({ ...bindings, ...Object.fromEntries(absent.map((a) => [a, null])) }, c, chord, env);
 

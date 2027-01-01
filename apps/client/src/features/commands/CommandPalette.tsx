@@ -13,16 +13,16 @@ import { trapTab } from '../../design/focusTrap';
 import { Icon, type IconShape } from '../../design/Icon';
 import { x } from '../../design/icons/entry';
 import {
-  alarmClock, archive, filePen, folderInput, forward, inbox, list, mailOpen, reply, replyAll, search, send, settings, squarePen, star, trash2,
+  alarmClock, archive, filePen, folderInput, forward, funnel, inbox, list, mail, mailOpen, plus, reply, replyAll, search, send, settings, squarePen, star, trash2,
 } from '../../design/icons/mail';
 import { useT } from '../../i18n/I18nProvider';
 import { type PaletteCommand, type PaletteGroup, filterCommands, groupCommands } from './palette';
 import { type Bindings, type CommandId, type KeyPlatform, formatChord } from './shortcuts';
 
 const ICON: Partial<Record<CommandId, IconShape>> = {
-  'compose.new': squarePen, 'compose.send': send, 'search.focus': search, 'mail.archive': archive, 'mail.trash': trash2, 'mail.move': folderInput,
+  'compose.new': squarePen, 'compose.send': send, 'search.focus': search, 'mail.archive': archive, 'mail.trash': trash2, 'mail.move': folderInput, 'folders.makePermanent': funnel, 'folders.new': plus,
   'mail.reply': reply, 'mail.replyAll': replyAll, 'mail.forward': forward, 'mail.star': star, 'mail.markRead': mailOpen, 'mail.snooze': alarmClock,
-  'nav.all': inbox, 'nav.drafts': filePen, 'settings.open': settings,
+  'nav.primary': inbox, 'nav.all': mail, 'nav.drafts': filePen, 'settings.open': settings,
 };
 
 export interface CommandPaletteProps {
@@ -119,7 +119,7 @@ export function CommandPalette({ commands, bindings, keys, onClose, onSearch }: 
           {searchMail ? shown.map((c) => option(c, search)) : groups.map((g) => (
             <li key={g.group} role="group" aria-labelledby={groupId(g.group)}>
               <div id={groupId(g.group)} className="command-palette-group">{t(`commands.group.${g.group}`)}</div>
-              <ul role="presentation">{g.commands.map((c) => option(c, c.command && ICON[c.command] ? ICON[c.command] : list))}</ul>
+              <ul role="presentation">{g.commands.map((c) => option(c, c.icon ?? (c.command && ICON[c.command]) ?? list))}</ul>
             </li>
           ))}
         </ul>

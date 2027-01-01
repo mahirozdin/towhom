@@ -35,6 +35,7 @@ const FROM_FEATHER = new Set(
 /** Lucide's list uses the names that these icons had before Lucide renamed them. */
 const FORMER_NAME: Readonly<Record<string, string>> = {
   'circle-alert': 'alert-circle',
+  'circle-pause': 'pause-circle',
   'octagon-alert': 'alert-octagon',
   'triangle-alert': 'alert-triangle',
   ellipsis: 'more-horizontal',

@@ -17,7 +17,9 @@ import { type MailboxAccount, pendingImportance } from '../src/store/importance'
 import type { StoredMessage } from '../src/store/localStore';
 import type { BodySource, MailStoreCaller } from '../src/store/mailbox';
 import type { MailboxFolder } from '../src/store/mailboxes';
+import type { UserFolderView } from '../src/store/userFolders';
 import type { SmartBoxSource } from '../src/sync/smartBoxes';
+import type { UserFolderSource } from '../src/sync/userFolders';
 
 const renders = vi.hoisted(() => ({ tree: 0, reader: 0, rows: [] as string[] }));
 vi.mock('../src/features/mail/MailboxTree', async (importOriginal) => {
@@ -61,6 +63,9 @@ function fixture() {
     listThread: () => [ROWS[0]],
     listAttachments: () => [],
     enqueueAction: () => undefined,
+    userFolderCounts: () => ({}),
+    folderScanProgress: () => [],
+    mailSpots: (...ids: never[]) => Object.fromEntries((ids[0] as unknown as string[]).map((id) => [id, { primary: true, folders: [] }])),
   };
   const store = {
     call: (method: string, ...args: never[]) => {
@@ -89,17 +94,26 @@ const settle = () => act(async () => {
 const SHELL = { screen: 'mail', show: () => undefined, signOut: () => undefined, lockChanged: () => undefined } as const;
 const ACTIONS = { noticeMs: 0 };
 const SCREENER = { decide: () => Promise.reject(new Error('unused')) };
+/** Two folders of the user (P26.06): the list Primary, and a server that takes moves. */
+const own = (folderId: string, position: number): UserFolderView => ({
+  folderId, name: `Klasör ${folderId}`, icon: 'folder', color: 0, definition: '{"version":1,"senders":[],"cards":[],"except":{"senders":[],"rows":[]}}', editable: true, filtered: false,
+  pausedAt: null, position, pinPosition: position, notify: false, revision: 1, conflicts: [],
+});
+const FOLDERS = {
+  list: () => Promise.resolve([own('F', 1), own('G', 2)]), offer: () => Promise.resolve({ changes: ['place'], fields: [], limits: {}, history_days: 90 }),
+  hold: () => Promise.resolve({ id: 'op', notPinned: [] }), answer: () => Promise.resolve({ id: 'op', notPinned: [] }), opened: () => undefined, onResult: () => () => undefined, temporary: false,
+} as unknown as UserFolderSource;
 const BOXES = { list: () => Promise.resolve([]) } as unknown as SmartBoxSource;
 
 /** The workspace alone, or in the shipped shell, which keeps its notices (P22.02). */
-async function mount(shell = false) {
+async function mount(shell = false, folders = false) {
   const f = fixture();
   host = document.createElement('div');
   document.body.append(host);
   const root = createRoot(host);
   await act(async () => root.render(
     <I18nProvider locale="en">
-      {shell ? <SignedInMail shell={SHELL} classification store={f.store} bodySource={f.bodySource} actions={ACTIONS} screener={SCREENER} smartBoxes={BOXES} />
+      {shell ? <SignedInMail shell={SHELL} classification store={f.store} bodySource={f.bodySource} actions={ACTIONS} screener={SCREENER} smartBoxes={BOXES} {...(folders ? { userFolders: FOLDERS } : {})} />
         : <MailWorkspace classification store={f.store} bodySource={f.bodySource} width={1280} actions={ACTIONS} />}
     </I18nProvider>,
   ));
@@ -110,7 +124,7 @@ async function mount(shell = false) {
     if (!e) throw new Error(`missing ${sel}`);
     return e;
   };
-  await act(async () => q('.tree-item[data-view="all"]').click());
+  await act(async () => q(`.tree-item[data-view="${folders ? 'primary' : 'all'}"]`).click());
   await settle();
   return { el, q, unmount: () => act(() => root.unmount()) };
 }
@@ -141,6 +155,18 @@ describe('P11-K2 an optimistic action re-renders only what it changes', () => {
     const counts = await urgentUpdate(r.q, '.workspace-reader .mail-actions [data-action="archive"]',
       () => r.el.querySelector('.inbox-row[data-message-id="m1"]') === null);
     expect(counts).toEqual({ shown: true, tree: 0, reader: 0, rows: ['m2', 'm3'] });
+    await r.unmount();
+  });
+
+  it('a move to a folder of the user from the reader (P26.06): the same, neither the tree nor the reader', async () => {
+    const r = await mount(true, true);
+    await act(async () => r.q('.inbox-row[data-message-id="m1"]').click());
+    await settle();
+    await act(async () => r.q('.workspace-reader .mail-actions [data-action="move"]').click());
+    await settle();
+    const counts = await urgentUpdate(r.q, '[data-folder-move="F"]', () => r.el.querySelector('.inbox-row[data-message-id="m1"]') === null);
+    expect(counts).toEqual({ shown: true, tree: 0, reader: 0, rows: ['m2', 'm3'] });
+    expect(r.q('.move-question-title').textContent).toBe('Moved to Klasör F');
     await r.unmount();
   });
 

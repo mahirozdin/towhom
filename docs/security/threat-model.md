@@ -1,6 +1,6 @@
 # Threat model and credential security
 
-> Last updated: 2026-12-28 — P23.04, P20.27, P20.19, P20.18, P20.17, P20.15
+> Last updated: 2026-12-30 — P25.03, P23.04, P20.27, P20.19, P20.18, P20.17, P20.15
 > Source: blueprint §14.1–14.3 · Owner of: threats and their controls, the credential vault design, product-account auth and operator access
 
 ToWhom's backend holds full-mailbox credentials for every user, which makes it the highest-value security
@@ -23,6 +23,7 @@ control catalogue that answers it.
 | Supply chain / model artifact tampering | Lockfiles, signed images and releases, SBOM, checksum-pinned model weights (`models/registry`; refused at fetch and at load on any size or SHA-256 difference, P9.02), desktop updates only from an Ed25519-signed manifest with size + SHA-256 checked artifacts, no downgrade, rollback of a failing version ([desktop auto-update](../self-hosting/distribution.md#desktop-auto-update), P16.07), license checks, dependency scanning | I-13; [Licensing](../self-hosting/licensing.md) |
 | Device theft / shared browser | Encrypted local cache, secret storage per surface, session revoke and device list, optional app lock, explicit "public computer" sign-in mode with no persistent cache | ADR [0002](../adr/0002-local-store.md) (gate G-02) |
 | Push path leaks content or metadata; flooding or forged wake-ups (Web Push, APNs/FCM, self-hosted relay) | Opaque wake-up only (version, 128-bit random event ID, kind), encrypted per RFC 8291; client treats a push as a hint and fetches over its authenticated API; relay threats and controls per option | ADR [0013](../adr/0013-self-hosted-push-relay-custom-server.md#relay-options-threat-analysis-p209) (gate G-07) |
+| A folder filter tells whom a user writes with (P25.03) | Names, filters and history field-encrypted per organization and row, request digests keyed, no hash of a name; every statement names organization and user on top of RLS; a foreign folder answers like an unknown one; no agent scope, MCP tool or webhook; errors carry codes only | I-06, I-09; ADR [0037](../adr/0037-user-folders-and-filters.md) |
 | Sensitive logs and backups | Allowlisted log schema, no bodies/secrets, encrypted backups, restore-purge tests | I-06, I-10 |
 | Billing abuse / races | Verified receipts, event dedupe, atomic credit reservations, server-side entitlements | ADR [0012](../adr/0012-billing-credits-entitlements.md) |
 

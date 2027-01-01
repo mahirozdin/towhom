@@ -17,7 +17,7 @@ import { inbox } from '../../design/icons/mail';
 import { useT } from '../../i18n/I18nProvider';
 import type { StoredMessage } from '../../store/localStore';
 import type { PagerState } from '../../store/mailbox';
-import { InboxRowView } from './InboxRow';
+import { type FolderTag, InboxRowView } from './InboxRow';
 import { ListError } from './listStates';
 import { ListSkeleton } from './ListSkeleton';
 import type { RowMarks } from './markMatches';
@@ -58,6 +58,10 @@ export interface InboxListProps {
   marks?: RowMarks;
   /** P22.32: a list of sent mail or drafts: its rows name the recipients. */
   outgoing?: boolean;
+  /** P25.09: the user's other folders by ID (InboxRow.tsx); a stable map. */
+  folderNames?: ReadonlyMap<string, string>;
+  /** P26.01: the unpinned folders a row of Primary can name. */
+  folderTags?: ReadonlyMap<string, FolderTag>;
   /** P22.03: where the list stood, and over which rows, when a search took its place. */
   start?: ListPlace | null;
   /** P20.08: told the message IDs of the rendered rows whenever they change. */
@@ -84,7 +88,7 @@ function followPane(pane: HTMLElement, rows: HTMLElement | null, top: number, la
 }
 
 export function InboxList({
-  state, selectedId, onOpen, onLoadMore, viewportHeight = 640, account, showImportance = false, rowAside, empty: nothing, onRetry, selection, rowBadge, marks, outgoing = false, start = null, onVisible,
+  state, selectedId, onOpen, onLoadMore, viewportHeight = 640, account, showImportance = false, rowAside, empty: nothing, onRetry, selection, rowBadge, marks, outgoing = false, folderNames, folderTags, start = null, onVisible,
 }: InboxListProps) {
   const t = useT();
   const today = useToday();
@@ -191,7 +195,7 @@ export function InboxList({
           <Row key={m.messageId} message={m} index={range.start + i} height={row} compact={compact} today={today} setSize={state.hasMore ? -1 : state.items.length}
             current={m.messageId === selectedId} onOpen={onOpen} showImportance={showImportance} outgoing={outgoing}
             {...(selection && !m.remoteOnly ? { checked: selection.selected.has(m.messageId), onToggle: selection.onToggle } : {})}
-            {...(account ? { account } : {})} {...(rowAside ? { rowAside } : {})} {...(rowBadge ? { rowBadge } : {})} {...(marks ? { marks } : {})} />
+            {...(account ? { account } : {})} {...(rowAside ? { rowAside } : {})} {...(rowBadge ? { rowBadge } : {})} {...(marks ? { marks } : {})} {...(folderNames ? { folderNames } : {})} {...(folderTags ? { folderTags } : {})} />
         ))}
       </ul>}
       {state.loading && state.items.length > 0 ? <p role="status">{t('mail.inbox.loading')}</p> : null}

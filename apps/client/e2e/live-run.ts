@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// What steps 9–32 of the live acceptance need around the app (P23.09, docs/development/live-mvp/p23-live-acceptance.md): the
+// What steps 9–33 of the live acceptance need around the app (P23.09, docs/development/live-mvp/p23-live-acceptance.md): the
 // mailbox seen from outside, the peer, and the run's own stack. Each has two forms. On the live account the mailbox is read by
 // gmail_audit.py, and the peer is a person: a step waits for the tagged message, and after a mail to the peer
 // it waits until a person has confirmed what the peer received. On the local server (live.sh walk --local) local_audit.py reads, and bob's mailbox sends and is read.
@@ -52,7 +52,7 @@ const refuse = () => writeFileSync(refusedFile(), '', { mode: 0o600 });
 const refused = () => existsSync(refusedFile());
 /** This step may not run now. Steps 0–8 never sign in to the live account. */
 export const blocked = (step: number, surface: string) =>
-  (step >= 9 && refused()) || (step > 11 && step < 32 && existsSync(stopFile(surface)));
+  (step >= 9 && refused()) || (step > 11 && step !== 32 && existsSync(stopFile(surface)));
 
 /** The app, on the page of the step that runs now, says that the provider refuses the account. A page that is gone or does not answer says nothing. */
 let appRefused: () => Promise<boolean> = async () => false;
@@ -81,7 +81,7 @@ export async function stopWhenRefused(page: () => LivePage, step: () => Promise<
 // ---------------------------------------------------------------------------------------------------------------------
 // The mailbox, seen from outside the app
 
-type Audit = 'prepare' | 'snapshot' | 'list' | 'count' | 'clean' | 'compare';
+type Audit = 'prepare' | 'snapshot' | 'list' | 'count' | 'archived' | 'archive-folder' | 'clean' | 'compare';
 
 /** Exit code and output. A refusal of the provider ends the run: every surface stops, and the audit asks no more either. */
 export function audit(command: Audit, ...args: string[]): { code: number; out: string } {
@@ -91,8 +91,9 @@ export function audit(command: Audit, ...args: string[]): { code: number; out: s
     env: LOCAL ? { ...process.env, LOCAL_IMAP_PORT: mailPort(), E2E_MAIL_PASSWORD: mailPassword() } : process.env,
   });
   // Gmail once left a look into the mailbox without an answer for 5 minutes; a look changes nothing, so it is asked again.
-  let r = ask(command === 'list' || command === 'count' ? 60_000 : 300_000);
-  if (r.status === null && (command === 'list' || command === 'count')) r = ask(300_000);
+  const look = ['list', 'count', 'archived', 'archive-folder'].includes(command);
+  let r = ask(look ? 60_000 : 300_000);
+  if (r.status === null && look) r = ask(300_000);
   if (r.status === 3) refuse();
   if (r.status === null || r.status > 1 || (r.status === 1 && command !== 'clean' && command !== 'compare')) throw new Error(`audit ${command}: exit ${r.status} ${r.stderr}`);
   return { code: r.status, out: r.stdout };

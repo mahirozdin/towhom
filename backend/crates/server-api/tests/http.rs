@@ -25,6 +25,8 @@
 //!   denied principal and account like the other mailbox endpoints (details in `tests/backfill.rs`).
 //! * P10.04: the smart box endpoints are served to the owner and answer 404 to every denied principal and to a
 //!   member without any grant (details in `tests/smart_boxes.rs`).
+//! * P25.03: the user folder endpoints are served to the owner, answer 404 to every denied principal and to a member
+//!   without any grant, and 403 to every agent (details in `tests/user_folders.rs`).
 //! * P14.18: folders, the message list and a thread are served to a granted member and answer 404 to every denied
 //!   principal and account like the other mailbox endpoints; the event replay is each member's own (details in
 //!   `tests/mail_read.rs`).
@@ -199,6 +201,50 @@ struct Grants {
     /// P12.21: declared aliases of the owner's IMAP account [`ACCT_A3`]: one to remove, one already verified.
     alias_remove: String,
     alias_verify: String,
+    /// P25.04: an operation on the owner's folder [`FOLDER_KEEP`].
+    folder_operation: String,
+}
+
+/// P25.03: the owner's folders, one to change and one to delete, and the ID of a new one.
+const FOLDER_KEEP: &str = "01900000-0000-7000-8000-0000000f2501";
+const FOLDER_DEL: &str = "01900000-0000-7000-8000-0000000f2502";
+const FOLDER_NEW: &str = "01900000-0000-7000-8000-0000000f2503";
+
+fn folder_create(id: &str, name: &str) -> wire::UserFolderCreate {
+    wire::UserFolderCreate {
+        folder_id: id.to_owned(),
+        name: name.to_owned(),
+        icon: None,
+        color: None,
+        definition: None,
+        pinned: None,
+    }
+}
+
+fn folder_resume(id: &str) -> wire::FolderChange {
+    wire::FolderChange {
+        place: None,
+        add: None,
+        close: None,
+        pause: None,
+        resume: Some(wire::FolderOnlyChange {
+            folder: id.to_owned(),
+        }),
+        pin: None,
+    }
+}
+
+fn folder_update() -> wire::UserFolderUpdate {
+    wire::UserFolderUpdate {
+        name: None,
+        icon: None,
+        color: None,
+        position: None,
+        notify: None,
+        pinned: None,
+        pin_position: None,
+        replaces: None,
+    }
 }
 
 /// P12.07: a second live session of the owner of A (no token), the target of revokeSession.
@@ -701,6 +747,48 @@ fn request_for(
         ),
         "deleteSmartBox" => wire::delete_smart_box_request(&grants.smart_box_del, key, None, org),
         "previewSmartBox" => wire::preview_smart_box_request(&grants.smart_box, None, org),
+        // P25.03: the owner's own folders (no account in the path; foreign callers see nothing).
+        "listUserFolders" => wire::list_user_folders_request(None, org),
+        "createUserFolder" => {
+            wire::create_user_folder_request(key, None, org, &folder_create(FOLDER_NEW, "New"))
+        }
+        "updateUserFolder" => wire::update_user_folder_request(
+            FOLDER_KEEP,
+            key,
+            None,
+            org,
+            // No change, so the folder keeps revision 1 for saveUserFolderFilter.
+            &wire::UserFolderUpdate {
+                notify: Some(false),
+                ..folder_update()
+            },
+        ),
+        "deleteUserFolder" => wire::delete_user_folder_request(FOLDER_DEL, key, None, org),
+        "saveUserFolderFilter" => wire::save_user_folder_filter_request(
+            FOLDER_KEEP,
+            key,
+            None,
+            org,
+            Some("\"1\""),
+            &wire::UserFolderFilter {
+                definition: r#"{"version":1,"senders":[{"kind":"domain","value":"firma.example"}],"cards":[],"except":{"senders":[],"rows":[]}}"#.to_owned(),
+            },
+        ),
+        // P25.04: a change that needs no message, its history and the undo of what the sweep deleted before.
+        "listFolderOperations" => {
+            wire::list_folder_operations_request(FOLDER_KEEP, None, None, org)
+        }
+        "applyFolderOperation" => wire::apply_folder_operation_request(
+            key,
+            None,
+            org,
+            &wire::FolderOperationRequest {
+                changes: vec![folder_resume(FOLDER_KEEP)],
+            },
+        ),
+        "undoFolderOperation" => {
+            wire::undo_folder_operation_request(&grants.folder_operation, key, None, org)
+        }
         // P14.10: the owner's automation policies (a policy names its account in the definition; foreign callers see
         // nothing). The owner enables, then kills (contract order), then dry-runs the revoked policy.
         "listAutomations" => wire::list_automations_request(None, org),
@@ -1042,6 +1130,7 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
         automation: String::new(),
         alias_remove: String::new(),
         alias_verify: String::new(),
+        folder_operation: String::new(),
     };
     // P14.05: two endpoints of the owner; a dead delivery of the first to replay.
     for (key, slot) in [("seed-webhook", 0), ("seed-webhook-del", 1)] {
@@ -1231,6 +1320,39 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
             grants.smart_box_del = id;
         }
     }
+    // P25.03: the owner's folders for the folder endpoints.
+    for (id, name) in [(FOLDER_KEEP, "Keep"), (FOLDER_DEL, "Delete")] {
+        let r = send(
+            &app,
+            wire::create_user_folder_request(
+                &format!("seed-folder-{name}"),
+                None,
+                Some(ORG_A),
+                &folder_create(id, name),
+            ),
+            Some(&owner),
+        )
+        .await;
+        assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    }
+    let r = send(
+        &app,
+        wire::apply_folder_operation_request(
+            "seed-folder-operation",
+            None,
+            Some(ORG_A),
+            &wire::FolderOperationRequest {
+                changes: vec![folder_resume(FOLDER_KEEP)],
+            },
+        ),
+        Some(&owner),
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    grants.folder_operation = r
+        .decode_as(wire::apply_folder_operation_decode)
+        .expect("operation")
+        .operation_id;
     // P14.10: the owner's policy for the automation endpoints; the dry run needs the account's own address.
     f.store_email(ORG_A, ACCT_A, "owner@alpha.test").await;
     let r = send(
@@ -1704,13 +1826,15 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
                 spec.id,
                 "listSmartBoxes"
                     | "createSmartBox"
+                    | "listUserFolders"
+                    | "createUserFolder"
                     | "listReminders"
                     | "listScheduledSends"
                     | "listAutomations"
             ) && ((*user == U_PERSONAL && org.is_none())
                 || (*user == U_OWNER_B && *org == Some(ORG_B)))
             {
-                continue; // one's own boxes in one's own organization (P10.04; never A's boxes)
+                continue; // one's own boxes and folders in one's own organization (P10.04, P25.03; never A's)
             }
             if spec.id == "listMyInvitations" {
                 // P14.01: one's own invitations, whatever organization is named (a malformed header stays 404);

@@ -589,6 +589,44 @@ describe('a failed token refresh never ends the session (P20.01)', () => {
     expect(await s.accessToken()).toBe('at-2');
   });
 
+  it('"Retry now" ends the pause and settles with the new token; several share one attempt (P26.21)', async () => {
+    const { s, seen } = session([lost, lost, lost, good(2)]);
+    vi.setSystemTime(T0 + 700_000);
+    await s.accessToken();
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(seen).toHaveLength(3); // the next pause is 4 s
+    await Promise.all([s.retryNow(), s.retryNow()]);
+    expect(s.current()).toBe('at-2');
+    await s.retryNow(); // nothing waits any more
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(seen).toHaveLength(4);
+  });
+
+  it('"Retry now" during an attempt that then fails makes one more, and waits for it', async () => {
+    const { s, seen } = session([silent, good(2)]);
+    vi.setSystemTime(T0 + 700_000);
+    void s.accessToken();
+    const done = s.retryNow();
+    await vi.advanceTimersByTimeAsync(15_001);
+    await done;
+    expect([seen.length, s.current()]).toEqual([2, 'at-2']);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(seen).toHaveLength(2);
+  });
+
+  it('"Retry now" keeps the pause the server asked for, and does nothing after a sign-out', async () => {
+    const { s, seen } = session([typed(429, 'rate_limited', { 'Retry-After': '90' }), good(2)]);
+    vi.setSystemTime(T0 + 700_000);
+    await s.accessToken();
+    await s.retryNow();
+    await vi.advanceTimersByTimeAsync(89_999);
+    expect(seen).toHaveLength(1);
+    s.signOut();
+    await s.retryNow();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(seen).toHaveLength(1);
+  });
+
   it('sign-out during the pause stops the retries and the listener', async () => {
     const { s, seen, hints } = session([lost]);
     vi.setSystemTime(T0 + 700_000);

@@ -782,6 +782,8 @@ async fn chaos_run(seed: u64, db: PgPool) {
     let folder = |id: &str, role: FolderRole| RemoteFolder {
         provider_id: OpaqueId::new(id).expect("folder"),
         name: id.to_owned(),
+        path: None,
+        parent: None,
         role: Some(role),
         uidvalidity: None,
     };

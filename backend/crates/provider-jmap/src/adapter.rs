@@ -22,7 +22,7 @@
 //!
 //! Bodies are streamed into memory for the caller only (I-06); errors are taxonomy kinds only.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Mutex as StdMutex;
 use std::time::{Duration, Instant};
 
@@ -42,7 +42,9 @@ use tokio::sync::Mutex;
 
 use crate::client::{Invocation, JmapClient, response_for};
 use crate::error::{JmapError, MethodErrorType};
-use crate::mail::{ChangesOutcome, DataType, EmailPatch, EmailSet, JmapEmail, SetOutcome};
+use crate::mail::{
+    ChangesOutcome, DataType, EmailPatch, EmailSet, JmapEmail, JmapMailbox, SetOutcome,
+};
 use crate::push::{EventSource, PushEvent};
 
 /// Largest message fetched whole (engineering bound; providers accept 25–50 MB).
@@ -53,6 +55,9 @@ pub const MAX_MESSAGE_BYTES: u64 = 50 << 20;
 /// its complete fields within this bound instead of failing the fetch (P16.31).
 pub const MAX_HEADER_BYTES: u64 = 1 << 20;
 
+/// More levels of mailboxes than this are not followed: the mailbox has no path.
+const MAX_LEVELS: usize = 64;
+
 /// One mailbox as the adapter lists it: id, display name, RFC 8621 role.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ListedMailbox {
@@ -60,8 +65,35 @@ pub struct ListedMailbox {
     pub id: OpaqueId,
     /// Display name.
     pub name: String,
+    /// The names from the root to this mailbox (P24.02); `None` when a parent is missing from the list, a name is
+    /// empty, or there are more than [`MAX_LEVELS`] levels (a cycle).
+    pub path: Option<Vec<String>>,
+    /// The `Mailbox` id of the parent, also when the list lacks it (P24.12).
+    pub parent: Option<String>,
     /// Role (`inbox`, `sent`, `drafts`, …), lower case.
     pub role: Option<String>,
+}
+
+/// The names from the root to each of `boxes` ([`ListedMailbox::path`]), in the same order.
+fn paths(boxes: &[JmapMailbox]) -> Vec<Option<Vec<String>>> {
+    let by_id: HashMap<&str, &JmapMailbox> = boxes.iter().map(|m| (m.id.as_str(), m)).collect();
+    let path = |own: &JmapMailbox| {
+        let mut names = Vec::new();
+        let mut next = Some(own);
+        while let Some(m) = next {
+            if m.name.is_empty() || names.len() == MAX_LEVELS {
+                return None;
+            }
+            names.push(m.name.clone());
+            next = match m.parent_id.as_deref() {
+                Some(parent) => Some(*by_id.get(parent)?),
+                None => None,
+            };
+        }
+        names.reverse();
+        Some(names)
+    };
+    boxes.iter().map(path).collect()
 }
 
 #[derive(Debug, Default)]
@@ -280,7 +312,8 @@ impl<R: Resolve> JmapAdapter<R> {
         let mut roles = BTreeMap::new();
         let mut listed = BTreeMap::new();
         let mut out = Vec::new();
-        for m in boxes {
+        let paths = paths(&boxes);
+        for (m, path) in boxes.into_iter().zip(paths) {
             let Ok(id) = OpaqueId::new(m.id.clone()) else {
                 continue;
             };
@@ -292,6 +325,8 @@ impl<R: Resolve> JmapAdapter<R> {
             out.push(ListedMailbox {
                 id,
                 name: m.name,
+                path,
+                parent: m.parent_id,
                 role,
             });
         }

@@ -191,7 +191,7 @@ fn audit_err(_: audit::AuditError) -> ServiceError {
     ServiceError::Internal("audit")
 }
 
-fn first_party_only() -> Result<(), ServiceError> {
+pub(crate) fn first_party_only() -> Result<(), ServiceError> {
     if crate::agents::current_agent().is_some() {
         Err(ServiceError::ScopeRequired)
     } else {

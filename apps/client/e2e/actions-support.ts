@@ -8,14 +8,20 @@
 //     click to the DOM change, each action on its first and only attempt in the page), before anything reaches the
 //     network; each becomes one desired-state outbox action. An action over 50 ms throws OverBudget, and the specs run
 //     the scenario once more on a fresh page (withSecondOpinion, e2e/perf-gate.ts: a load spike of the shared host only
-//     adds time); it fails when the fresh run is over budget too. Any other failure fails at once;
+//     adds time); it fails when the fresh run is over budget too. Any other failure fails at once. On a busy machine the
+//     first timed scenario of a run waits before it measures (quietBefore, P24.14); nothing is measured more often;
 //   * undo cancels the pending action: the outbox no longer holds it and the message is back;
+//   * a move over three mailboxes (P24.04) is one action per mailbox, each to its own folder, within the same 50 ms;
+//   * a move to a folder of the user by V and Enter (P26.06) shows within the same 50 ms and queues nothing for a provider;
+//   * the same by the mouse (P26.08): from letting go of the dragged row until it is gone;
 //   * a batch across mailboxes is one action per mailbox; a message removed by sync meanwhile fails alone and the
 //     notice says how many changed and why the rest did not (partial success);
 //   * opening a message renders from the local cache without asking the backend; an uncached body shows a skeleton,
 //     then the fetched body; mark-read follows the user's preference (at once by default, after a delay, never).
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
-import { OverBudget } from './perf-gate';
+import { OverBudget, QUIET_WAIT_MS, untilQuiet } from './perf-gate';
 
 export const HARNESS = '/e2e/harness/actions.html';
 /** The harness URL with a query string on the surface under test (a path on the web, app://towhom in Electron). */
@@ -36,28 +42,30 @@ type Harness = {
   set(k: string, v: string): Promise<void>;
   bodyCalls(): string[];
   queued(): number;
+  folderOps(): Promise<{ state: string; op: { kind: string; changes?: unknown } }[]>;
 };
 const h = <T,>(page: Page, fn: (x: Harness) => T | Promise<T>) =>
   page.evaluate(`(${fn.toString()})(globalThis.__towhomE2E)`) as Promise<T>;
 const outbox = async (page: Page) => (await h(page, (x) => x.actions())).map((a) => [a.kind, a.accountId, a.messageIds, a.value ?? a.targetFolderId, a.state]);
 const rowIds = (page: Page) => page.locator('.inbox-row').evaluateAll((els) => els.map((e) => e.getAttribute('data-message-id')));
 
-async function open(page: Page, url: string): Promise<string[]> {
+const TWO = ['b1', 'a1', 'a2', 'a3', 'a4', 'b2'];
+async function open(page: Page, url: string, rows = TWO): Promise<string[]> {
   const errors: string[] = [];
   page.on('pageerror', (e) => errors.push(e.message));
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.goto(url);
   await expect(page.locator('#app-root')).toHaveAttribute('data-seeded', 'true', { timeout: 20_000 });
   await page.locator('.tree-item[data-view="all"]').click();
-  await expect.poll(() => rowIds(page)).toEqual(['b1', 'a1', 'a2', 'a3', 'a4', 'b2']);
+  await expect.poll(() => rowIds(page)).toEqual(rows);
   return errors;
 }
 
 /**
  * Time from a user action to the DOM showing its result, measured inside the page: `trigger` runs the action
- * (a click), `until` is a selector that must match (or, with `absent`, stop matching).
+ * (a click, or Enter in a field), `until` is a selector that must match (or, with `absent`, stop matching).
  */
-async function feedback(page: Page, trigger: { click: string }, until: string, absent = false): Promise<number> {
+async function feedback(page: Page, trigger: { click: string } | { enter: string }, until: string, absent = false): Promise<number> {
   const ms = await page.evaluate(([t, sel, gone]) => new Promise<number>((resolve, reject) => {
     const done = () => (document.querySelector(sel) === null) === gone;
     const t0 = performance.now();
@@ -71,7 +79,8 @@ async function feedback(page: Page, trigger: { click: string }, until: string, a
       mo.disconnect();
       reject(new Error(`no feedback for ${sel}`));
     }, 5000);
-    (document.querySelector(t.click) as HTMLElement).click();
+    if ('click' in t) (document.querySelector(t.click) as HTMLElement).click();
+    else document.querySelector(t.enter)?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true }));
   }), [trigger, until, absent] as const);
   test.info().annotations.push({ type: 'feedback-ms', description: `${until}: ${ms.toFixed(1)}` });
   return ms;
@@ -89,6 +98,27 @@ async function withinBudget(prepare: () => Promise<void>, measure: () => Promise
   await prepare();
   const ms = await measure();
   if (!(ms < FEEDBACK_MS)) throw new OverBudget(`action feedback ${ms.toFixed(1)} ms, budget < ${FEEDBACK_MS} ms`);
+}
+/**
+ * Before a scenario that measures a time: the first of a run waits for a quiet machine (untilQuiet), the others start at
+ * once, so all of them together wait ten minutes at most. The mark is in the run's output directory, which Playwright
+ * empties at the start of a run; every surface has a worker of its own. The wait is not part of the test's time limit.
+ */
+export async function quietBefore(s: { timed?: true }): Promise<void> {
+  if (!s.timed) return;
+  const info = test.info();
+  const runDir = dirname(info.outputDir);
+  const mark = join(runDir, 'waited-for-quiet');
+  if (existsSync(mark)) return;
+  const limit = info.timeout;
+  test.setTimeout(limit + QUIET_WAIT_MS + 60_000);
+  const q = await untilQuiet();
+  test.setTimeout(limit + q.waitedMs);
+  mkdirSync(runDir, { recursive: true });
+  writeFileSync(mark, '');
+  const line = `action feedback measured at load ${q.load.toFixed(1)} on ${q.cpus} processors after ${Math.round(q.waitedMs / 1000)} s of waiting${q.quiet ? '' : ' (never quiet)'}`;
+  info.annotations.push({ type: 'load', description: line });
+  console.log(line);
 }
 const LIST_BAR = '.mail-list .mail-actions';
 
@@ -153,7 +183,7 @@ export const SCENARIOS: { name: string; timed?: true; run: (page: Page, url: Har
   await expect.poll(() => rowIds(page)).toEqual(['b1', 'a1', 'a2', 'a3']);
   await expect(page.locator('.inbox-row[data-message-id="a3"]')).toHaveAttribute('data-flagged', 'true');
   await expect(page.locator('.inbox-row[data-message-id="a2"]')).toHaveAttribute('data-unread', 'true');
-  await page.locator('[data-section="mailbox"][data-account="acc-a"] .tree-item', { hasText: 'Projeler/2026' }).click();
+  await page.locator('[data-section="provider-folders"] .tree-item', { hasText: 'Projeler/2026' }).click();
   await expect.poll(() => rowIds(page)).toEqual(['a4']);
   expect(errors).toEqual([]);
 } },
@@ -164,8 +194,12 @@ export const SCENARIOS: { name: string; timed?: true; run: (page: Page, url: Har
   const errors = await open(page, url('?markRead=manual'));
   for (const id of ['b1', 'a3', 'a4']) await select(page, id);
   await expect(page.locator(`${LIST_BAR} [data-count="selected"]`)).toHaveText('Selected: 3');
-  // two mailboxes selected: no move menu (a folder belongs to one mailbox)
-  await expect(page.locator(`${LIST_BAR} [data-action="move"]`)).toHaveCount(0);
+  // two mailboxes selected (P24.04): a folder that only one of them has is in the menu, off, and says so
+  await page.locator(`${LIST_BAR} [data-action="move"]`).click();
+  const only = page.locator('.menu-search [role="option"]', { hasText: 'Projeler/2026' });
+  await expect(only).toHaveAttribute('aria-disabled', 'true');
+  await expect(only.locator('small')).toHaveText('Not in fastmail');
+  await page.keyboard.press('Escape');
   // sync removed a4 at the provider while it was still on screen
   await h(page, (x) => x.removeMessages(['a4']));
   await page.locator(`${LIST_BAR} [data-action="archive"]`).click();
@@ -182,6 +216,99 @@ export const SCENARIOS: { name: string; timed?: true; run: (page: Page, url: Har
   await expect(notice.locator('[role="status"]')).toHaveText('Undone');
   await expect.poll(() => outbox(page)).toEqual([]);
   await expect.poll(() => rowIds(page)).toEqual(['b1', 'a1', 'a2', 'a3', 'b2']);
+  expect(errors).toEqual([]);
+} },
+
+{
+  name: 'a move over three mailboxes: the rows leave within 50 ms, each message to its own folder, one Undo (P24.04)',
+  timed: true,
+  run: async (page: Page, url: HarnessUrl) => {
+  const errors = await open(page, url('?markRead=manual&three'), ['b1', 'c1', 'a1', 'a2', 'a3', 'a4', 'b2']);
+  await withinBudget(async () => {
+    for (const id of ['b1', 'c1', 'a1']) await select(page, id);
+    await page.locator(`${LIST_BAR} [data-action="move"]`).click();
+    await expect(page.locator('.menu-search [role="option"]', { hasText: /^faturalar$/i })).toBeInViewport({ ratio: 1 });
+  }, () => feedback(page, { click: `[data-folder-target='path:["faturalar"]']` }, '.inbox-row:is([data-message-id="b1"], [data-message-id="c1"], [data-message-id="a1"])', true));
+  const notice = page.locator('.mail-notice');
+  await expect(notice.locator('[role="status"]')).toHaveText('Moved: 3 messages');
+  await expect.poll(() => outbox(page)).toEqual([
+    ['move', 'acc-a', ['a1'], 'a-fa', 'QUEUED'], ['move', 'acc-b', ['b1'], 'b-fa', 'QUEUED'], ['move', 'acc-c', ['c1'], 'c-fa', 'QUEUED'],
+  ]);
+  await notice.locator('[data-action="undo"]').click();
+  await expect(notice.locator('[role="status"]')).toHaveText('Undone');
+  await expect.poll(() => outbox(page)).toEqual([]);
+  await expect.poll(() => rowIds(page)).toEqual(['b1', 'c1', 'a1', 'a2', 'a3', 'a4', 'b2']);
+  expect(errors).toEqual([]);
+} },
+
+{
+  name: 'move to a folder by V + Enter: the row leaves within 50 ms, the panel says where, Undo takes it back, no provider action (P26.06)',
+  timed: true,
+  run: async (page: Page, url: HarnessUrl) => {
+  const errors = await open(page, url('?markRead=manual&folders'));
+  await page.locator('.tree-item[data-view="primary"]').click();
+  await expect.poll(() => rowIds(page)).toEqual(TWO);
+  await withinBudget(async () => {
+    await page.locator('.inbox-row[data-message-id="a1"]').click();
+    await expect(page.locator('.workspace-reader .mail-actions')).toBeVisible();
+    await page.keyboard.press('v');
+    await page.keyboard.type('fat');
+    await expect(page.locator('.menu-search [role="option"][aria-selected="true"]')).toHaveText('Faturalar');
+  }, () => feedback(page, { enter: '.menu-search input' }, '.inbox-row[data-message-id="a1"]', true));
+  await expect(page.locator('.move-question-title')).toHaveText('Moved to Faturalar');
+  await expect(page.locator('.inbox-row[data-message-id="a2"]')).toBeFocused();
+  expect(await h(page, (x) => x.folderOps().then((all) => all.map((q) => [q.state, q.op.changes])))).toEqual([['held', [{ place: { messages: ['a1'], to: 'uf-1' } }]]]);
+  await page.locator('[data-action="undo-move"]').click();
+  await expect(page.locator('.move-question')).toHaveCount(0);
+  await expect(page.locator('.mail-notice [role="status"]')).toHaveText('Undone. 1 message is back where it was.');
+  await expect.poll(() => rowIds(page)).toEqual(TWO);
+  expect(await h(page, (x) => x.folderOps())).toEqual([]);
+  expect(await outbox(page)).toEqual([]);
+  expect(errors).toEqual([]);
+} },
+
+{
+  name: 'a row dragged onto a folder: it leaves within 50 ms of the release, no provider action, one Undo (P26.08)',
+  timed: true,
+  run: async (page: Page, url: HarnessUrl) => {
+  const errors = await open(page, url('?markRead=manual&folders'));
+  await page.locator('.tree-item[data-view="primary"]').click();
+  await expect.poll(() => rowIds(page)).toEqual(TWO);
+  const middle = async (selector: string) => {
+    const box = await page.locator(selector).boundingBox();
+    if (!box) throw new Error(`no ${selector}`);
+    return [box.x + box.width / 2, box.y + box.height / 2] as const;
+  };
+  const row = '.inbox-row[data-message-id="a1"]';
+  await withinBudget(async () => {
+    await page.mouse.move(...await middle(row));
+    await page.mouse.down();
+    await page.mouse.move(...await middle('.folder-row > [data-user-folder="uf-1"]'), { steps: 8 });
+    await expect(page.locator('.folder-row > [data-user-folder="uf-1"]')).toHaveAttribute('data-drop', 'over');
+  }, async () => {
+    const gone = page.evaluate((sel) => new Promise<number>((resolve, reject) => {
+      let released = 0;
+      window.addEventListener('pointerup', () => { released = performance.now(); }, { capture: true, once: true });
+      const seen = new MutationObserver(() => {
+        if (document.querySelector(sel) !== null) return;
+        seen.disconnect();
+        resolve(performance.now() - released);
+      });
+      seen.observe(document.body, { subtree: true, childList: true });
+      setTimeout(() => reject(new Error(`${sel} stayed`)), 5000);
+    }), row);
+    await page.evaluate(() => undefined); // the listener is there
+    await page.mouse.up();
+    const ms = await gone;
+    test.info().annotations.push({ type: 'feedback-ms', description: `drop: ${ms.toFixed(1)}` });
+    return ms;
+  });
+  await expect(page.locator('.move-question-title')).toHaveText('Moved to Faturalar');
+  await expect(page.locator('.reader-message')).toHaveCount(0);
+  await page.locator('[data-action="undo-move"]').click();
+  await expect.poll(() => rowIds(page)).toEqual(TWO);
+  expect(await h(page, (x) => x.folderOps())).toEqual([]);
+  expect(await outbox(page)).toEqual([]);
   expect(errors).toEqual([]);
 } },
 

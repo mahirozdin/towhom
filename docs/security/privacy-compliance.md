@@ -1,6 +1,6 @@
 # Privacy and compliance
 
-> Last updated: 2026-12-18 — P17.03, P12.11, P10.08
+> Last updated: 2026-12-30 — P25.04, P25.03, P17.03, P12.11, P10.08
 > Source: blueprint §14.4–14.5 · Owner of: provider/platform compliance stance, privacy policy content, consent, encryption claims, no-training and telemetry rules
 
 ## Provider and platform compliance
@@ -53,6 +53,13 @@
   credential or key) and "Delete my account" (`DELETE /v1/me`, step-up): the screen states the rule first — erased
   within 30 days, billing records kept for their legal period and the security log for its retention period, mail
   untouched at the provider — and the request signs the member out on every device.
+- **Own folders (P25.03).** A folder name and a filter are what the user typed: names, addresses, domains and words. They and
+  the history of changes are field-encrypted, in no log, event or error text, and visible to nobody else, also not to
+  members of the same mailbox or to agents. The export holds them in plain text, and messages placed by hand as IDs; the
+  recorded request keys are two hashes and are not exported. The history is kept for 90 days (the operator can change that);
+  then a change can no longer be undone and what it said about senders and messages is deleted (P25.04). All four tables are erased with the account, and
+  when a member leaves or is removed from a team, that team's rows in the same transaction as the removal; a new invitation
+  brings nothing back.
 - From the request on the account is pending deletion: no token works and a new sign-in is refused; the erase
   runner (P17.03) completes it within the 30 days. A personal or single-member team organization is erased whole,
   other organizations only lose the membership; the owner of a team that still has other members is refused until

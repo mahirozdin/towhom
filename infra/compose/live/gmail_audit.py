@@ -7,6 +7,8 @@
     probe               one login; says whether Gmail throttles the account
     snapshot [--replace]  the state before a run, into .state/snapshot.json (no subject, address or label name)
     list [text]         where our tagged messages are: folder role, flags, a hash of the Message-ID
+    count               number of messages of the account
+    archived            number of messages of All Mail that are not in the inbox, Sent, Drafts, Spam or Trash too (step 33)
     clean               moves our tagged messages to Trash; those in Spam it only counts (exit 1): move them by hand
     compare             the state now against the snapshot
 
@@ -42,6 +44,8 @@ TAG = '[ToWhom test]'
 # The reply and forward prefixes of apps/client/src/composer/reply.ts (test_live_kit.py compares the two lists).
 PREFIX = re.compile('^(?:\\s*(?:re|fwd?|aw|wg|ynt|[i\u0130]\u0307?lt)\\s*(?:\\[\\d+\\])?\\s*:\\s*)+', re.I | re.A)
 ROLES = ('INBOX', 'Drafts', 'Sent', 'All', 'Trash', 'Junk')
+# the labels that keep a message of All Mail out of Archive (P24.01)
+ELSEWHERE = {b'\\inbox', b'\\sent', b'\\draft', b'\\drafts', b'\\spam', b'\\trash'}
 EVERYTHING = ('All', 'Trash', 'Junk')  # each message of the account is in exactly one of them
 BATCH = 500
 KEPT = 30 * 86400  # Gmail deletes a message itself after 30 days in Trash or Spam, never sooner
@@ -356,6 +360,16 @@ def do_count(box, args, state):
     return 0
 
 
+def do_archived(box, args, state):
+    box.open(box.folders(('All',))['All'])
+    uids = box.search('ALL')
+    labels = [m['X-GM-LABELS'] for m in box.fetch(uids, '(UID X-GM-LABELS)') if 'X-GM-LABELS' in m]
+    if len(labels) != len(uids):
+        raise Problem(f'All: Gmail listed {len(uids)} messages and described {len(labels)}; run it again')
+    print(sum(ELSEWHERE.isdisjoint(x.lower() for x in of) for of in labels))
+    return 0
+
+
 def do_clean(box, args, state):
     folders = box.folders(('INBOX', 'All', 'Trash'))
     moved = refused = 0
@@ -387,7 +401,7 @@ def do_clean(box, args, state):
     return 1 if refused or spam else 0
 
 
-COMMANDS = {'probe': do_probe, 'snapshot': do_snapshot, 'list': do_list, 'count': do_count, 'clean': do_clean, 'compare': do_compare}
+COMMANDS = {'probe': do_probe, 'snapshot': do_snapshot, 'list': do_list, 'count': do_count, 'archived': do_archived, 'clean': do_clean, 'compare': do_compare}
 
 
 def gmail():
@@ -398,7 +412,7 @@ def main(argv, connect=gmail, state=STATE):
     command, args = (argv[0] if argv else ''), argv[1:]
     allowed = {'snapshot': args in ([], ['--replace']), 'list': len(args) < 2}.get(command, not args)
     if command not in COMMANDS or not allowed:
-        print('usage: gmail_audit.py probe | snapshot [--replace] | list [text] | count | clean | compare', file=sys.stderr)
+        print('usage: gmail_audit.py probe | snapshot [--replace] | list [text] | count | archived | clean | compare', file=sys.stderr)
         return 2
     values = [os.environ.get(n, '') for n in (ADDRESS, PASSWORD, PEER)]
     if not all(values):

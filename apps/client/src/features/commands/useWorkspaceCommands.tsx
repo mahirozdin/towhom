@@ -9,23 +9,27 @@
 //     keeps every key too, so a shortcut never moves the focus out of its trap (P17.16).
 //   - Send in the composer (P21.10) is taken before the focused field or the rich editor sees the key, and only there. Any
 //     other key the editor handles itself (`defaultPrevented`) is the editor's.
-//   - Palette: the available commands plus one "Switch to <mailbox>" entry per active mailbox; entries carry the
+//   - Palette: the available commands plus one "Switch to <mailbox>" entry per active mailbox and one "Go to <folder>" per folder of the user (P26.03); entries carry the
 //     other language's label as a keyword, so either word finds them.
-//   - Gestures: swipe handlers for the inbox list (gestures.ts); a swipe runs its command on that row only.
+//   - Gestures: the pointer handlers of the inbox list (useGestures.ts); a swipe runs its command on that row only, a mouse drags
+//     (P26.08) and a finger that rests selects (P26.09), also without the command layer.
 // The workspace passes the commands available right now as `handlers`; a missing handler is an unavailable command
 // (no shortcut effect, no palette entry).
-import { type MouseEvent, type PointerEvent, type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
+import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { type Locale, translate } from '../../i18n';
 import { useLocale, useT } from '../../i18n/I18nProvider';
+import type { IconShape } from '../../design/Icon';
 import type { DevicePlatform } from '../../platform/adapter';
 import type { StoredMessage } from '../../store/localStore';
 import type { MailStoreCaller } from '../../store/mailbox';
 import { CommandPalette } from './CommandPalette';
-import { GESTURES, type PointerTrack, detectSwipe } from './gestures';
+import type { DragPlan } from '../folders/dragStore';
+import { GESTURES } from './gestures';
+import { type GestureHandlers, useGestures } from './useGestures';
 import type { PaletteCommand } from './palette';
-import { COMMAND_LABEL, ShortcutSettings } from './ShortcutSettings';
+import { ShortcutSettings, commandLabel } from './ShortcutSettings';
 import {
-  COMMAND_IDS, type CommandId, chordFromEvent, commandFor, formatChord, isSingleKey, isTypingTarget,
+  COMMAND_IDS, type CommandId, chordFromEvent, commandFor, formatChord, isSingleKey, isTypingTarget, PINNED_COMMANDS,
 } from './shortcuts';
 import { useShortcutBindings } from './useShortcutBindings';
 
@@ -50,17 +54,17 @@ export interface CommandContext {
   /** Active mailboxes for "Switch to …" (only offered with more than one). */
   accounts: readonly { accountId: string; label: string }[];
   onAccount(accountId: string): void;
+  /** P26.03: the user's own folders for "Go to …", with the command of a pinned one. */
+  folders: readonly { folderId: string; name: string; icon: IconShape; command?: CommandId | undefined }[];
+  onFolder(folderId: string): void;
   /** P22.02: the palette searches the mail for a text that is no command; null = nothing to search for in it. */
   onSearch?: ((text: string) => (() => void) | null) | undefined;
   /** A swipe on a row: the gesture's command on that message only. */
   onGesture(command: CommandId, messageId: string): void;
-}
-
-export interface GestureHandlers {
-  onPointerDown?(e: PointerEvent<HTMLElement>): void;
-  onPointerUp?(e: PointerEvent<HTMLElement>): void;
-  onPointerCancel?(): void;
-  onClickCapture?(e: MouseEvent<HTMLElement>): void;
+  /** P26.09: a finger rested on a row; false = nothing comes of it. */
+  onPress?(messageId: string): boolean;
+  /** P26.08: what dragging a row takes along; null = that row cannot be dragged, omitted = none can. */
+  onDrag?(messageId: string): DragPlan | null;
 }
 
 /** A modal dialog or a menu is open somewhere on the page: it owns the keyboard, the workspace gets no shortcut. */
@@ -70,7 +74,7 @@ function modalOpen(): boolean {
 
 const OTHER: Record<Locale, Locale> = { en: 'tr', tr: 'en' };
 
-export function useWorkspaceCommands({ store, config, handlers, typingSoon, absent, accounts, onAccount, onSearch, onGesture }: CommandContext): {
+export function useWorkspaceCommands({ store, config, handlers, typingSoon, absent, accounts, onAccount, folders, onFolder, onSearch, onGesture, onPress, onDrag }: CommandContext): {
   overlay: ReactNode; gestures: GestureHandlers; openPalette: (() => void) | null; keysOf(command: CommandId): string | undefined;
 } {
   const t = useT();
@@ -127,8 +131,14 @@ export function useWorkspaceCommands({ store, config, handlers, typingSoon, abse
     const out: PaletteCommand[] = [];
     for (const id of COMMAND_IDS) {
       const run = all[id];
-      if (!run || id === 'palette.open') continue;
-      out.push({ key: id, command: id, label: t(COMMAND_LABEL[id]), keywords: [translate(OTHER[locale], COMMAND_LABEL[id])], run });
+      if (!run || id === 'palette.open' || (PINNED_COMMANDS as readonly CommandId[]).includes(id)) continue; // a pinned folder is there by its name
+      out.push({ key: id, command: id, label: commandLabel(t, id), keywords: [commandLabel((key, params) => translate(OTHER[locale], key, params), id)], run });
+    }
+    for (const { folderId, name, icon, command } of folders) {
+      out.push({
+        key: `folder:${folderId}`, ...(command ? { command } : {}), icon, label: t('commands.cmd.folder', { folder: name }),
+        keywords: [translate(OTHER[locale], 'commands.cmd.folder', { folder: name })], run: () => onFolder(folderId),
+      });
     }
     if (accounts.length > 1) {
       for (const a of accounts) {
@@ -139,40 +149,19 @@ export function useWorkspaceCommands({ store, config, handlers, typingSoon, abse
       }
     }
     return out;
-  }, [overlay, all, accounts, onAccount, t, locale]);
+  }, [overlay, all, accounts, onAccount, folders, onFolder, t, locale]);
 
-  const track = useRef<(PointerTrack & { id: string; row: HTMLElement }) | null>(null);
-  const swiped = useRef(false);
-  const gestures = useMemo<GestureHandlers>(() => (!enabled ? {} : {
-    onPointerDown: (e) => {
-      // a new gesture starts: touch fires no click after a long drag, so a stale swipe flag must not swallow this tap
-      swiped.current = false;
-      // the box of a row lies over its avatar: a finger that starts there swipes the same row (P22.20)
-      const at = e.target as Element;
-      const row = (at.closest('.inbox-select-hit')?.parentElement?.querySelector<HTMLElement>('.inbox-row[data-message-id]')) ?? at.closest<HTMLElement>('.inbox-row[data-message-id]');
-      track.current = row ? { x: e.clientX, y: e.clientY, t: e.timeStamp, pointerType: e.pointerType, id: row.dataset.messageId ?? '', row } : null;
+  const gestures = useGestures({
+    row(at) {
+      // the box of a row lies over its avatar: a finger that starts there swipes the same row (P22.20), a mouse ticks it
+      const box = at.closest('.inbox-select-hit')?.parentElement?.querySelector<HTMLElement>('.inbox-row[data-message-id]');
+      const row = box ?? at.closest<HTMLElement>('.inbox-row[data-message-id]');
+      return row && { row, drag: !box };
     },
-    onPointerUp: (e) => {
-      const s = track.current;
-      track.current = null;
-      if (!s) return;
-      const rtl = getComputedStyle(s.row).direction === 'rtl';
-      const swipe = detectSwipe(s, { x: e.clientX, y: e.clientY, t: e.timeStamp }, s.row.getBoundingClientRect().width, rtl);
-      if (swipe === null) return;
-      swiped.current = true;
-      onGesture(GESTURES[swipe], s.id);
-    },
-    onPointerCancel: () => {
-      track.current = null;
-    },
-    onClickCapture: (e) => {
-      // the click that ends a swipe does not also open the row
-      if (!swiped.current) return;
-      swiped.current = false;
-      e.preventDefault();
-      e.stopPropagation();
-    },
-  }), [enabled, onGesture]);
+    plan: (row) => onDrag?.(row.dataset.messageId ?? '') ?? null,
+    ...(enabled ? { swipe: (row, swipe) => onGesture(GESTURES[swipe], row.dataset.messageId ?? '') } : {}),
+    ...(onPress ? { press: (row) => onPress(row.dataset.messageId ?? '') } : {}),
+  });
 
   const node = !enabled ? null : overlay === 'palette' ? (
     <CommandPalette commands={commands} bindings={bindings} keys={env.keys} onClose={() => setOverlay(null)} onSearch={onSearch} />

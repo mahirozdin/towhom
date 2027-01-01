@@ -50,7 +50,7 @@ test('the drawer at 800 px keeps the focus, and Escape, the scrim and a box give
   await expect(drawer).toHaveCount(0);
   await expect(toggle).toBeFocused();
   await show();
-  await drawer.locator('.tree-item[data-role="archive"]').click();
+  await drawer.locator('.tree-item[data-view="archive"]').click();
   await expect(drawer).toHaveCount(0);
   await expect(toggle).toBeFocused();
 });

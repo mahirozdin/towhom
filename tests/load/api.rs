@@ -8,7 +8,8 @@
 //! * **Metadata API under concurrency:** `TOWHOM_LOAD_CLIENTS` clients (default 8) call the metadata endpoints a
 //!   client uses (`/v1/me`, folders, a 50-message page, the change feed, a snapshot page) for `TOWHOM_LOAD_SECONDS`
 //!   (default 5) against a seeded corpus (`TOWHOM_LOAD_MESSAGES`, default 10 000 messages; 300 changes). Every
-//!   answer is `200` (no 5xx, no `429` with quotas unset) and each endpoint's p95 is within the §16.1 budget.
+//!   answer is `200` (no 5xx, no `429` with quotas unset) and each endpoint's p95 is within the §16.1 budget. There
+//!   is one window and it is judged as it is; on a busy machine the test waits before it (`until_quiet`, P24.14).
 //! * **Long-lived connections:** `TOWHOM_LOAD_LIVE` (default 200) `WS /v1/live` subscribers stay open together; one
 //!   committed change wakes every one of them (`changed`). The process RSS growth per held connection is measured
 //!   and printed (the §16.2 `memory = connections × measured bytes` input), not asserted: there is no budget for it.
@@ -174,6 +175,113 @@ fn setup_json(build: &Build) -> serde_json::Value {
     })
 }
 
+/// The longest wait for a quiet machine before the window (P24.14).
+const QUIET_WAIT: Duration = Duration::from_secs(600);
+
+#[derive(Debug, PartialEq)]
+struct Quiet {
+    quiet: bool,
+    /// The one-minute load average the window starts at; `None`: this system does not say.
+    load: Option<f64>,
+    waited: Duration,
+}
+
+/// Waits until `load` (the one-minute load average) is at or below `cpus`, at most [`QUIET_WAIT`], with a line per
+/// minute. A time measured while more work waits than the machine has processors is also that work's time, so the
+/// wait comes before the one window; nothing is measured again, and the budget decides whether it got quiet or not.
+/// The same rule as `untilQuiet` in `apps/client/e2e/perf-gate.ts`. An unknown load does not wait.
+fn until_quiet(
+    cpus: usize,
+    mut load: impl FnMut() -> Option<f64>,
+    now: impl Fn() -> Duration,
+    mut sleep: impl FnMut(Duration),
+    mut say: impl FnMut(String),
+) -> Quiet {
+    let start = now();
+    let mut said = 0;
+    loop {
+        let load = load();
+        let waited = now() - start;
+        let quiet = load.is_none_or(|l| l <= cpus as f64);
+        if quiet || waited >= QUIET_WAIT {
+            return Quiet {
+                quiet,
+                load,
+                waited,
+            };
+        }
+        let minutes = waited.as_secs() / 60;
+        if minutes >= said {
+            say(format!(
+                "waiting for a quiet machine: load {:.1} on {cpus} processors, {minutes} of {} minutes",
+                load.unwrap_or_default(),
+                QUIET_WAIT.as_secs() / 60
+            ));
+            said = minutes + 1;
+        }
+        sleep(Duration::from_secs(5));
+    }
+}
+
+fn wait_until_quiet() -> Quiet {
+    let start = Instant::now();
+    until_quiet(
+        std::thread::available_parallelism().map_or(1, |n| n.get()),
+        || {
+            let text = std::fs::read_to_string("/proc/loadavg").ok()?;
+            text.split_whitespace().next()?.parse().ok()
+        },
+        || start.elapsed(),
+        std::thread::sleep,
+        |line| eprintln!("{line}"),
+    )
+}
+
+/// Runs [`until_quiet`] on 24 invented processors with `load(seconds since the start)`; the clock moves only in a
+/// sleep of `nap` (default: the one asked for).
+fn invented(load: impl Fn(u64) -> Option<f64>, nap: Option<Duration>) -> (Quiet, Vec<String>) {
+    let clock = std::cell::Cell::new(Duration::from_secs(5_000));
+    let mut lines = Vec::new();
+    let quiet = until_quiet(
+        24,
+        || load(clock.get().as_secs() - 5_000),
+        || clock.get(),
+        |d| clock.set(clock.get() + nap.unwrap_or(d)),
+        |l| lines.push(l),
+    );
+    (quiet, lines)
+}
+
+#[test]
+fn a_quiet_or_unknown_machine_is_measured_at_once() {
+    for load in [Some(0.0), Some(24.0), None] {
+        let (q, lines) = invented(|_| load, None);
+        assert_eq!((q.quiet, q.load, q.waited), (true, load, Duration::ZERO));
+        assert!(lines.is_empty(), "{lines:?}");
+    }
+}
+
+#[test]
+fn a_busy_machine_is_waited_for_with_a_line_per_minute() {
+    let (q, lines) = invented(|s| Some(if s < 130 { 24.01 } else { 23.5 }), None);
+    assert_eq!((q.quiet, q.load), (true, Some(23.5)));
+    assert!((130..140).contains(&q.waited.as_secs()), "{q:?}");
+    assert_eq!(lines.len(), 3, "at 0, 1 and 2 minutes: {lines:?}");
+}
+
+#[test]
+fn a_machine_that_never_gets_quiet_is_measured_after_ten_minutes() {
+    let (q, lines) = invented(|_| Some(60.0), None);
+    assert_eq!(
+        (q.quiet, q.load, q.waited.as_secs()),
+        (false, Some(60.0), 600)
+    );
+    assert_eq!(lines.len(), 10, "{lines:?}");
+    // a sleep that lasts too long does not start the ten minutes again
+    let (q, _) = invented(|_| Some(60.0), Some(Duration::from_secs(420)));
+    assert_eq!(q.waited.as_secs(), 840);
+}
+
 /// P17 review r2: the record names the build the API process ran, not the checkout at the time it is written.
 #[test]
 fn a_record_names_the_measured_build_not_a_later_checkout() {
@@ -317,6 +425,8 @@ async fn metadata_api_meets_the_p95_budget_under_concurrent_clients() {
 
     let f = ApiFixture::start_durable().await.expect("fixture");
     seed_corpus(&f, messages, changes).await;
+    // Before the API starts, so that its connections are warm when the window begins.
+    let quiet = wait_until_quiet();
     let db_login = login(&f, "load_api", None).await;
     let files = ApiFiles::write("load", &db_login.url);
     let addr = format!("127.0.0.1:{}", free_port());
@@ -418,6 +528,7 @@ async fn metadata_api_meets_the_p95_budget_under_concurrent_clients() {
         "requests": samples.len(),
         "throughput_per_s": (samples.len() as f64 / wall.as_secs_f64()).round(),
         "budget_p95_ms": ms(METADATA_P95_BUDGET),
+        "load": {"one_minute": quiet.load, "waited_s": quiet.waited.as_secs(), "quiet": quiet.quiet},
         "endpoints": endpoints,
     });
     println!("LOAD_RECORD {record}");

@@ -200,6 +200,44 @@ describe('sync engine (P6.04)', () => {
     expect(localProjection(real)).toEqual(serverProjection(b));
   });
 
+  it('takes the path of a folder with one snapshot, keeps what is stored of its messages, and seals it (P24.02)', async () => {
+    const { b, work } = seeded();
+    const m = b.createMessage(T0, [work.folder_id]);
+    const { real, store } = await crashable();
+    const engine = new SyncEngine({ api: b, store });
+    await engine.sync(ACC); // a server that does not know the path yet
+    const paths = async () => new Map((await store.listMailboxFolders()).map((f) => [f.folderId, f.path]));
+    expect([...(await paths()).values()]).toEqual([undefined, undefined, undefined]);
+    await store.putBody(m.message_id, { kind: 'text', text: 'Gizli metin' }, '2026-12-01T11:00:00Z');
+    const kept = () => real.selectArrays('SELECT id, message_id, envelope_state FROM messages');
+    const before = kept();
+
+    const listed = (path: string[]) => {
+      const f = b.folders.get(work.folder_id);
+      if (!f) throw new Error('no folder');
+      f.path = path;
+      f.revision++;
+      b.emit('folder.updated', f.folder_id, f.revision, []);
+    };
+    listed(['İş', 'Proje']);
+    expect((await engine.sync(ACC)).snapshots).toBe(1);
+    expect((await paths()).get(work.folder_id)).toEqual(['İş', 'Proje']);
+    expect(kept()).toEqual(before);
+    expect(await store.getBody(m.message_id)).toEqual({ kind: 'text', text: 'Gizli metin' });
+    expect((await engine.sync(ACC)).snapshots).toBe(0);
+
+    listed(['Work', 'Proje']); // the parent was renamed
+    await engine.sync(ACC);
+    expect((await paths()).get(work.folder_id)).toEqual(['Work', 'Proje']);
+    const raw = real.selectValue('SELECT path FROM folders WHERE folder_id = ?', [work.folder_id]);
+    expect(raw).toBeInstanceOf(Uint8Array);
+    expect(new TextDecoder().decode(raw as Uint8Array)).not.toContain('Proje');
+
+    delete b.folders.get(work.folder_id)?.path; // back on a server without the field
+    await engine.reset(ACC);
+    expect((await paths()).get(work.folder_id)).toBeUndefined();
+  });
+
   it('resumes an interrupted snapshot from its stored token without re-reading the first page', async () => {
     const { b, inbox } = seeded();
     for (let i = 0; i < 9; i++) b.createMessage(T0 + i, [inbox.folder_id]);
@@ -247,6 +285,32 @@ describe('sync engine (P6.04)', () => {
     await store.applySnapshotPage(ACC, { ...first, next_page_token: 'more' }, true);
     await expect(store.applyChangePage(ACC, { changes: [], next_cursor: 'x', has_more: false })).rejects.toThrow(SyncStateError);
     expect(m.message_id).toBeTruthy();
+  });
+
+  // P25.04, row 13 (the release before this one ignored both kinds) and P25.05: places are written, the mail is as it was.
+  it('takes what the user did with their own folders, from a change page and from a snapshot, without a resync', async () => {
+    const { b, inbox } = seeded();
+    const m = b.createMessage(T0, [inbox.folder_id]);
+    const { real, store } = await crashable();
+    let told = 0;
+    const engine = new SyncEngine({ api: b, store, onFolders: () => { told++; } });
+    const placed = () => real.selectArrays('SELECT folder_id FROM folder_placements WHERE placed = 1');
+    await engine.sync(ACC);
+    expect(told).toBe(1); // the snapshot took the place of the events before it
+
+    const folder = '01900000-0000-7000-8000-0000000f2501';
+    b.emit('user_folders.updated', ACC, 1, []);
+    b.emit('placements.updated', ACC, 1, []).placements = [{ message_id: m.message_id, placement: folder }, { message_id: 'm-never-seen' }];
+    b.setFlags(m.message_id, { seen: true });
+    expect(await engine.sync(ACC)).toMatchObject({ snapshots: 0, applied: 2, skipped: 1 });
+    expect((await store.getSyncState(ACC))?.phase).toBe('live');
+    expect(localProjection(real)).toEqual(serverProjection(b));
+    expect([told, placed()]).toEqual([2, [[folder]]]);
+
+    m.placement = 'primary';
+    await engine.reset(ACC);
+    expect([told, placed()]).toEqual([3, [[null]]]);
+    expect(localProjection(real)).toEqual(serverProjection(b));
   });
 
   it('decodes received_at_ms in the snapshot format and remembers a bounded number of event IDs', async () => {

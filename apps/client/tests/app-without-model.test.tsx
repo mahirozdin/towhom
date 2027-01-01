@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // SPDX-License-Identifier: AGPL-3.0-only
 // P21.11 acceptance (ADR-0030) — a server without a decision model or an AI provider, in the real app:
-//   - the app opens All Inbox with the user's mail; no view, row label, box, onboarding step, plan row or key form
+//   - the app opens Primary (P26.02) with the user's mail; no view, row label, box, onboarding step, plan row or key form
 //     promises sorting or AI, and Settings says once each that this server has neither;
 //   - what the user already has stays reachable: a custom box can be deleted, an AI consent withdrawn, a key removed;
 //   - a missing or unknown flag is "not offered"; with the flags the documented screens are back.
@@ -83,11 +83,11 @@ const box = (id: string, name: string) => ({
 });
 
 describe('a server without a decision model and without AI (P21.11, ADR-0030)', () => {
-  it('opens All Inbox with the mail, and nothing on the mail screen promises sorting or AI', async () => {
+  it('opens Primary with the mail, and nothing on the mail screen promises sorting or AI', async () => {
     const app = await open();
-    expect(title(app)).toBe('All Inbox');
+    expect(title(app)).toBe('Primary');
     expect(app.el.querySelector('.inbox-row[data-message-id="m-1"]')).not.toBeNull();
-    expect(views(app)).toEqual(['all', 'starred', 'sent']);
+    expect(views(app)).toEqual(['primary', 'all', 'starred', 'sent', 'archive', 'junk', 'trash']);
     expect(app.el.querySelector('.inbox-importance')).toBeNull();
     expect(promised(app)).toEqual([]);
     expect(aiRequests(app)).toEqual([]);
@@ -96,15 +96,15 @@ describe('a server without a decision model and without AI (P21.11, ADR-0030)', 
     await app.settle();
     await app.press('#screener-enabled');
     await app.backToMail();
-    await app.until(() => views(app).length > 3);
-    expect(views(app)).toEqual(['all', 'starred', 'sent', 'screener', 'screened_out']);
+    await app.until(() => views(app).length > 7);
+    expect(views(app)).toEqual(['primary', 'all', 'starred', 'sent', 'archive', 'junk', 'trash', 'screener', 'screened_out']);
   }, TIMEOUT);
 
   it('shows no result a model gave earlier', async () => {
     const app = await open({}, undefined, [mail('m-1', {
       classification: { decision: 'needs_review', reasons: ['action_required'], provenance: 'model', score: 0.4, model_version: 'old', message_revision: 1, categories: ['finance'] },
     })]);
-    expect(views(app)).toEqual(['all', 'starred', 'sent']);
+    expect(views(app)).toEqual(['primary', 'all', 'starred', 'sent', 'archive', 'junk', 'trash']);
     expect(app.el.querySelector('[data-section="smart"]')).toBeNull();
     expect(app.el.querySelector('.inbox-importance')).toBeNull();
   }, TIMEOUT);
@@ -112,7 +112,7 @@ describe('a server without a decision model and without AI (P21.11, ADR-0030)', 
   it("the provider's own Important folder is only a provider folder", async () => {
     const app = await open({}, [folder(INBOX, 'INBOX', 'inbox'), folder('f-imp', 'Important', 'important')]);
     const named = [...app.el.querySelectorAll('.tree-item')].filter((x) => x.querySelector('.tree-name')?.textContent === 'Important');
-    expect(named.map((x) => x.getAttribute('data-kind'))).toEqual(['folder']);
+    expect(named.map((x) => x.getAttribute('data-kind'))).toEqual(['group']);
   }, TIMEOUT);
 
   it('leaving Drafts or a folder comes back to All Inbox', async () => {
@@ -126,7 +126,7 @@ describe('a server without a decision model and without AI (P21.11, ADR-0030)', 
   it('Settings says once each that sorting is off and AI is not offered, and offers neither', async () => {
     const app = await open({ routes: [entitlements, credits, consent(false)] });
     const said = await allSettings(app);
-    expect(said.split('Automatic sorting is off on this server. All your mail is in All Inbox.')).toHaveLength(2);
+    expect(said.split('Automatic sorting is off on this server. New mail is in Primary and in your folders.')).toHaveLength(2);
     expect(said.split('This server does not offer AI.')).toHaveLength(2);
     expect(said.replace(SORTING_OFF, '').match(SORTING)).toBeNull();
     expect(promised(app)).toEqual([]);
@@ -246,38 +246,39 @@ describe('a server without a decision model and without AI (P21.11, ADR-0030)', 
     mailbox(net, ACC, { folders: [folder(INBOX, 'INBOX', 'inbox')], mails: [mail('m-1')] });
     const app = await openApp(net, { language: 'tr' });
     await app.until(() => app.el.querySelector('.inbox-row') !== null);
-    expect(title(app)).toBe('Tüm Gelen Kutusu');
+    expect(title(app)).toBe('Birincil');
     expect(promised(app, PROMISES_TR)).toEqual([]);
     const said = await allSettings(app);
-    expect(said).toContain("Bu sunucuda otomatik ayırma kapalı. Bütün postanız Tüm Gelen Kutusu'nda.");
+    expect(said).toContain("Bu sunucuda otomatik ayırma kapalı. Yeni iletiler Birincil'de ve klasörlerinizde.");
     expect(said).toContain('Bu sunucu yapay zekâ sunmuyor.');
     expect(promised(app, PROMISES_TR)).toEqual([]);
   }, TIMEOUT);
 
   it.each([['missing', null], ['unknown', ['Classification', 'ai2', 'smart_boxes']]])('a %s feature list counts as off', async (_name, features) => {
     const app = await open({ features });
-    expect(title(app)).toBe('All Inbox');
-    expect(views(app)).toEqual(['all', 'starred', 'sent']);
+    expect(title(app)).toBe('Primary');
+    expect(views(app)).toEqual(['primary', 'all', 'starred', 'sent', 'archive', 'junk', 'trash']);
     await app.addAccount();
     expect(text(app)).toContain('Step 3 of 4');
   }, TIMEOUT);
 });
 
 describe('a server that offers both (P21.11)', () => {
-  it('starts on Important with every view, the full onboarding and the key form', async () => {
+  it('starts on Primary too, with every view, the full onboarding and the key form', async () => {
     const app = await open({ features: ['classification', 'ai'], routes: [
       entitlements, credits, consent(false),
       { method: 'GET', path: '/v1/models', answer: () => ({ revision: 1, models: [] }) },
       { method: 'GET', path: '/v1/ai/byok-keys', answer: () => ({ keys: [] }) },
     ] });
-    expect(title(app)).toBe('Important');
-    expect(views(app)).toEqual(['all', 'starred', 'sent', 'important', 'review', 'action_required', 'awaiting_reply', 'possibly_missed']);
+    expect(title(app)).toBe('Primary');
+    expect(views(app)).toEqual(['primary', 'all', 'starred', 'sent', 'archive', 'junk', 'trash', 'important', 'review', 'action_required', 'awaiting_reply', 'possibly_missed']);
     expect(app.el.querySelector('[data-library="boxes"]')).not.toBeNull();
     await app.addAccount();
     expect(text(app)).toContain('Step 3 of 4');
     await toIntro(app);
     await app.press('[data-action="onboarding-intro"]');
     expect(text(app)).toContain('Mark a sender as always important');
+    expect(text(app)).toContain('PrimaryYou start here: new mail that is in none of your pinned folders. All Inbox always shows everything.');
     await app.press('[data-action="onboarding-back"]');
     await app.press('[data-action="onboarding-ai"]');
     expect(text(app)).toContain('AI features (optional)');
@@ -292,7 +293,7 @@ describe('a server that offers both (P21.11)', () => {
 
   it('each flag stands alone: AI without sorting does not mention Important', async () => {
     const app = await open({ features: ['ai'], routes: [entitlements, credits, consent(false)] });
-    expect(title(app)).toBe('All Inbox');
+    expect(title(app)).toBe('Primary');
     await app.addAccount();
     await toIntro(app);
     expect(app.el.querySelector('[data-action="onboarding-intro"]')).toBeNull();

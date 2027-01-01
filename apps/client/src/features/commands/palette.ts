@@ -5,6 +5,7 @@
 // with Turkish dotted/dotless i folded together ("arsiv" finds "Arşivle", "İMPORTANT" finds "Important"). A label that
 // starts with the query ranks first, then a word that starts with it, then any other match; ties keep the list order.
 import { filterByText, foldText } from '../../i18n/match';
+import type { IconShape } from '../../design/Icon';
 import type { CommandId } from './shortcuts';
 
 /** Where an entry stands (P22.02): it acts on the open message (or the ticked ones), it goes somewhere, or neither. */
@@ -12,20 +13,22 @@ export type PaletteGroup = 'message' | 'go' | 'other';
 const GROUPS: readonly PaletteGroup[] = ['message', 'go', 'other'];
 
 export interface PaletteCommand {
-  /** Unique per entry (a command id, or `account:<id>` for one entry per mailbox). */
+  /** Unique per entry (a command id, or `account:<id>` for one entry per mailbox and `folder:<id>` for one per folder of the user). */
   key: string;
   /** The shortcut command this entry runs, when it has one (its chord is shown). */
   command?: CommandId;
   label: string;
+  /** Instead of the icon of its command. */
+  icon?: IconShape;
   /** Extra words that find the entry (the other language's term, synonyms, the mailbox address). */
   keywords?: readonly string[];
   run(): void;
 }
 
 export function groupOf(c: PaletteCommand): PaletteGroup {
-  if (c.command === undefined) return 'go'; // a mailbox
+  if (c.command === undefined) return 'go'; // a mailbox or a folder
   if (c.command === 'mail.undo') return 'other';
-  if (c.command.startsWith('mail.')) return 'message';
+  if (c.command.startsWith('mail.') || c.command === 'folders.makePermanent') return 'message';
   return /^(nav|filter|settings)\./.test(c.command) ? 'go' : 'other';
 }
 

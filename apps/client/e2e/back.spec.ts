@@ -5,9 +5,10 @@
 //     the one that opened last, and the app is never left while one is open;
 //   * the composer is never discarded; Forward opens a message again;
 //   * Back ends a selection and closes the reconnect form, and closing an answer leaves its message where it was read (P22.44);
+//   * on a phone the sheet of the folders, the question after a move and the selection close one by one, the last one opened first (P26.09);
 //   * the address stays "/", and an entry holds nothing but a number.
 import { expect, type Page } from '@playwright/test';
-import { BOXES, DesignBackend, TIME_ZONE, openDesign, row } from './design-support';
+import { BOXES, DesignBackend, NINE_FOLDERS, TIME_ZONE, openDesign, row } from './design-support';
 import { test } from './own-profile';
 
 const NEWEST = 'Marangoz teklifi geldi';
@@ -81,7 +82,7 @@ for (const width of [390, 1440]) {
       await expect(page.locator(SUBJECT)).toHaveCount(0);
       await expect(page.locator('.workspace')).toHaveAttribute('data-selection', 'view:starred');
       await back(page, 0);
-      await expect(page.locator('.workspace')).toHaveAttribute('data-selection', 'view:all');
+      await expect(page.locator('.workspace')).toHaveAttribute('data-selection', 'view:primary');
     });
 
     test('a search and a result', async ({ page }) => {
@@ -190,6 +191,8 @@ for (const width of [390, 1440]) {
       }
       await page.locator('[data-action="account-manage"]').first().click();
       await opened(page, ++entries);
+      // the sender addresses come from the server and push the button down: a press while they arrive is lost
+      await expect(page.locator('.settings-senders-list')).toBeVisible();
       await page.locator('[data-action="mailbox-disconnect"]').click();
       await expect(page.getByRole('alertdialog')).toBeVisible();
       await opened(page, ++entries);
@@ -227,6 +230,67 @@ test('one more mailbox: Back is the way back of each screen, then Settings, then
   await back(page, 0);
   await expect(page.locator('.settings')).toHaveCount(0);
   await expect(page.locator('.inbox-row').first()).toBeVisible();
+});
+
+for (const width of [390, 1440]) {
+  test(`the question for the ninth pin: Back closes it and nothing changes, ${width} px (P26.04)`, async ({ page }) => {
+    await page.setViewportSize({ width, height: width < 640 ? 844 : 900 });
+    await openDesign(page, new DesignBackend(BOXES()).withFolders(NINE_FOLDERS()));
+    await page.evaluate(() => { Object.assign(globalThis, { stayed: true }); });
+    const under = width < 640 ? 1 : 0;
+    if (under === 1) await page.locator('[data-action="boxes"]').click();
+    const pin = page.locator('[data-pin="uf-9"]');
+    await pin.click();
+    await expect(page.locator('.pin-swap')).toBeVisible();
+    await opened(page, under + 1);
+    await back(page, under);
+    await expect(page.locator('.pin-swap')).toHaveCount(0);
+    await expect(pin).toBeFocused();
+    await expect(pin).toHaveAttribute('aria-pressed', 'false');
+    // by keyboard alone, Enter chooses the one with the focus (P26.19)
+    await page.keyboard.press('Enter');
+    await expect(page.locator('[data-replace="uf-1"]')).toBeFocused();
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('Enter');
+    await expect(page.locator('.pin-swap')).toHaveCount(0);
+    await expect(pin).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.locator('[data-pin="uf-2"]')).toHaveAttribute('aria-pressed', 'false');
+  });
+}
+
+test('a phone: the sheet of the folders, the question after a move and the selection, each alone (P26.09)', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openDesign(page, new DesignBackend(BOXES()).withFolders(NINE_FOLDERS()));
+  await page.evaluate(() => { Object.assign(globalThis, { stayed: true }); });
+  const [sheet, question, clear] = ['.move-sheet', '.move-question', '[data-action="clear-selection"]'].map((s) => page.locator(s)) as [ReturnType<Page['locator']>, ReturnType<Page['locator']>, ReturnType<Page['locator']>];
+  const tick = (n: number) => page.locator('.mail-list li input[type="checkbox"]').nth(n).click({ force: true });
+  await tick(0);
+  await opened(page, 1);
+  await page.locator('.selection-bar [data-action="move"]').click();
+  await expect(sheet).toBeVisible();
+  await opened(page, 2);
+  await back(page, 1);
+  await expect(sheet).toHaveCount(0);
+  await expect(clear).toBeVisible();
+  await page.locator('.selection-bar [data-action="move"]').click();
+  await page.locator('[data-folder-move="uf-9"]').click();
+  await expect(question).toBeVisible();
+  await question.locator('input[value="senders"]').check(); // now it waits for its answer
+  await opened(page, 1);
+  await tick(1);
+  await opened(page, 2);
+  await back(page, 1);
+  await expect(clear).toHaveCount(0);
+  await expect(question).toBeVisible();
+  await page.locator('.inbox-row').first().click({ position: { x: 150, y: 20 } });
+  await expect(page.locator(SUBJECT)).toBeVisible();
+  await opened(page, 2);
+  await back(page, 1);
+  await expect(page.locator(SUBJECT)).toHaveCount(0);
+  await expect(question.locator('input[value="senders"]')).toBeChecked();
+  await back(page, 0);
+  await expect(question).toHaveCount(0);
+  await expect(page.locator('.workspace')).toHaveAttribute('data-stage', 'list');
 });
 
 test('the images of a message add no entry, and a reload leaves none behind', async ({ page }) => {

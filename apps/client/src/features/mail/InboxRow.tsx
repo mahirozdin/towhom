@@ -13,6 +13,8 @@ import { mail, paperclip, refreshCw, star } from '../../design/icons/mail';
 import { useLocale, useT } from '../../i18n/I18nProvider';
 import { parseMailbox } from '../../reader/sender';
 import type { StoredMessage } from '../../store/localStore';
+import { useDragged } from '../folders/dragStore';
+import { folderShape } from '../folders/folderLook';
 import { type RowAccount, RowAccountName } from './rowAccount';
 import { Marked, type RowMarks } from './markMatches';
 import { rowDate } from './rowDate';
@@ -44,6 +46,56 @@ export interface InboxRowProps {
   outgoing?: boolean;
   /** The words of the search whose result this is. */
   marks?: RowMarks;
+  /** P25.09: a list of one of the user's folders: the names of the others, in their order. */
+  folderNames?: ReadonlyMap<string, string>;
+  /** P26.01: the list is Primary: the look of the unpinned folders, by ID and in the order of the sidebar. */
+  folderTags?: ReadonlyMap<string, FolderTag>;
+}
+
+/** What a row of Primary shows of a folder. */
+export interface FolderTag { readonly name: string; readonly icon: string; readonly color: number }
+
+
+/** Characters of a folder's name in a row; the whole name is in the tooltip and for screen readers. */
+const NAME_CHARS = 16;
+function shortened(name: string): string {
+  const all = [...name];
+  return all.length > NAME_CHARS ? `${all.slice(0, NAME_CHARS).join('').trimEnd()}…` : name;
+}
+
+/** "Also in A and 2 more", or that the user put the message here. Only the name can be cut, never the number. */
+function InFolders({ of, names }: { of: NonNullable<StoredMessage['userFolders']>; names: ReadonlyMap<string, string> }) {
+  const t = useT();
+  if (of.byHand) return <span className="inbox-folders"><span className="inbox-folder">{t('folders.byHand')}</span></span>;
+  const others = [...names].filter(([id]) => of.folders.includes(id)).map(([, name]) => name);
+  const name = others[0] ?? '';
+  const short = shortened(name);
+  const count = others.length - 1;
+  const [before = '', after = ''] = (count > 0 ? t('folders.alsoMore', { count }) : t('folders.also')).split('{folder}');
+  return (
+    <span className="inbox-folders" title={t('folders.also', { folder: others.join(', ') })}>
+      {before ? <span>{before}</span> : null}
+      <span className="inbox-folder" aria-hidden={short !== name || undefined}><bdi>{short}</bdi></span>
+      {short === name ? null : <span className="visually-hidden">{name}</span>}
+      {after ? <span>{after}</span> : null}
+    </span>
+  );
+}
+
+/** The first unpinned folder that has the message too, and how many more there are. */
+function InFolder({ tags }: { tags: readonly FolderTag[] }) {
+  const t = useT();
+  const [first] = tags;
+  if (first === undefined) return null;
+  const more = tags.length > 1 ? ` +${tags.length - 1}` : '';
+  return (
+    <span className="inbox-tag" title={t('folders.of', { folder: tags.map((f) => f.name).join(', ') })}>
+      <span className="folder-ink" data-ink={first.color}><Icon of={folderShape(first.icon)} small /></span>
+      <span className="inbox-tag-name" aria-hidden="true"><bdi>{shortened(first.name)}</bdi></span>
+      {more ? <span aria-hidden="true">{more}</span> : null}
+      <span className="visually-hidden">{t('folders.of', { folder: first.name })}{more}</span>
+    </span>
+  );
 }
 
 /** An icon that means something: its text is for whoever does not see it. */
@@ -52,10 +104,11 @@ function Mark({ of, text, filled = false }: { of: IconShape; text: string; fille
 }
 
 export function InboxRowView({
-  message: m, index, height, compact, today, setSize, current, onOpen, checked, onToggle, account, showImportance, rowAside, rowBadge, marks, outgoing = false,
+  message: m, index, height, compact, today, setSize, current, onOpen, checked, onToggle, account, showImportance, rowAside, rowBadge, marks, outgoing = false, folderNames, folderTags,
 }: InboxRowProps) {
   const t = useT();
   const locale = useLocale();
+  const dragged = useDragged(m.messageId);
   /** The headers are on their way (P22.32); `envelopeMissing`: they never come. */
   const loading = m.envelope === null && !m.envelopeMissing && !m.remoteOnly;
   const to = outgoing ? m.recipients : undefined;
@@ -67,8 +120,12 @@ export function InboxRowView({
   const date = rowDate(m.receivedAt, today, locale, t);
   const mailbox = account?.(m.accountId);
   const uncertain = showImportance && (m.importance.decision === 'needs_review' || m.importance.decision === 'pending') ? m.importance.decision : null;
+  const has = folderNames ? m.userFolders : undefined;
+  const inFolders = has && folderNames && (has.byHand || has.folders.some((id) => folderNames.has(id))) ? <InFolders of={has} names={folderNames} /> : null;
+  const also = folderTags && m.userFolders ? m.userFolders.folders : [];
+  const tags = also.length === 0 ? [] : [...folderTags ?? []].filter(([id]) => also.includes(id)).map(([, tag]) => tag);
   return (
-    <li className="inbox-item" aria-setsize={setSize} aria-posinset={index + 1} {...(checked === undefined ? {} : { 'data-checked': checked })}
+    <li className="inbox-item" aria-setsize={setSize} aria-posinset={index + 1} {...(checked === undefined ? {} : { 'data-checked': checked })} {...(dragged ? { 'data-dragged': '' } : {})}
       style={{ top: index * height, height }}>
       {checked !== undefined && onToggle ? (
         <label className="inbox-select-hit">
@@ -92,8 +149,12 @@ export function InboxRowView({
             <span className="inbox-subject" title={subject}><Marked text={subject} words={marks?.subject} /></span>
           </>
         )}
-        {!compact && m.envelope?.snippet ? <span className="inbox-snippet"><Marked text={m.envelope.snippet} words={marks?.snippet} /></span> : null}
+        {inFolders && !compact ? (
+          <span className="inbox-third">{inFolders}{m.envelope?.snippet ? <span className="inbox-snippet">{m.envelope.snippet}</span> : null}</span>
+        ) : !compact && m.envelope?.snippet ? <span className="inbox-snippet"><Marked text={m.envelope.snippet} words={marks?.snippet} /></span> : null}
         <span className="inbox-meta">
+          {compact ? inFolders : null}
+          <InFolder tags={tags} />
           {m.envelope?.hasAttachments ? <span className="inbox-attachment"><Mark of={paperclip} text={t('mail.message.attachment')} /></span> : null}
           {m.flags.flagged ? <span className="inbox-star"><Mark of={star} text={t('mail.message.starred')} filled /></span> : null}
           {m.pending ? <span className="inbox-pending"><Mark of={refreshCw} text={t('mail.message.pending')} /></span> : null}

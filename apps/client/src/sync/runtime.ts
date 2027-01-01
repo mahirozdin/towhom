@@ -125,6 +125,8 @@ export interface MailRuntimeOptions {
   onHint?(hint: MailHint): void;
   /** New mail one run brought into the inbox (P21.09); called when the run ended, also when it stopped early. */
   onArrived?(messageIds: readonly string[]): void;
+  /** P25.05: the user's own folders may have changed on another device. */
+  onFolders?(): void;
   /** P21.05: the page's open composers; with it a run also saves the drafts nobody has open to the provider's Drafts. */
   openDrafts?: OpenDrafts;
   /** Connectivity hints: an `online` event starts a run at once. */
@@ -163,6 +165,8 @@ export class MailRuntime {
   private stopped = false;
   private filling: Promise<void> | null = null;
   private fillAgain = false;
+  /** The fill in progress stored an answer: one that finds nothing missing is no fill. */
+  private filled = false;
   /** The headers of new mail, asked beside a running preview request (P23.17). */
   private fillingNew: Promise<void> | null = null;
   private fillAbort: AbortController | null = null;
@@ -187,7 +191,7 @@ export class MailRuntime {
 
   constructor(private readonly opts: MailRuntimeOptions) {
     const org = opts.organizationId === undefined ? {} : { organizationId: opts.organizationId };
-    this.engine = new SyncEngine({ api: opts.api, store: storeClientSyncStore(opts.store), ...org, onArrived: (ids) => this.arrived.push(...ids) });
+    this.engine = new SyncEngine({ api: opts.api, store: storeClientSyncStore(opts.store), ...org, onArrived: (ids) => this.arrived.push(...ids), onFolders: () => { if (!this.stopped) opts.onFolders?.(); } });
     this.outbox = new OutboxDispatcher({ ...opts.outbox, api: opts.api, store: storeClientOutboxStore(opts.store), ...org });
     this.drafts = opts.openDrafts
       ? new DraftSaver({ api: opts.api, store: opts.store, open: opts.openDrafts, accountId: opts.accountId, ...org, now: () => this.now() })
@@ -250,6 +254,11 @@ export class MailRuntime {
   showing(messageIds: readonly string[]): void {
     this.visible = messageIds;
     if (messageIds.length > 0 && this.state !== 'offline') this.startFill();
+  }
+
+  /** Envelopes are coming in (P25.06). */
+  get fills(): boolean {
+    return this.filled && (this.filling !== null || this.fillingNew !== null);
   }
 
   /** Settles once no envelope fill runs: after `stop()`, once the lane writes nothing more to the store. */
@@ -416,6 +425,7 @@ export class MailRuntime {
         this.fillFailed(e);
       } finally {
         if (this.showTimer !== undefined) this.show();
+        this.filled = false;
         this.filling = null; // in the same turn as the loop's last look at `fillAgain`: no trigger falls between
       }
     })();
@@ -434,7 +444,10 @@ export class MailRuntime {
   }
 
   private fillOptions(signal: AbortSignal): FillOptions {
-    return { signal, onStored: () => this.showSoon(), visible: () => this.visible, ready: () => this.fillReady() };
+    return { signal, onStored: () => {
+      this.filled = true;
+      this.showSoon();
+    }, visible: () => this.visible, ready: () => this.fillReady() };
   }
 
   private fillReady(): boolean {

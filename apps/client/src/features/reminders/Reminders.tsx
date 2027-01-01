@@ -78,6 +78,8 @@ function useNow(now?: () => Date): () => Date {
 export interface RemindersState {
   /** Leaves out what a live snooze hides. */
   visible(items: readonly StoredMessage[]): StoredMessage[];
+  /** What the live snoozes hide now, for a list and a number that the store makes (P25.07). */
+  hidden: { messages: ReadonlySet<string>; threads: ReadonlySet<string> };
   /** Opens the menu for `messages` in one of the bars. */
   start(kind: ReminderKind, messages: readonly StoredMessage[], at: ReminderBar): void;
   /** One of the lists, for the list pane. */
@@ -274,6 +276,7 @@ export function useReminders(config: WorkspaceReminders | undefined, store: Mail
 
   return {
     visible,
+    hidden,
     hours,
     refresh: () => void reload(),
     start,

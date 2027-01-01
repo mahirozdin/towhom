@@ -109,7 +109,7 @@ export class LiveChannel {
   }
 
   /** The connection may be back, or dead without a word: connect now, or check it. */
-  private wake(): void {
+  wake(): void {
     if (this.stopped || this.accounts.size === 0) return;
     if (this.open) this.ping();
     else if (!this.connecting) void this.connect();

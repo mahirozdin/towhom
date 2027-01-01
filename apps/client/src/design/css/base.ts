@@ -110,21 +110,29 @@ ${[1, 2, 3, 4, 5, 6].map((n) => `.avatar[data-tint="${n}"] { background: var(--t
 .menu-item > .icon { color: var(--color-text-muted); }
 .menu-item:is(:hover, .hover, :focus-visible, [aria-selected="true"], [data-active]) { background: var(--color-current); }
 .menu-item:is(:disabled, [aria-disabled="true"]) { background: none; color: var(--color-text-muted); cursor: default; }
+.menu-item[data-danger], .menu-item[data-danger] > .icon { color: var(--color-danger); }
 .menu-item .spacer { min-inline-size: 1rem; }
 .menu-item:has(.menu-text small) { min-block-size: 3.25rem; }
 .menu-item > .menu-text { display: grid; min-inline-size: 0; overflow-wrap: anywhere; }
 .menu-item small { font-size: var(--font-size-xs); color: var(--color-text-muted); }
 .menu-item:has(> .menu-detail) { flex-wrap: wrap; }
 .menu-detail { margin-inline-start: auto; white-space: nowrap; font-size: var(--font-size-sm); color: var(--color-text-muted); }
+.menu-item:disabled > .menu-detail { white-space: normal; overflow-wrap: anywhere; }
 .menu > .menu-caption { max-inline-size: 20rem; padding-block: 0.375rem; }
 .menu-separator { block-size: 1px; margin: 0.375rem; background: var(--color-border); }
 .menu-layer { position: relative; display: inline-flex; }
 .menu-layer > .menu { inset-block-start: calc(100% + 0.25rem); inset-inline-start: 0; max-inline-size: min(24rem, 100vw - 2rem); }
 .menu-layer > .menu-end { inset-inline: auto 0; }
 .menu-layer > .menu-up { inset-block: auto calc(100% + 0.25rem); }
-.menu-search { inline-size: 20rem; }
-.menu-search > .input { margin-block-end: 0.375rem; }
-.menu-search > [role="listbox"] { max-block-size: 18rem; overflow: auto; }
+.menu-search { display: flex; flex-direction: column; inline-size: 20rem; max-block-size: 32rem; }
+.menu-search > .input { flex: none; margin-block-end: 0.375rem; }
+.menu-search > [role="listbox"] { flex: 0 1 auto; min-block-size: 0; overflow: auto; }
+/* its scroll bar is there all the time it has something to scroll, also where the system hides the others: it says that more follows */
+.menu-search > [role="listbox"]::-webkit-scrollbar { width: 0.625rem; }
+.menu-search > [role="listbox"]::-webkit-scrollbar-thumb { border: 0.125rem solid transparent; border-radius: 0.3125rem; background: var(--color-text-muted) padding-box; }
+@supports not selector(::-webkit-scrollbar) {
+  .menu-search > [role="listbox"] { scrollbar-width: thin; scrollbar-color: var(--color-text-muted) transparent; }
+}
 .menu-caption { display: flex; align-items: center; gap: 0.5rem; padding: 0.25rem 0.625rem; font-size: var(--font-size-xs); color: var(--color-text-muted); }
 .menu-empty { padding: 0.75rem 0.625rem; color: var(--color-text-muted); }
 .tooltip-anchor { position: relative; display: inline-flex; }
@@ -135,9 +143,9 @@ ${[1, 2, 3, 4, 5, 6].map((n) => `.avatar[data-tint="${n}"] { background: var(--t
 .tooltip-up::before { inset-block: 100% auto; }
 .tooltip kbd { background: transparent; border-color: currentColor; color: inherit; }
 .dialog-backdrop { position: fixed; inset: 0; z-index: 50; display: grid; place-items: center; padding: var(--space-3); background: var(--color-scrim); }
-.dialog { display: grid; gap: var(--space-3); inline-size: min(28rem, 100%); max-block-size: 100%; overflow: auto; padding: var(--space-4); border-radius: 1.25rem; background: var(--color-surface-raised); color: var(--color-text); box-shadow: var(--shadow-pop); animation: rise var(--motion-base) var(--easing-standard); }
+.dialog { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-3); inline-size: min(28rem, 100%); max-block-size: 100%; overflow: auto; padding: var(--space-4); border-radius: 1.25rem; background: var(--color-surface-raised); color: var(--color-text); box-shadow: var(--shadow-pop); animation: rise var(--motion-base) var(--easing-standard); }
 .dialog-wide { inline-size: min(36rem, 100%); }
-.dialog h2 { font-size: var(--font-size-lg); line-height: 1.4; font-weight: var(--font-weight-semibold); }
+.dialog h2 { overflow-wrap: anywhere; font-size: var(--font-size-lg); line-height: 1.4; font-weight: var(--font-weight-semibold); }
 .dialog h2:focus-visible { outline: none; }
 .dialog-body { display: grid; gap: var(--space-3); min-inline-size: 0; }
 .dialog-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-2); margin-block-start: var(--space-2); }

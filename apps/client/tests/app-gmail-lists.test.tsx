@@ -71,8 +71,9 @@ async function start(o: { folders?: typeof FOLDERS; language?: string; envelopes
   };
   const text = (selector: string) => app.el.querySelector(selector)?.textContent ?? null;
   const actions = () => app.seen.filter((s) => s.method === 'POST' && s.path === '/v1/actions').map((s) => (s.body as { action: string }).action);
+  /** Opens a message in a provider folder; the inbox has only the box over all mailboxes (P24.07). */
   const open = async (folderId: string, id: string) => {
-    await app.press(`[data-folder-id="${folderId}"]`);
+    await app.press(folderId === 'g-inbox' ? '[data-view="all"]' : `[data-folder-id="${folderId}"]`);
     await shown(row(id));
     await app.press(row(id));
     await shown(reading(id));
@@ -146,13 +147,11 @@ describe('whom sent mail went to (gmail-3)', () => {
   it.each([['en', 'To: ', 'No recipient'], ['tr', 'Kime: ', 'Alıcı yok']])('in %s Sent and Drafts name the recipients', async (language, to, nobody) => {
     const app = await start({ language });
     const who = (id: string) => app.text(`${row(id)} .inbox-sender`);
-    for (const list of ['[data-folder-id="g-sent"]', '[data-section="views"] [data-view="sent"]']) {
-      await app.press(list);
-      await app.shown(row('s-a'));
-      expect(['s-a', 's-b', 's-c'].map(who)).toEqual([`${to}Ayşe Yılmaz, can@example.com`, nobody, `${to}Can`]);
-      expect(app.text(`${row('s-a')} .avatar`)).toBe('AY');
-      expect(app.has(`${row('s-b')} .avatar-nobody`)).toBe(true);
-    }
+    await app.press('[data-section="views"] [data-view="sent"]');
+    await app.shown(row('s-a'));
+    expect(['s-a', 's-b', 's-c'].map(who)).toEqual([`${to}Ayşe Yılmaz, can@example.com`, nobody, `${to}Can`]);
+    expect(app.text(`${row('s-a')} .avatar`)).toBe('AY');
+    expect(app.has(`${row('s-b')} .avatar-nobody`)).toBe(true);
     await app.press('[data-folder-id="g-drafts"]');
     await app.shown(row('d-a'));
     expect(who('d-a')).toBe(`${to}Ayşe Yılmaz`);

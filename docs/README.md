@@ -1,6 +1,6 @@
 # Documentation map
 
-> Last updated: 2026-12-27 — P23.05, P20.27, P20.00, P17.12, P17.07, P17.06
+> Last updated: 2026-12-31 — P26.12, P24.00, P23.05, P20.27, P20.00, P17.12, P17.07, P17.06
 > Source: project system ([ADR-0016](adr/0016-project-system.md)) · Owner of: the "if you are asking X, look at Y" map of every project document and the source-priority order
 
 One topic lives in one file. Find your question below, open that file, and follow its links. Agents start
@@ -28,6 +28,8 @@ from the task slice (`npm run next`) and open only what the slice points to.
 | What is the design system, the onboarding flow, the screen list (UX-01…UX-16) and their acceptance criteria? | [product/ux.md](product/ux.md) |
 | Which capabilities (push, notifications, file dialogs, key storage…) does each surface offer, and where do surfaces differ? | [product/capability-matrix.md](product/capability-matrix.md) |
 | What is a virtual box, the taxonomy, the importance policy, a natural-language custom box? | [product/smart-boxes.md](product/smart-boxes.md) |
+| What is a folder of the user, how does its filter read, what is Primary, what happens to a message that is moved, and which texts say so (EN + TR)? | [product/folders.md](product/folders.md) |
+| How do other mail products handle filters, split inboxes and moves, and why do the folder ideas have their order? | [research/folders-2026-12-29.md](research/folders-2026-12-29.md) |
 
 ## Architecture
 
@@ -106,6 +108,7 @@ from the task slice (`npm run next`) and open only what the slice points to.
 | Which verification layer (K1–K4) and which gate runs when? | [development/verification.md](development/verification.md) |
 | I changed X — which documents must change in the same commit? | [development/doc-protocol.md](development/doc-protocol.md) |
 | What exactly must a live MVP task (P20–P23) do: scope, first red tests, acceptance? | P20 [trust](development/live-mvp/p20-trust.md) · P21 [wiring](development/live-mvp/p21-wiring.md) · P22 [design](development/live-mvp/p22-design.md) and [what the walks of the screens found](development/live-mvp/p22-walk.md) ([second](development/live-mvp/p22-walk-2.md) and [third round](development/live-mvp/p22-walk-3.md)) · P23 [live acceptance](development/live-mvp/p23-live-acceptance.md) |
+| What exactly must a folder task (P24–P27) do: scope, order, first red tests, measures and colours, acceptance? | P24 [shared boxes and sidebar](development/folders/p24-shared-boxes.md) · P25 [folders and filters](development/folders/p25-folders-and-filters.md) · P26 [Primary, strip, moving](development/folders/p26-primary-strip-drag.md) and [fixes of the walkthrough](development/folders/p26-walkthrough-fixes.md) · P27 [extras and Gmail tabs](development/folders/p27-extras-gmail-tabs.md) |
 | What are the document rules, monorepo layout, engineering workflow and feature Definition of Done? | [development/conventions.md](development/conventions.md) |
 
 ## Reference and decisions

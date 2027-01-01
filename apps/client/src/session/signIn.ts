@@ -486,6 +486,17 @@ export class SessionTokens {
     else if (this.failures > 0) this.retryAfter(this.notBefore);
   };
 
+  /**
+   * The user wants no more waiting (P26.21): as when the connection comes back, a pause ends unless the server asked for it.
+   * Settles when that refresh is over; an attempt that was on the wire already and failed is made once more.
+   */
+  async retryNow(): Promise<void> {
+    const before = this.inflight;
+    this.onOnline();
+    await this.inflight;
+    if (before && this.failures > 0 && this.now() >= this.notBefore) await (this.inflight ?? this.attempt());
+  }
+
   signOut(end: SessionEnd = 'user'): void {
     const was = this.signedIn;
     this.suspend();

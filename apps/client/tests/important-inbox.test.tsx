@@ -203,13 +203,13 @@ describe('Unified Inbox components (EN + TR)', () => {
     expect(en).toContain('data-view="important" aria-pressed="true"');
     expect(en).toContain('data-count="important-unread" aria-label="3 unread">3</span>');
     expect(en).toContain('data-count="review" aria-label="12 waiting for review">12</span>');
-    expect(en).toContain('<option value="">All mailboxes</option>');
+    expect(en).toContain('<option value="">All accounts</option>');
     expect(en).toContain('<option value="acc-b" selected="">generic</option>');
     expect(en).toContain('<option value="acc-d">gmail 2</option>');
     const tr = render('tr');
     expect(tr).toContain('Önemli');
     expect(tr).toContain('aria-label="3 okunmamış"');
-    expect(tr).toContain('Tüm posta kutuları');
+    expect(tr).toContain('Tüm hesaplar');
   });
 
   it('header: no counter badge when nothing is unread or waiting', () => {

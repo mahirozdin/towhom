@@ -10,7 +10,7 @@
 #                                      snapshot (gmail_audit.py). The step's number alone goes to the terminal
 #   live.sh down                       containers, volumes, networks, images and state; fails when anything is left
 #
-# --local after the command (P23.05): steps 1–8, which could lock, train or bulk-change a real account, and steps 9–32 without
+# --local after the command (P23.05): steps 1–8, which could lock, train or bulk-change a real account, and steps 9–33 without
 # one (P23.09). Its stack is towhom-live-local, with the synthetic mail server of the self-host e2e; it neither needs nor reads
 # .env.live. Both stacks can stand side by side.
 #

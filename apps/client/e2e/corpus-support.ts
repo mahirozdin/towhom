@@ -124,7 +124,7 @@ async function clickProbes(page: Page, skip: readonly string[]): Promise<void> {
   for (const p of PROBES.filter((x) => x.click && !skip.includes(x.id))) {
     const targets = page.frameLocator(`section[data-probe="${p.id}"] iframe`).locator('a, button');
     const n = await targets.count();
-    for (let i = 0; i < n; i++) await targets.nth(i).click({ timeout: 5_000 });
+    for (let i = 0; i < n; i++) await targets.nth(i).click({ timeout: 15_000 }); // for a click that hangs: the lanes of verify:smoke share the processors
   }
 }
 

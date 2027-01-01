@@ -1,6 +1,6 @@
 # Decisions
 
-> Last updated: 2026-12-18 — P17.03
+> Last updated: 2026-12-29 — P24.00, P17.03
 > Source: blueprint §0.1, §0.3, §20.1 · Owner of: the tag legend, the owner decision log (D-01…D-25 and later) and what changed from blueprint v1.0
 
 ## Tag legend
@@ -61,6 +61,12 @@ The name part of D-03 is resolved by the 2026-12-03 decision below; the exact-ma
 | 2026-12-03 | License: **AGPL-3.0-only** for the whole repository, copyright holder BUBIAPPS BILGI TEKNOLOJILERI ARGE LTD. STI.; ToWhom is described as open source. Supersedes D-22 and the wording "source-available" in D-01; contributor agreement (CLA / DCO / none) still open (G-10 remainder, M04) | [ADR-0014](../adr/0014-license-cla-dependency-policy.md) |
 | 2026-12-03 | CI is self-hosted and manually dispatched; the local K2 run (`verify:batch` + `verify:smoke`) is the merge gate | [ADR-0018](../adr/0018-ci-self-hosted-manual-local-merge-gate.md) |
 | 2026-12-03 | CI runner location: this development machine (M01) | [ADR-0018](../adr/0018-ci-self-hosted-manual-local-merge-gate.md) |
+| 2026-12-29 | KR46: folders and filters of the user live in ToWhom, cover every account and work without a decision model. The app opens in **Primary** on every server: the inbox without what pinned folders take. At most 8 folders are pinned. Replaces Important and All Inbox as start view | [ADR-0037](../adr/0037-user-folders-and-filters.md), [ADR-0030](../adr/0030-start-view-without-decision-model.md) |
+| 2026-12-29 | KR47: after a move, choosing a permanent option widens the same panel; no second window opens | [folders](../product/folders.md#moving-a-message) |
+| 2026-12-29 | KR48: a message moved by hand into an unpinned folder leaves Primary | [folders](../product/folders.md#what-a-folder-can-contain) |
+| 2026-12-29 | KR49: a message that matches the filters of two folders shows in both; folders have no order of precedence | [ADR-0037](../adr/0037-user-folders-and-filters.md) |
+| 2026-12-29 | KR50: mail that a filter brings into an unpinned folder also shows in Primary, with the folder's name | [folders](../product/folders.md#what-a-folder-can-contain) |
+| 2026-12-29 | KR51: Gmail's inbox tabs are read as a fact from the provider, after a read-only measurement on the owner's account; Promotions, Social and Updates are offered as ready folders | [ADR-0038](../adr/0038-gmail-tabs-as-provider-facts.md) |
 | 2026-12-20 | KR45: an offline sign-out (organization unknown) also wipes an unrecorded local profile from before the server stamp even when it holds an unsent draft, a queued send or an outbox action — it cannot be tied to a server, so the sign-out wipe wins; an unsent draft of another server on such an old profile can be lost. A stamped profile of another server with such work stays | [ADR-0002](../adr/0002-local-store.md), [sync](../architecture/sync.md) |
 | 2026-12-18 | KR44: account deletion by the owner of a team organization that still has other active or invited members is refused (`DELETE /v1/me` → `409 owner_of_team`): they remove the other members first, so nobody's data is lost (MVP has no ownership transfer; a transfer path comes with it). A personal or single-member team organization is erased whole; from other organizations only the membership is removed | [ADR-0015](../adr/0015-retention-deletion-backup-region.md) |
 | 2026-12-17 | KR42: the one-time admin bootstrap credential is a first-sign-in claim — a fresh instance refuses every sign-in until the first one that presents the code generated at first start (hash only, shown once); that person becomes the instance admin, then the identity provider's users sign in freely | [ADR-0013](../adr/0013-self-hosted-push-relay-custom-server.md), [deployment](../self-hosting/deployment.md#admin-bootstrap-code) |

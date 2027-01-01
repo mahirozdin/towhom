@@ -15,12 +15,13 @@
 //   * Mod+Enter is the Send button: the review of a Reply all still asks;
 //   * a browser on a Mac uses Cmd.
 // P22.02c: V moves to a folder found by typing, Ctrl+, opens Settings, the palette goes to Drafts and searches the mail for
-// a text that is no command.
+// a text that is no command. P26.12: "New folder" in the palette does what "+" beside "Folders" does.
 import { act } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { MailRuntimeStore } from '../src/app/mailRuntimes';
 import type { FolderMeta } from '../src/generated/api';
 import { ACC, ACC2, cleanUpApps, mailbox, openApp, type Mail, type Net, type SignInOptions } from './app-support';
+import { FakeFolderServer, folderRoutes } from './folder-support';
 import { folder } from './store-support';
 
 cleanUpApps();
@@ -35,8 +36,9 @@ const row = (id: string) => `.inbox-row[data-message-id="${id}"]`;
 const reading = (id: string) => `.reader-message[data-message-id="${id}"]`;
 const PALETTE = '.command-palette';
 
-async function start(o: { mails?: Mail[]; folders?: FolderMeta[]; second?: boolean } & SignInOptions = {}) {
+async function start(o: { mails?: Mail[]; folders?: FolderMeta[]; second?: boolean; prepare?(net: Net): void } & SignInOptions = {}) {
   const net: Net = { online: true };
+  o.prepare?.(net);
   const mails = o.mails ?? [mail('m-a', 30), mail('m-b', 20), mail('m-c', 10)];
   const box = mailbox(net, ACC, { folders: [folder('f-inbox', 'INBOX', 'inbox'), folder('f-archive', 'Arşiv', 'archive'), folder('f-trash', 'Çöp', 'trash'), ...(o.folders ?? [])], mails });
   if (o.second) {
@@ -817,17 +819,57 @@ describe('Move to a folder (P22.02c)', () => {
     ]);
   }, TIMEOUT);
 
-  it('messages of two mailboxes have no Move', async () => {
+  it('messages of two mailboxes: V and the palette open the menu; what one of them does not have is off (P24.04)', async () => {
     const app = await start({ folders: OWN, second: true });
     await app.shown(row('n-a'));
     await app.press('[data-select="m-a"]');
     await app.press('[data-select="n-a"]');
-    expect(app.has('.mail-list [data-action="move"]')).toBe(false);
-    expect(await app.key('v')).toBe(false);
     await app.key('k', { ctrlKey: true });
-    await app.shown(PALETTE);
-    expect(app.has(`${PALETTE} [data-command="mail.archive"]`)).toBe(true);
-    expect(app.has(`${PALETTE} [data-command="mail.move"]`)).toBe(false);
+    await app.shown(`${PALETTE} [data-command="mail.move"]`);
+    await app.key('Escape', { code: 'Escape' });
+    expect(await app.key('v')).toBe(true);
+    await app.shown(`.mail-list ${MENU}`);
+    const off = [...app.el.querySelectorAll(`${MENU} [role="option"]`)].map((x) => [x.querySelector('.menu-text')?.firstChild?.textContent, x.getAttribute('aria-disabled')]);
+    expect(off.slice(0, 2)).toEqual([['Archive', 'true'], ['Trash', 'true']]); // the roles come first
+    expect(new Map(off.slice(2) as [string, string][])).toEqual(new Map(['Faturalar', 'İstanbul', 'İş', 'Teklifler'].map((name) => [name, 'true'])));
+    await app.key('Enter', { code: 'Enter' });
+    await app.settle();
+    expect(app.asked()).toEqual([]);
+  }, TIMEOUT);
+});
+
+describe('"New folder" in the palette (P26.12)', () => {
+  const withFolders = (net: Net) => {
+    net.features = ['user_folders'];
+    folderRoutes(net, new FakeFolderServer());
+  };
+  it.each([['tr-TR', 'yeni kl', 'Yeni klasör'], ['en-US', 'new f', 'New folder']])('8: %s, "%s", Enter, a name; Escape gives the focus back', async (language, typed, title) => {
+    const app = await start({ language, prepare: withFolders });
+    await app.shown('[data-action="folder-new"]');
+    await app.focus(row('m-b'));
+    await app.key('k', { ctrlKey: true });
+    await app.type(`${PALETTE} input`, typed);
+    expect(app.options()[0]?.textContent).toContain(title);
+    await app.key('Enter', { code: 'Enter' });
+    await app.shown('.folder-editor');
+    expect([app.has(PALETTE), app.el.querySelector('.folder-editor h2')?.textContent, app.field()]).toEqual([false, title, 'folder-name']);
+    await app.key('Escape', { code: 'Escape' });
+    await app.shown('.folder-editor', false);
+    expect(document.activeElement).toBe(app.el.querySelector(row('m-b')));
+    await app.key('?', { code: 'Slash', ...SHIFT });
+    expect(app.el.querySelector('[data-shortcut="folders.new"]')?.getAttribute('data-keys')).toBe('');
+    expect(app.el.querySelector('[data-shortcut="folders.new"] th')?.textContent).toBe(title);
+  }, TIMEOUT);
+
+  it('9: a server without folders has no such command, in the palette and in the list of shortcuts', async () => {
+    const app = await start();
+    await app.key('k', { ctrlKey: true });
+    await app.shown(`${PALETTE} [data-command="nav.primary"]`);
+    expect(app.has(`${PALETTE} [data-command="folders.new"]`)).toBe(false);
+    await app.key('Escape', { code: 'Escape' });
+    await app.key('?', { code: 'Slash', ...SHIFT });
+    await app.shown('.shortcut-settings');
+    expect(app.has('[data-shortcut="folders.new"]')).toBe(false);
   }, TIMEOUT);
 });
 

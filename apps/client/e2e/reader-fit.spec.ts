@@ -9,7 +9,7 @@
 //   * sandbox, policy and document stay the same.
 import { expect, type Page } from '@playwright/test';
 import { chromePath } from './browsers';
-import { ridesOutNetworkChange, test } from './network-change';
+import { ownReloadsEnded, ridesOutNetworkChange, test } from './network-change';
 
 const FRAME = '.reader-body iframe.reader-frame';
 
@@ -217,6 +217,7 @@ test('where scrollbars take room a message has none of its own, except the one f
       });
       expect(new Set(seen).size, `${height}: ${seen.join()}`).toBe(1);
     }
+    expect(await ownReloadsEnded(page)).toEqual([]);
   } finally {
     await browser.close();
   }

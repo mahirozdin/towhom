@@ -6,8 +6,9 @@
 //     violation, and is answered from there: the message goes to its sender;
 //   * a mail address in a text starts a message here.
 import AxeBuilder from '@axe-core/playwright';
-import { expect, type Page, test } from '@playwright/test';
+import { expect, type Page } from '@playwright/test';
 import { BOXES, DesignBackend, openDesign, row, settled } from './design-support';
+import { test } from './network-change';
 
 test.use({ timezoneId: 'Europe/Istanbul', locale: 'tr-TR', reducedMotion: 'reduce' });
 

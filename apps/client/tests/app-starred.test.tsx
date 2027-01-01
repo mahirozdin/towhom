@@ -4,10 +4,11 @@
 //   * they need no decision model;
 //   * a row leaves only when its message is no longer in the view: archive keeps it (and the open message), removing the star,
 //     deleting and Spam take it out of Starred at once, and it does not come back;
-//   * Sent holds the sent mail of all mailboxes, newest first; a move leaves it, except where folders are labels (Gmail).
+//   * Sent holds the sent mail of all mailboxes, newest first; a move leaves it, except where folders are labels (Gmail). P24.05: archive is
+//     a move too: the provider takes an IMAP or JMAP message out of Sent, so its row leaves at once and not after the sync.
 import { act } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { leavesView } from '../src/features/mail/mailActions';
+import { type ActionRequest, leavesShown } from '../src/features/mail/mailActions';
 import { pendingImportance } from '../src/store/importance';
 import type { StoredMessage } from '../src/store/localStore';
 import type { MailboxFolder } from '../src/store/mailboxes';
@@ -92,16 +93,18 @@ describe('Starred (P22.03c)', () => {
 });
 
 describe('Sent (P22.03c)', () => {
-  it('shows the sent mail of both mailboxes; archive keeps the row', async () => {
+  it('shows the sent mail of both mailboxes; archive takes a row out at once and for good, the next one opens', async () => {
     const app = await start('sent');
     expect(app.rows()).toEqual(['n-s', 'm-s']);
     await app.press('.inbox-row[data-message-id="n-s"]');
     await app.act('archive');
-    await app.settle();
-    expect(app.rows()).toEqual(['n-s', 'm-s']);
-    expect(app.reading()).toBe('n-s');
-    await app.act('trash');
     expect(app.rows()).toEqual(['m-s']);
+    await app.until(() => app.b.feed.messages.get('n-s')?.folder_ids[0] === 'g-archive');
+    await app.settle();
+    expect(app.rows()).toEqual(['m-s']);
+    await app.until(() => app.reading() === 'm-s');
+    await app.act('trash');
+    expect(app.rows()).toEqual([]);
   }, TIMEOUT);
 });
 
@@ -116,24 +119,25 @@ describe('which action takes a message out of the view (P22.03c)', () => {
     messageId: 'm', accountId, threadId: 't', receivedAt: '2026-12-20T09:00:00Z', flags: { seen: true, flagged: true, answered: false, draft: false },
     size: 1, revision: 1, folderIds, envelope: null, pending: false, importance: pendingImportance(),
   });
-  const move = (targetFolderId: string, targetAccountId = 'imap') => ({ kind: 'move' as const, targetFolderId, targetAccountId });
+  const move = (targetFolderId: string, targetAccountId = 'imap') => ({ kind: 'move' as const, targets: { [targetAccountId]: targetFolderId } });
+  const leavesView = (r: ActionRequest, view: 'starred' | 'sent', x: StoredMessage) => leavesShown(r, { view }, x, FOLDERS);
   it.each([
-    ['archive', { kind: 'archive' as const }, [false, false], [false, false]],
+    ['archive', { kind: 'archive' as const }, [false, false], [true, false]],
     ['delete', { kind: 'trash' as const }, [true, true], [true, true]],
     ['unstar', { kind: 'set_flagged' as const, value: false }, [true, true], [false, false]],
     ['star', { kind: 'set_flagged' as const, value: true }, [false, false], [false, false]],
     ['mark read', { kind: 'set_read' as const, value: true }, [false, false], [false, false]],
   ])('%s', (_name, request, starred, sent) => {
-    expect([leavesView(request, 'starred', m('imap', ['in']), FOLDERS), leavesView(request, 'starred', m('gm', ['g-in', 'g-all']), FOLDERS)]).toEqual(starred);
-    expect([leavesView(request, 'sent', m('imap', ['sent']), FOLDERS), leavesView(request, 'sent', m('gm', ['g-sent', 'g-all']), FOLDERS)]).toEqual(sent);
+    expect([leavesView(request, 'starred', m('imap', ['in'])), leavesView(request, 'starred', m('gm', ['g-in', 'g-all']))]).toEqual(starred);
+    expect([leavesView(request, 'sent', m('imap', ['sent'])), leavesView(request, 'sent', m('gm', ['g-sent', 'g-all']))]).toEqual(sent);
   });
   it('a move, by mailbox', () => {
-    expect(leavesView(move('own'), 'starred', m('imap', ['in']), FOLDERS)).toBe(false);
-    expect(leavesView(move('junk'), 'starred', m('imap', ['in']), FOLDERS)).toBe(true);
-    expect(leavesView(move('own'), 'sent', m('imap', ['sent']), FOLDERS)).toBe(true);
-    expect(leavesView(move('g-own', 'gm'), 'sent', m('gm', ['g-sent', 'g-all']), FOLDERS)).toBe(false);
-    expect(leavesView(move('g-junk', 'gm'), 'sent', m('gm', ['g-sent', 'g-all']), FOLDERS)).toBe(true);
+    expect(leavesView(move('own'), 'starred', m('imap', ['in']))).toBe(false);
+    expect(leavesView(move('junk'), 'starred', m('imap', ['in']))).toBe(true);
+    expect(leavesView(move('own'), 'sent', m('imap', ['sent']))).toBe(true);
+    expect(leavesView(move('g-own', 'gm'), 'sent', m('gm', ['g-sent', 'g-all']))).toBe(false);
+    expect(leavesView(move('g-junk', 'gm'), 'sent', m('gm', ['g-sent', 'g-all']))).toBe(true);
     // a folder of another mailbox: the message does not move
-    expect(leavesView(move('own'), 'sent', m('gm', ['g-sent', 'g-all']), FOLDERS)).toBe(false);
+    expect(leavesView(move('own'), 'sent', m('gm', ['g-sent', 'g-all']))).toBe(false);
   });
 });

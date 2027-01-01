@@ -269,6 +269,26 @@ describe('after the app lock (edges-4)', () => {
     expect(focused()).not.toBe(document.body);
   }, TIMEOUT);
 
+  it('Trash of all mailboxes is open again (P24.06)', async () => {
+    const app = await start();
+    await app.turnOnLock();
+    await app.tap('.tree-item[data-view="trash"]');
+    await app.lock();
+    await app.unlock();
+    await app.shown('.workspace[data-selection="view:trash"]');
+    expect(app.el.querySelector('.mail-list .pane-empty h2')?.textContent).toBe('Trash is empty.');
+  }, TIMEOUT);
+
+  it('a row of provider folders is open again under its title (P24.07)', async () => {
+    const app = await start();
+    await app.turnOnLock();
+    await app.tap('.tree-item[data-kind="group"][data-role="drafts"]');
+    await app.lock();
+    await app.unlock();
+    await app.shown('.workspace[data-selection="group:role:drafts"]');
+    expect(app.el.querySelector('#workspace-list-title')?.textContent).toBe('Drafts in your accounts');
+  }, TIMEOUT);
+
   it('locked in Settings: the reply is there on the way back to the mail', async () => {
     const app = await start();
     await app.turnOnLock();

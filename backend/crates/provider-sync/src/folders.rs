@@ -78,6 +78,11 @@ pub struct RemoteFolder {
     /// Display name (a name longer than 1,024 bytes is cut at a character boundary; an empty one
     /// falls back to the provider id).
     pub name: String,
+    /// The names from the root to the folder's own (P24.02); `None` = not known.
+    pub path: Option<Vec<String>>,
+    /// The provider id of the folder above (JMAP), also when that one is not listed; `None` = a root, or an IMAP
+    /// mailbox, whose id holds its place.
+    pub parent: Option<String>,
     /// Role, when the provider reports one.
     pub role: Option<FolderRole>,
     /// IMAP UIDVALIDITY (JMAP: none).
@@ -97,6 +102,13 @@ impl RemoteFolder {
             end -= 1;
         }
         name[..end].to_owned()
+    }
+
+    /// The path as stored: `None` unless it has 1 to 64 names of 1 to 1,024 bytes (`folders_path_check`).
+    pub(crate) fn stored_path(&self) -> Option<&[String]> {
+        self.path.as_deref().filter(|p| {
+            (1..=64).contains(&p.len()) && p.iter().all(|n| (1..=1_024).contains(&n.len()))
+        })
     }
 }
 
@@ -142,7 +154,7 @@ impl FromIterator<(String, FolderId)> for FolderMap {
 pub struct FolderChanges {
     /// New folders.
     pub created: u32,
-    /// Renamed, re-roled or UIDVALIDITY changed.
+    /// Renamed, re-roled, moved under another parent (or a parent renamed) or UIDVALIDITY changed.
     pub updated: u32,
     /// No longer listed (tombstoned).
     pub deleted: u32,

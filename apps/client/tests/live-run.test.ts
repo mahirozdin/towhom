@@ -50,7 +50,7 @@ describe('the stop rule', () => {
 
   it('step 11 stops the later steps of its surface, and can be repeated itself', () => {
     stop('web', 'step 11 has not passed');
-    expect([11, 12, 31, 32].map((n) => blocked(n, 'web'))).toEqual([false, true, true, false]);
+    expect([11, 12, 31, 32, 33].map((n) => blocked(n, 'web'))).toEqual([false, true, true, false, true]);
     expect(blocked(12, 'desktop')).toBe(false);
     goOn('web');
     expect(blocked(12, 'web')).toBe(false);

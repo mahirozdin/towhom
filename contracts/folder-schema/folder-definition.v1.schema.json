@@ -1,0 +1,137 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://towhom.example/contracts/folder-schema/folder-definition.v1.schema.json",
+  "title": "Folder filter definition v1",
+  "description": "The filter of a user's folder (P25.01, ADR-0037; meaning: docs/product/folders.md). Three parts: the sender list, cards (rows joined by 'and', cards by 'or else') and 'Except'. The document is JSON text of at most x-towhom-limits.max_definition_bytes bytes, also in its canonical form, with no duplicate keys. Rules the schema cannot express are enforced by domain::folder: accounts must be granted to the caller, domains are checked before and after IDNA, a value or ID occurs once, and the byte and nesting limits. A filter is never sent to a provider and holds no pattern or code. A server refuses a key or field it does not know; a client keeps it and turns editing off.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "senders", "cards", "except"],
+  "properties": {
+    "version": { "const": 1 },
+    "senders": { "$ref": "#/$defs/sender_list" },
+    "cards": {
+      "type": "array",
+      "maxItems": 16,
+      "description": "A message is let in when every row of one card matches.",
+      "items": { "$ref": "#/$defs/card" }
+    },
+    "except": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["senders", "rows"],
+      "properties": {
+        "senders": { "$ref": "#/$defs/sender_list" },
+        "rows": {
+          "type": "array",
+          "maxItems": 8,
+          "description": "A message that matches any row is out, whatever let it in. No 'from' row: a sender stands in except.senders.",
+          "items": { "$ref": "#/$defs/except_row" }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "id": { "type": "string", "format": "uuid", "description": "UUIDv7 made by the client; unique in the definition." },
+    "instant": { "type": "string", "format": "date-time", "description": "YYYY-MM-DDTHH:MM:SSZ: UTC, whole seconds. 'after' is included, 'before' is not, and 'after' is earlier than 'before'. Compared with received_at cut to whole seconds." },
+    "address": { "type": "string", "maxLength": 254, "description": "Exact mail address; canonical: lower case, domain in ASCII (IDNA)." },
+    "domain": { "type": "string", "maxLength": 253, "description": "A domain with its subdomains; at least two labels of letters and marks of any script, ASCII digits and '-'; canonical: lower-case ASCII (IDNA). The last label is no number." },
+    "sender": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "value"],
+      "properties": { "kind": { "enum": ["address", "domain"] }, "value": { "type": "string" } },
+      "oneOf": [
+        { "properties": { "kind": { "const": "address" }, "value": { "$ref": "#/$defs/address" } } },
+        { "properties": { "kind": { "const": "domain" }, "value": { "$ref": "#/$defs/domain" } } }
+      ]
+    },
+    "sender_entry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "value"],
+      "properties": {
+        "kind": { "enum": ["address", "domain"] },
+        "value": { "type": "string" },
+        "after": { "$ref": "#/$defs/instant" },
+        "before": { "$ref": "#/$defs/instant" }
+      },
+      "oneOf": [
+        { "properties": { "kind": { "const": "address" }, "value": { "$ref": "#/$defs/address" } } },
+        { "properties": { "kind": { "const": "domain" }, "value": { "$ref": "#/$defs/domain" } } }
+      ]
+    },
+    "sender_list": {
+      "type": "array",
+      "maxItems": 500,
+      "description": "senders and except.senders hold at most 500 entries together. A value may stand more than once, in one list or in both, only with times that do not overlap.",
+      "items": { "$ref": "#/$defs/sender_entry" }
+    },
+    "people": { "type": "array", "minItems": 1, "maxItems": 50, "items": { "$ref": "#/$defs/sender" } },
+    "texts": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 50,
+      "description": "Plain texts, never patterns. The subject contains one of them after folding both (case, accents, the Turkish i forms).",
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "accounts": { "type": "array", "minItems": 1, "maxItems": 50, "items": { "type": "string", "format": "uuid" } },
+    "bytes": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+    "row": {
+      "oneOf": [
+        { "type": "object", "additionalProperties": false, "required": ["field", "any"], "properties": { "field": { "const": "from" }, "any": { "$ref": "#/$defs/people" } } },
+        { "type": "object", "additionalProperties": false, "required": ["field", "any"], "properties": { "field": { "const": "to_cc" }, "any": { "$ref": "#/$defs/people" } } },
+        { "type": "object", "additionalProperties": false, "required": ["field", "any"], "properties": { "field": { "const": "subject" }, "any": { "$ref": "#/$defs/texts" } } },
+        { "type": "object", "additionalProperties": false, "required": ["field", "is"], "properties": { "field": { "const": "has_attachment" }, "is": { "type": "boolean" } } },
+        { "type": "object", "additionalProperties": false, "required": ["field", "larger_than"], "properties": { "field": { "const": "size" }, "larger_than": { "$ref": "#/$defs/bytes" } } },
+        { "type": "object", "additionalProperties": false, "required": ["field", "any"], "properties": { "field": { "const": "account" }, "any": { "$ref": "#/$defs/accounts" } } }
+      ]
+    },
+    "card": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "rows"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "after": { "$ref": "#/$defs/instant" },
+        "before": { "$ref": "#/$defs/instant" },
+        "rows": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 8,
+          "description": "Not only 'from' rows: such a card is refused (sender_only_card), because its values belong into senders.",
+          "items": { "$ref": "#/$defs/row" }
+        }
+      }
+    },
+    "except_row": {
+      "description": "One row with an ID and, if wanted, dates.",
+      "oneOf": [
+        { "type": "object", "additionalProperties": false, "required": ["id", "field", "any"], "properties": { "id": { "$ref": "#/$defs/id" }, "after": { "$ref": "#/$defs/instant" }, "before": { "$ref": "#/$defs/instant" }, "field": { "const": "to_cc" }, "any": { "$ref": "#/$defs/people" } } },
+        { "type": "object", "additionalProperties": false, "required": ["id", "field", "any"], "properties": { "id": { "$ref": "#/$defs/id" }, "after": { "$ref": "#/$defs/instant" }, "before": { "$ref": "#/$defs/instant" }, "field": { "const": "subject" }, "any": { "$ref": "#/$defs/texts" } } },
+        { "type": "object", "additionalProperties": false, "required": ["id", "field", "is"], "properties": { "id": { "$ref": "#/$defs/id" }, "after": { "$ref": "#/$defs/instant" }, "before": { "$ref": "#/$defs/instant" }, "field": { "const": "has_attachment" }, "is": { "type": "boolean" } } },
+        { "type": "object", "additionalProperties": false, "required": ["id", "field", "larger_than"], "properties": { "id": { "$ref": "#/$defs/id" }, "after": { "$ref": "#/$defs/instant" }, "before": { "$ref": "#/$defs/instant" }, "field": { "const": "size" }, "larger_than": { "$ref": "#/$defs/bytes" } } },
+        { "type": "object", "additionalProperties": false, "required": ["id", "field", "any"], "properties": { "id": { "$ref": "#/$defs/id" }, "after": { "$ref": "#/$defs/instant" }, "before": { "$ref": "#/$defs/instant" }, "field": { "const": "account" }, "any": { "$ref": "#/$defs/accounts" } } }
+      ]
+    }
+  },
+  "x-towhom-limits": {
+    "max_definition_bytes": 65536,
+    "max_json_depth": 16,
+    "max_senders": 500,
+    "max_cards": 16,
+    "max_rows": 8,
+    "max_values": 50,
+    "max_size_bytes": 9007199254740991,
+    "max_address_chars": 254,
+    "max_domain_chars": 253,
+    "max_folders": 200,
+    "max_name_chars": 80,
+    "max_pinned": 8
+  },
+  "x-towhom-error-codes": [
+    "too_large", "syntax", "json_too_deep", "duplicate_key", "unknown_key", "missing_key", "wrong_type", "unknown_field",
+    "invalid_value", "invalid_address", "invalid_domain", "invalid_text", "empty_card", "empty_row", "duplicate_value",
+    "duplicate_id", "value_in_both", "sender_only_card", "too_many_senders", "too_many_cards", "too_many_rows",
+    "too_many_values", "account_not_granted"
+  ]
+}

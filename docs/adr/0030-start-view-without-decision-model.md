@@ -1,6 +1,6 @@
 # ADR-0030: Without a decision model the app opens All Inbox and shows only what works
 
-- **Status:** Accepted
+- **Status:** Accepted — start view, custom boxes and local notifications amended by [ADR-0037](0037-user-folders-and-filters.md) on 2026-12-29
 - **Date:** 2026-12-24
 - **Sources:** owner approval 2026-12-24; live run against a real Gmail account 2026-12-24; blueprint §1.3, §3.2,
   §4.1, §6.6; ADR-0008, ADR-0011, ADR-0013, ADR-0025
@@ -62,6 +62,14 @@
   list and no key form. Settings shows only "This server does not offer AI." If the user has a recorded AI consent or a
   stored key, the controls to withdraw or remove it stay.
 - **A temporary outage is not "no model".** The flag stays; affected mail is `pending` and visible (ADR-0008, E06).
+
+**Amendment 2026-12-29** (owner decision KR46, [ADR-0037](0037-user-folders-and-filters.md); in force when P25 and P26 land):
+
+- **[DECISION] The start view and the fallback are Primary on every server,** with and without `classification`. All Inbox stays in the tree. This
+  replaces "All Inbox" in the first row of the table and "Important is the start view" above; Important stays a view where a model exists.
+- **[DECISION] Folders of the user are not custom boxes.** They need no model, so the "Custom boxes" row does not apply to them.
+- **[DECISION] Without `classification`** a message in Primary is notified as above; a message in a folder only when that folder's switch is on, which is
+  off for a new folder ([folders](../product/folders.md#notifications)). A message whose headers are not known in time counts as Primary.
 
 This deviates from blueprint §1.3 and §4.1 (Important as default landing view) and §3.2 steps 5 and 6 only while the
 flags are absent. The Settings line meets "never silently hidden" on such a server.

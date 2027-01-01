@@ -5,7 +5,7 @@
 // at NOW; every name, address and text is invented (`.example`). `long` puts in what breaks a layout: a word without a place
 // to break, a 64-character address part and a five-digit count.
 import { expect, type Page, type Route, test } from '@playwright/test';
-import type { AttachmentPart, ConnectionState, MailActionRequest, MessageMeta, ScheduledSend } from '../src/generated/api';
+import type { AttachmentPart, ConnectionState, MailActionRequest, MessageMeta, ScheduledSend, UserFolder } from '../src/generated/api';
 import { FakeBackend, rng } from '../tests/sync-support';
 import { SessionBackend } from './session-support';
 
@@ -75,6 +75,35 @@ const CLUB: Mail[] = [
   { from: ['Kıyı Derneği', 'yonetim@kiyidernegi.example'], subject: 'Yönetim kurulu gündemi, 29 Aralık', snippet: 'Bütçe, gönüllü takvimi ve depo taşınması.', ago: 1100, unread: true },
   { from: ['Zeynep Ulusoy', 'zeynep@kiyidernegi.example'], subject: 'Gönüllü listesi güncellendi', snippet: 'On dört kişi kesinleşti.', ago: 7000 },
 ];
+/** A folder of the user whose filter takes these senders. */
+export const userFolder = (id: string, name: string, color = 0, senders: string[] = [], icon = 'folder'): Omit<UserFolder, 'position'> => ({
+  folder_id: id, name, icon, color, notify: false, revision: 1,
+  definition: JSON.stringify({ version: 1, senders: senders.map((value) => ({ kind: 'address', value })), cards: [], except: { senders: [], rows: [] } }),
+});
+/** Folders over the mail of BOXES (P25.07). */
+export const FOLDERS = () => [
+  userFolder('uf-1', 'Sergi', 3, ['selin@arikanmimarlik.example', 'marcus.hale@halelegal.example', 'priya@nairlighting.example', 'emre@kocakahsap.example']),
+  userFolder('uf-2', 'Faturalar', 4, ['fatura@liman.example', 'post@nordlys.example'], 'file-text'),
+  { ...userFolder('uf-3', 'Dernek', 6, ['yonetim@kiyidernegi.example', 'zeynep@kiyidernegi.example']), paused_at: '2027-01-01T00:00:00Z' },
+  userFolder('uf-4', 'Okunacaklar', 0, [], 'book-open'),
+];
+/** The first of `folders` are pinned, in their order (P26.03). */
+export const pinned = (folders: Omit<UserFolder, 'position'>[], n = folders.length): Omit<UserFolder, 'position'>[] => folders.map((f, i) => (i < n ? { ...f, pin_position: i + 1 } : f));
+/** Eight for the strip, three of them with unread mail of BOXES: the first, the fourth and the last. */
+export const EIGHT_FOLDERS = () => pinned([
+  ...FOLDERS().map((f, i) => (i === 2 ? userFolder('uf-3', 'Müşteriler', 6) : i === 3 ? userFolder('uf-4', 'Kıyı Derneği', 2, ['yonetim@kiyidernegi.example']) : f)),
+  userFolder('uf-5', 'Banka ve kartlar', 5), userFolder('uf-6', 'Bültenler', 0), userFolder('uf-7', 'Seyahat planları ve biletler', 1),
+  userFolder('uf-8', 'Site yönetimi', 6, ['ayse.demirtas@posta.example']),
+]);
+/** One more, without a pin (P26.04). */
+export const NINE_FOLDERS = () => [...EIGHT_FOLDERS(), userFolder('uf-9', 'Okul', 2)];
+/** What breaks the sidebar and the strip: a name of 80 characters, mail with a count, and many of them. */
+export const LONG_FOLDERS = () => pinned([
+  userFolder('uf-long', LONG_WORD.slice(0, 80), 4, [LONG_ADDRESS]),
+  // two more with the same mail, so that its rows name the first one
+  ...Array.from({ length: 30 }, (_, i) => userFolder(`uf-${i}`, `Klasör ${i + 1}`, i % 7, i < 2 ? [LONG_ADDRESS] : [])),
+], 8);
+
 /** The mailboxes, each call with mail of its own: a test may change it, and the next test of the worker sees nothing of that. */
 export const BOXES = (): Mailbox[] => structuredClone<Mailbox[]>([
   { address: 'deniz@kuzeyatolye.example', preset: 'google_workspace', state: 'connected', mails: WORK },
@@ -95,6 +124,8 @@ export const LONG_BOXES = (): Mailbox[] => structuredClone<Mailbox[]>([
 export class DesignBackend {
   readonly session = new SessionBackend();
   readonly boxes: { b: FakeBackend; of: Mailbox; mails: Map<string, Mail> }[];
+  /** The folders of the user in their order; null: the server keeps none (P25.07). */
+  private folders: Omit<UserFolder, 'position'>[] | null = null;
   /** The text of a message answers with this status. */
   bodyStatus: number | null = null;
 
@@ -105,14 +136,18 @@ export class DesignBackend {
       b.account = { ...b.account, provider_preset: of.preset, connection_state: of.state };
       const inbox = b.addFolder('INBOX', 'inbox').folder_id;
       for (const [name, role] of [['Taslaklar', 'drafts'], ['Gönderilmiş', 'sent'], ['Tüm Postalar', 'archive'], ['İstenmeyen', 'junk'], ['Çöp Kutusu', 'trash']] as const) b.addFolder(name, role);
-      b.addFolder('Faturalar');
-      b.addFolder(long ? LONG_WORD : 'Müşteriler');
+      // as the server names them (P24.02): folders with the same path are one row over the mailboxes
+      const folder = (name: string) => Object.assign(b.addFolder(name), { path: [name] }).folder_id;
+      folder('Faturalar');
+      const own = folder(long ? LONG_WORD : 'Müşteriler');
       const mails = new Map<string, Mail>();
       for (const [n, m] of of.mails.entries()) {
         // a draft names what it answers by a UUID, as the backend's IDs are
         const id = `01900000-0000-7000-8000-${String((i + 1) * 100_000 + n).padStart(12, '0')}`;
         const meta: MessageMeta = {
-          message_id: id, thread_id: m.thread ?? `t-${id}`, received_at: new Date(NOW.getTime() - m.ago * 60_000).toISOString().replace('.000Z', 'Z'), size: 2048, revision: 1, folder_ids: [inbox],
+          message_id: id, thread_id: m.thread ?? `t-${id}`, received_at: new Date(NOW.getTime() - m.ago * 60_000).toISOString().replace('.000Z', 'Z'), size: 2048, revision: 1,
+          // a provider folder with the long name has a count too (P24.07)
+          folder_ids: long && m.unread === true ? [inbox, own] : [inbox],
           flags: { seen: m.unread !== true, flagged: m.star === true, answered: false, draft: false },
         };
         b.messages.set(id, meta);
@@ -120,6 +155,17 @@ export class DesignBackend {
       }
       return { b, of, mails };
     });
+  }
+
+  /** The server keeps folders from now on, and has these; before the sign-in. */
+  withFolders(folders: Omit<UserFolder, 'position'>[]): this {
+    this.folders = folders;
+    this.session.features = ['user_folders'];
+    return this;
+  }
+
+  get hasPins(): boolean {
+    return this.folders?.some((f) => f.pin_position !== undefined) === true;
   }
 
   get online(): boolean {
@@ -138,6 +184,18 @@ export class DesignBackend {
     if (path === '/v1/accounts' && req.method() === 'GET') return reply(200, { accounts: this.boxes.map((x) => x.b.account) });
     if (path === '/v1/sends/scheduled' && this.long) {
       return reply(200, { sends: Array.from({ length: LONG_COUNT }, (_, i): ScheduledSend => ({ operation_id: `op-${i}`, account_id: 'acc-1', draft_id: `draft-${i}`, send_at: '2027-01-04T06:00:00Z', send_state: 'scheduled', can_cancel: true })) });
+    }
+    if (this.folders && path === '/v1/user-folders' && req.method() === 'GET') {
+      return reply(200, { folders: this.folders.map((f, i) => ({ ...f, position: i + 1 })), limits: {}, history_days: 90, fields: ['from', 'to_cc', 'subject', 'has_attachment', 'size', 'account'], changes: ['place', 'add', 'close', 'pause', 'resume', 'pin'] });
+    }
+    if (this.folders && path === '/v1/folder-operations' && req.method() === 'GET') {
+      const folder = url.searchParams.get('folder_id') ?? '';
+      const long = this.long ? LONG_ADDRESS : 'fatura@liman.example';
+      return reply(200, { operations: [
+        { operation_id: 'op-3', kind: 'move', changes: JSON.stringify({ version: 1, changes: [{ place: { messages: [], to: folder } }, { add: { folder, sender: { kind: 'address', value: long } } }] }), message_count: 3, applied_at: '2026-12-20T09:00:00Z' },
+        { operation_id: 'op-2', kind: 'pause', changes: JSON.stringify({ version: 1, changes: [{ pause: { folder, at: '2026-12-19T09:00:00Z' } }] }), message_count: 0, applied_at: '2026-12-19T09:00:00Z', undone_at: '2026-12-19T10:00:00Z' },
+        { operation_id: 'op-1', kind: 'create', changes: JSON.stringify({ version: 1, changes: [{ create: { folder } }] }), message_count: 0, applied_at: '2026-12-18T09:00:00Z' },
+      ] });
     }
     if (path === '/v1/search') return reply(200, { hits: [], complete: true });
     if (path === '/v1/actions' && req.method() === 'POST') {
@@ -187,7 +245,7 @@ export class DesignBackend {
 
 /** Signs in and waits for the list. The page needs the time zone, the language and reduced motion from its context. */
 export async function openDesign(page: Page, fake: DesignBackend, look: Record<string, unknown> = {}, signsIn = true): Promise<void> {
-  // the waits below may take longer than the 30 s of a test in playwright.config.ts: they decide, not that limit
+  // the waits below may take longer than the 60 s of a test in playwright.config.ts: they decide, not that limit
   test.setTimeout(Math.max(test.info().timeout, 90_000));
   await page.clock.setFixedTime(NOW);
   // no key of the tests reaches a notification, and nobody was asked about them
@@ -197,9 +255,17 @@ export async function openDesign(page: Page, fake: DesignBackend, look: Record<s
   await page.route((url) => url.pathname.startsWith('/api/'), fake.handle);
   await page.goto('/');
   if (!signsIn) return;
-  await page.locator('[data-action="signin-continue"]').click();
-  // the server's page sends the browser back by itself; a network change of the host can cancel that (network-change.ts)
-  await page.waitForURL((url) => !url.pathname.includes('/auth/authorize') && fake.session.authorize !== null, { timeout: 5_000 }).catch(() => page.goto(fake.session.callback()));
+  // the server's page sends the browser back by itself, however long that takes; the address it comes back to works once
+  const start = page.locator('[data-action="signin-continue"]');
+  for (let tries = 1; ; tries++) {
+    const back = page.waitForEvent('framenavigated', { predicate: (f) => f === page.mainFrame() && new URL(f.url()).pathname === '/auth/callback', timeout: 30_000 });
+    await start.click();
+    await back;
+    // signed in, or asked again: a page that was loaded again after a network change (network-change.ts) lost its sign-in
+    const signedIn = page.locator('[data-session="signed-in"]');
+    await expect(signedIn.or(start)).toBeVisible({ timeout: 45_000 });
+    if (await signedIn.isVisible() || tries === 3) break;
+  }
   if (fake.boxes.length === 0) return;
   // a mailbox is called by its provider until its address was read; where the boxes stand beside the list, each has to be there
   const named = async () => {
@@ -212,9 +278,9 @@ export async function openDesign(page: Page, fake: DesignBackend, look: Record<s
     return named();
   }
   await expect(page.locator('.inbox-row').first()).toBeVisible({ timeout: 45_000 });
-  // the headers come after the list, and the files of the newest message after those
+  // the headers come after the list, and the files of the newest message after those; a pinned folder has that message (P26.03)
   await expect.poll(async () => {
-    const waits = await page.locator('.inbox-row[data-loading]').count() + (await page.locator('.inbox-attachment').count() > 0 ? 0 : 1);
+    const waits = await page.locator('.inbox-row[data-loading]').count() + (fake.hasPins || await page.locator('.inbox-attachment').count() > 0 ? 0 : 1);
     if (waits > 0) await page.evaluate(() => void globalThis.dispatchEvent(new Event('online')));
     return waits;
   }, { timeout: 30_000, intervals: [100, 500] }).toBe(0);
@@ -226,10 +292,10 @@ export async function openDesign(page: Page, fake: DesignBackend, look: Record<s
 export async function settled(page: Page, fake: DesignBackend): Promise<void> {
   await expect.poll(() => {
     const unread = Object.fromEntries(fake.boxes.flatMap(({ b }) => [...b.messages.values()].map((m) => [m.message_id, !m.flags.seen])));
-    const boxes = fake.boxes.map(({ b }) => {
+    const inboxes = fake.boxes.reduce((n, { b }) => {
       const inbox = [...b.folders.values()].find((f) => f.role === 'inbox')?.folder_id ?? '';
-      return { account: b.accountId, unread: [...b.messages.values()].filter((m) => !m.flags.seen && m.folder_ids.includes(inbox)).length };
-    });
+      return n + [...b.messages.values()].filter((m) => !m.flags.seen && m.folder_ids.includes(inbox)).length;
+    }, 0);
     return page.evaluate((server) => {
       const open: string[] = [];
       // the mail behind the settings stands still until it shows again
@@ -239,16 +305,13 @@ export async function settled(page: Page, fake: DesignBackend): Promise<void> {
       for (const { dataset: d } of all('.inbox-row[data-message-id]')) {
         if (d['pending'] === 'true' || d['unread'] !== String(server.unread[d['messageId'] ?? ''])) open.push(`row ${d['messageId'] ?? ''}`);
       }
-      for (const el of all('.tree-item[data-view="all"]')) if (count(el) !== server.boxes.reduce((n, x) => n + x.unread, 0)) open.push('the count of all inboxes');
-      for (const { account, unread: n } of server.boxes) {
-        for (const el of all(`.tree-section[data-account="${account}"]`)) {
-          const shown = el.querySelector('.tree-mailbox[aria-expanded="true"]') ? el.querySelector('[data-role="inbox"]') : el.querySelector('.tree-mailbox');
-          if (count(shown) !== n) open.push(`the count of ${account}`);
-        }
-      }
+      for (const el of all('.tree-item[data-view="all"]')) if (count(el) !== server.inboxes) open.push('the count of all inboxes');
+      // the foot of the boxes stands alone on a phone, where the status of the list is not on screen
+      for (const el of all('[data-sync-foot]')) if (['loading', 'syncing'].includes(el.dataset['level'] ?? '')) open.push('the foot of the boxes');
+      if (all('.folder-scan').length > 0) open.push('a scan for the folders');
       for (const el of all('[data-sync-status]')) if (['loading', 'syncing'].includes(el.dataset['syncStatus'] ?? '')) open.push('a sync');
       return open;
-    }, { unread, boxes });
+    }, { unread, inboxes });
   }, { timeout: 20_000 }).toEqual([]);
 }
 

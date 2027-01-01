@@ -4,12 +4,13 @@
 //   * axe (WCAG 2.0 to 2.2, A and AA) finds nothing serious in each state, in EN and TR, light and dark, at 1280 and 390 px;
 //   * a state fits its pane, also at text size 2 and right to left, and its action is reached with the keyboard;
 //   * rows without text are as high as rows, and the bar of a phone stands at the lower edge in every state;
+//   * a mailbox that needs a sign-in is named over the list of a phone, with the way to sign in, and in the boxes (P24.08);
 //   * a press beside a sheet closes it and reaches nothing under it.
 import AxeBuilder from '@axe-core/playwright';
 import { expect, type Page } from '@playwright/test';
-import { DesignBackend, LONG_BOXES, TIME_ZONE, openDesign, row } from './design-support';
+import { BOXES, DesignBackend, LONG_BOXES, LONG_FOLDERS, TIME_ZONE, openDesign, row } from './design-support';
 import { walk } from './design-walk';
-import { test } from './network-change';
+import { ownReloadsEnded, ridesOutNetworkChange, test } from './network-change';
 
 async function serious(page: Page): Promise<string[]> {
   const r = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa']).analyze();
@@ -54,7 +55,7 @@ for (const [locale, colorScheme] of [['en-GB', 'dark'], ['tr-TR', 'light']] as c
     test.use({ locale, colorScheme, timezoneId: TIME_ZONE, reducedMotion: 'reduce', viewport: { width: 390, height: 844 }, actionTimeout: 10_000 });
     test('axe: every screen of the mail', async ({ page }) => {
       test.setTimeout(180_000);
-      await openDesign(page, new DesignBackend(LONG_BOXES(), true));
+      await openDesign(page, new DesignBackend(LONG_BOXES(), true).withFolders(LONG_FOLDERS()));
       const wrong: Record<string, string[]> = {};
       await walk(page, 390, async (name) => {
         const found = await serious(page);
@@ -75,6 +76,28 @@ for (const [locale, colorScheme] of [['en-GB', 'dark'], ['tr-TR', 'light']] as c
       await expect(page.locator('.file-preview header [data-action="attachment-save"]')).toBeVisible();
       expect(await serious(page)).toEqual([]);
     });
+  });
+}
+
+for (const colorScheme of ['light', 'dark'] as const) {
+  test(`a phone says over the list which mailbox needs a sign-in, and in the boxes too, ${colorScheme}`, async ({ browser }) => {
+    const context = await browser.newContext({ locale: 'tr-TR', colorScheme, timezoneId: TIME_ZONE, reducedMotion: 'reduce', viewport: { width: 390, height: 844 } });
+    const page = ridesOutNetworkChange(await context.newPage());
+    const boxes = BOXES();
+    boxes[1] = { ...boxes[1] as (typeof boxes)[number], state: 'auth_required', mails: [] };
+    await openDesign(page, new DesignBackend(boxes));
+    const notice = page.locator('.mail-list .list-notice[data-problem="sign-in"]');
+    await expect(notice).toBeInViewport({ ratio: 1 });
+    await expect(notice).toContainText('deniz.aksoy@posta.example');
+    await expect(notice.locator('[data-action="mailbox-reconnect"]')).toBeVisible();
+    expect(await serious(page)).toEqual([]);
+    await page.locator('.list-bar [data-action="boxes"]').click();
+    const account = page.locator('[data-section="accounts"] [data-state="auth_required"]');
+    await expect(account).toContainText('deniz.aksoy@posta.example');
+    await expect(account.locator('.tree-state')).toHaveText('Oturum açılması gerekiyor');
+    expect(await serious(page)).toEqual([]);
+    expect(await ownReloadsEnded(page)).toEqual([]);
+    await context.close();
   });
 }
 

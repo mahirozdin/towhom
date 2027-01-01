@@ -24,7 +24,7 @@ test('a scheduled send is in its own list, also after a look at the Inbox', asyn
   const scheduled = page.locator('.reminder-item[data-operation-id][data-status="scheduled"]');
   await page.locator('[data-library="scheduled"]').click();
   await expect(scheduled).toHaveAttribute('data-operation-id', 'op-1', { timeout: 25_000 });
-  await page.getByRole('button', { name: /^Gelen Kutusu Sağlayıcı klasörü/ }).first().click();
+  await page.locator('.tree-item[data-view="all"]').click();
   await expect(page.locator('.inbox-row').first()).toBeVisible();
   await expect(scheduled).toHaveCount(0);
   await page.locator('[data-library="scheduled"]').click();

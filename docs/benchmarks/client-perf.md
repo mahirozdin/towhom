@@ -1,6 +1,6 @@
 # Client performance benches
 
-> Last updated: 2026-12-26 — P22.03, P17.26, P17.02 (reference-device run is TODO P17.14)
+> Last updated: 2027-01-01 — P26.23, P24.14, P26.08, P26.01, P25.08, P25.06, P24.03, P24.01, P22.03, P17.26, P17.02 (reference-device run is TODO P17.14)
 > Source: [performance budget](performance-budget.md) (blueprint §16.1), TODO P11.10/P11.11, E19 in the [acceptance matrix](../quality/acceptance-matrix.md) · Owner of: the client bench scenarios, their setup, the regression gate and its baseline, and the bench numbers measured on the development host
 
 **Question:** with 100,000 messages in the local store, how fast are the warm inbox list, opening a cached and an
@@ -30,7 +30,8 @@ this page holds measurements, never targets.
 
 | Metric | What is timed | Samples | [TARGET] p95 |
 |---|---|---:|---:|
-| `list` | click a view or folder (archive ↔ All Inbox / Important / provider inbox) → its newest rows in the DOM | 20 | 50 ms |
+| `list` | click a view (Archive ↔ All Inbox / Important; until P24.07 the archive and inbox folders of the mailbox) → its newest rows in the DOM | 20 | 50 ms |
+| `primary` | click Primary, coming from Archive, with 70 % of the mail in eight pinned folders (P26.01) → its newest rows in the DOM | 20 | 50 ms |
 | `openCached` | click a row whose body is cached → its body frame loaded | 24 | 100 ms |
 | `openHtml` | click a row without a cached body → HTML fetched (instant), cached, sanitized, laid out in the sandboxed frame | 24 | 100 ms |
 | `searchSimple` | submit one word (EN/TR, with folding) over the 100k index, top 50 → results + coverage line | 20 | 100 ms |
@@ -43,10 +44,97 @@ the 100,000, one in every thousand, so its first page reads half the store. Chro
 average 19 to 52, load factor 1.32: median 30.6 ms, p95 32 ms, inside the 50 ms of `list`. Before the ids of starred mail were
 read as a set first: 50.7 / 51.1 ms at load factor 1.06. No index was added.
 
+Since P24.01 it also records the shared Archive, without a verdict and without a baseline, in two stores of its own of 100,000 messages, one in
+every thousand archived and 30 % unread: **`archive`** (a mailbox with an archive folder) and **`gmailArchive`** (labels: all in All Mail, all but the archived
+ones in the inbox too). Timed is **the store's answer**, from the call to the first page of 50 rows, not the frame in which they show: no
+row of the sidebar opens the list before P24.06. `boxCounts` is timed on the same stores. [TARGET] of the first page: p95 ≤ 50 ms.
+Chromium, 2026-12-29, development host, 20 samples, median / p95 in ms:
+
+| Run | `archive` | `gmailArchive` | `boxCounts`, archive folder | `boxCounts`, Gmail | Load factor, load average |
+|---|---|---|---|---|---|
+| `boxCounts` as before P24.01 (the second statement taken out) | 17.1 / 17.9 | 36.8 / 39.9 | 172.9 / 176.3 | 184.4 / 190.5 | 1, 4.7 |
+| P24.01 | 18.9 / 23.6 | 40.1 / 43.6 | 263.9 / 280.8 | 309 / 331.1 | 1, 8.9 |
+| P24.01, busier host | 18.7 / 21.5 | 41.1 / 48.9 | 255 / 272.7 | 325 / 344.2 | 1.12, 9.7 |
+
+The first page is within the target, so no index was added; on a busy host Gmail's worst case has little room. The counts of Archive, Spam and Trash add 80 to 140 ms to
+`boxCounts` with 30,000 unread messages. Firefox, WebKit and Electron: NOT RUN for this change.
+
+Since P24.03 it also records one folder row over three mailboxes that share 100,000 messages, in the same way (the store's answer, no verdict, no baseline):
+**`groupFew`** (one message in every thousand is in the row) and **`groupMost`** (nine of ten). Chromium, 2026-12-29, development host, 20 samples, median / p95 in ms:
+
+| Run | `groupFew` | `groupMost` | `list` (median limit) | Load factor, load average |
+|---|---|---|---|---|
+| Each mailbox walked from its newest message | 99.7 / 118.6 | 6.1 / 13.2 | 17.9 / 27.4 (52.8) | 1.3, 17.9 |
+| P24.03: small folders read as a set | 21.3 / 26.3 | 5.3 / 11 | 26.3 / 51.4 (84.5) | 2.16, 22.1 |
+
+The statement behind `list` is the one from before; its p95 of the second run is over 50 ms on a host at more than twice the calibration time, and the gate passed.
+Firefox, WebKit and Electron: NOT RUN for this change.
+
 Not covered here: the complex-search scope of the budget is a **1M-message desktop corpus**; seeding 1M through the
 Worker protocol would take over 20 minutes per surface, so `searchComplex` runs on the 100k corpus — the 1M
 measurement belongs to the reference-device run (TODO P17.14). Keyboard navigation frames and the 120 Hz track are not
 measured. Mobile surfaces (Android WebView, iOS) are not part of this bench: [G-01](g01-mobile-scroll-startup.md) and MV-07.
+
+### Dragging a row (P26.08)
+
+`dragFrame`: a row of All Inbox is dragged back and forth over the strip, the sidebar and the list, 150 moves of the pointer over 100,000 messages with eight pinned folders. Timed is the
+work of one frame: the move itself, the search for the target, what it draws and the layout. [TARGET] 16.7 ms, recorded without a verdict. 2026-12-30, development host (load average 42), Chromium 156,
+production build, warm in-memory store, `playwright test -c playwright.perf.config.ts --project chromium`: median 2.1 ms, p95 3.2 ms, highest 4.3 ms. The events are made in the page, not by a real mouse. Firefox, WebKit and
+Electron: NOT RUN; they run with the bench of the phase.
+
+### The user's own folders (P25.06)
+
+Measured in the store of the gate when its other measurements are over, so the 100,000 messages all have their envelope: `folderMany` holds 50,000 of them (everybody at one domain), `folderFew` 50 (their
+numbers in the subject, spread over the older half), `folderNone` none. Timed is **the store's answer**; no screen shows a folder before P25.07. `listWhileScan` asks for a page every 50 ms, in turn of All Inbox and of the
+folder, while the scanner of the app runs one filter over all mail. The four are metrics of the gate, with a baseline since this run; the goals are those of
+[P25.06](../development/folders/p25-folders-and-filters.md#p2506--membership-scan-counts). 2026-12-30, development host, median / p95 in ms, 20 samples (50 to 100 lists during a scan); the store is in memory, as in the whole bench (on OPFS: the trial in [ADR-0037](../adr/0037-user-folders-and-filters.md#where-membership-is-computed)):
+
+| Surface | `folderMany`, goal 50 | `folderFew`, goal 50 | `folderNone`, goal 50 | `listWhileScan`, goal 100 | One filter with the lists / two more together | Numbers of the folders and their progress | All numbers of the sidebar | Load factor, load average |
+|---|---|---|---|---|---|---|---|---|
+| Chromium | 4.6 / 5.1 | 4.7 / 5 | 0.9 / 1 | 14.7 / 34.5 | 3.8 s / 3.0 s | 145.6 / 150.1 | 704.7 / 715.1 | 1, 6.4 |
+| Firefox | 8 / 11 | 8 / 9 | 1 / 2 | 13 / 20 | 6.6 s / 5.0 s | 167 / 185 | 798 / 887 | 1.12, 17.1 |
+| WebKit | 5 / 6 | 5 / 9 | 1 / 1 | 11 / 21 | 3.1 s / 2.4 s | 149 / 152 | 701 / 710 | 1, 3.8 |
+| Electron | 4.9 / 5.2 | 5.3 / 5.7 | 1 / 1.1 | 14.8 / 33.6 | 3.7 s / 3.1 s | 150.7 / 161.1 | 734.6 / 761 | 1, 2.5 |
+
+- **Every goal with a verdict is met.** One filter over all mail has a goal of 20 s.
+- **All numbers of the sidebar are over their goal of 300 ms** (recorded, no verdict). The folders are about 150 ms of it; the rest is `listMailboxFolders` and `boxCounts`, which were there before. During a fill or a scan they are read
+  every 2 s at most.
+- **A hidden tab** gets one turn of `setTimeout(0)` a second (Chromium 156 with a window, measured over 20 s with a bare timer loop): a scan of 100,000 messages takes about 200 s there instead of 4. Longer than five minutes hidden,
+  the browser may allow one turn a minute: NOT RUN.
+- **NOT RUN:** a new device on a live mailbox (end of the phase, `live.sh` is started by a person), a phone and Safari (MV-09, MV-10).
+
+### Primary (P26.01)
+
+**The corpus changed:** eight pinned folders, one per sender, hold 70 % of the mail from the start (three of ten messages of each sender come from a second address at the same domain, which no folder takes), so the first page of Primary walks past
+them. They are gone before the folders of P25.06 are measured. `primary` is a metric of the gate: click Primary, coming from Archive → its newest rows in the DOM, 20 samples, [TARGET] p95 ≤ 50 ms. For that reason the whole
+baseline was recorded again. 2026-12-30, development host, all four surfaces in one run, store in memory, median / p95 in ms:
+
+| Surface | `primary`, goal 50 | `list` | `listWhileScan` | `boxCounts`, archive folder / Gmail (median) | All numbers of the sidebar | Calibration | Load average |
+|---|---|---|---|---|---|---|---|
+| Chromium | 17.2 / 17.4 | 17.1 / 17.3 | 13.4 / 33.1 | 292.3 / 363.1 | 827.8 / 877.1 | 26.9 | 2.4 |
+| Firefox | 17 / 20 | 20 / 25 | 12 / 34 | 316 / 399 | 855 / 898 | 29 | 3.1 |
+| WebKit | 20 / 24 | 21 / 32 | 13 / 21 | 296 / 357 | 782 / 807 | 36 | 3.1 |
+| Electron | 17.5 / 18.4 | 17.5 / 18.4 | 15.5 / 27.1 | 334.7 / 372.5 | 812.8 / 837.5 | 28 | 11.6 |
+
+- **The goal is met on all four;** no index was added.
+- **`boxCounts` is recorded without a verdict.** The number of Primary is one more pass over the unread mail: compared with the tables above, about 30 to 55 ms on Chromium. All numbers of the sidebar were over their goal of 300 ms before and are about
+  80 to 125 ms further from it now, by the same comparison of two runs.
+- **The names of the newest mail in the count (P26.23) cost nothing that can be measured:** Chromium, the same corpus, 2027-01-01, load average 3.5 to 16: `boxCounts` 535 ms without and 527 ms with them (median of 20 in turn, measured by hand); `primary` 17.2 / 19.4 ms, and the gate is green.
+  Since the names go as far down as 1,000 of Primary itself (P26 close review, same day): a store of 100,000 messages in Node, 30 % in Primary, median of 12: 218 ms with and 191 ms without them when 5 are unread, 366 and 354 ms when all are; the gate on Chromium is green, `primary` 17.2 / 19.7 ms.
+- **NOT RUN:** a phone and Safari (MV-09, MV-10), OPFS, and 99 % of the mail in pinned folders (the trial in [ADR-0037](../adr/0037-user-folders-and-filters.md#where-membership-is-computed)).
+
+### The preview of a filter (P25.08)
+
+Measured once by hand on the development host on 2026-12-30 (load average about 3), not by the gate: Chromium 1248, the mail screen of `apps/client/e2e/harness/workspace.tsx` with 100,000 messages that all have an envelope, half of them a match, the store in
+memory. Six values were typed one after the other into the open filter editor, faster than the pause of 150 ms.
+
+| What | Result | Goal |
+|---|---|---|
+| First number after the last key, the pause included | 215 ms | — |
+| Whole preview over 100,000 messages | 3.6 s | one finished run |
+| Slowest key event / longest gap between two frames | 32 ms / 50 ms | typing never waits over 50 ms |
+
+NOT RUN: Firefox, WebKit, Electron, a phone and OPFS (MV-09, MV-10).
 
 ## Gate
 
@@ -71,7 +159,9 @@ measured. Mobile surfaces (Android WebView, iOS) are not part of this bench: [G-
   (`e2e/actions-support.ts`) follows the same rule: an action over budget fails its scenario only when a fresh second
   run of the scenario is over budget too (`withSecondOpinion`); functional assertions fail at once. A spike can outlast both
   runs (50.0 and 91 ms beside the parallel lanes, at most 9 ms idle), so `verify:smoke` runs the scenario, tagged `@timing`,
-  after its lanes, just before these benches (P17.26).
+  after its lanes, just before these benches (P17.26). The first timed scenario of a run also waits before it measures until the
+  one-minute load average is at or below the number of processors, ten minutes at most and with a line per minute; after
+  that it measures anyway. Nothing is measured more often, and the run prints the load it measured at (`untilQuiet`, P24.14).
 - **Budget:** every run records each p95 against its [TARGET] budget (`overBudget` in `perf-<surface>.json`); it fails
   the run only with `PERF_ENFORCE_BUDGET=1`, i.e. on a reference device (TODO P17.14). The development host is not a
   reference device ([recording rules](performance-budget.md#benchmark-recording-rules)).

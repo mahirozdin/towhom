@@ -7,6 +7,7 @@ only what a change touches; the full suite runs in the nightly layer).
   python3 infra/scripts/affected.py --since <sha> --json
                                                       # and smoke.sh --since (AFF_SMOKE, P17.26)
   python3 infra/scripts/affected.py --suite tests/load/api.rs   # "<package dir>\t<test name>" (verify.sh task)
+  python3 infra/scripts/affected.py --readers contracts         # the tests that run its example files (verify.sh task)
 
 Changed files = `git diff --name-only <sha>...HEAD` + uncommitted + untracked. Every path must map to a known
 area; a path that does not (or a git error, or a root-level toolchain file) makes the scope FULL, so an unknown
@@ -40,6 +41,10 @@ CLIENT_TEST_FILE = re.compile(r'(\.test\.[cm]?[jt]sx?$|^apps/client/tests/|^apps
 # P17.13: the provider change → classified bench is the worker's `load_classified`.
 SUITE_DIRS = {'tests/load/': ('backend/bin/api', 'backend/crates/decision-engine', 'backend/bin/worker'),
               'tests/chaos/': ('backend/bin/api',), 'tests/drill/': ('backend/bin/api',)}
+# P25.02: example files that the server and the client both run. K1 of such a contract runs both tests, so that a changed
+# example cannot pass on one side only.
+CONTRACT_READERS = {'contracts/folder-schema/': ('apps/client/tests/folder-filter.test.ts',
+                                                 'backend/crates/domain/tests/folder_definition.rs')}
 
 # P17.26: the scenarios of verify:smoke (infra/smoke/run.sh), in its order: `app` = the default Playwright run and the
 # backend-down proof, `corpus` = reader corpus gate, `surfaces` = UX e2e, `bench` = performance and start-up benches,
@@ -285,6 +290,12 @@ def suite_tests(root, path):
     return [(d, n) for rel, d, n in declared if rel.startswith(tuple(SUITE_DIRS))]
 
 
+def contract_readers(paths):
+    """The test files that run the example files of a contract path; a directory stands for what is in it."""
+    named = [p.rstrip('/') + '/' for p in paths]
+    return sorted({t for d, tests in CONTRACT_READERS.items() for p in named if p.startswith(d) or d.startswith(p) for t in tests})
+
+
 def changed_files(root, since):
     def git(*a):
         return subprocess.run(['git', *a], capture_output=True, text=True, check=True, cwd=root).stdout.split('\n')
@@ -332,6 +343,9 @@ def main(argv):
         for d, n in found:
             print(f'{d}\t{n}')
         return 0 if found else 1
+    if len(argv) >= 3 and argv[1] == '--readers':
+        print('\n'.join(contract_readers(argv[2:])))
+        return 0
     if len(argv) < 3 or argv[1] != '--since':
         print('usage: affected.py --since <sha> [--json]', file=sys.stderr)
         return 2

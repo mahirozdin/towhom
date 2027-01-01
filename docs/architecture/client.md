@@ -1,6 +1,6 @@
 # Client architecture — one codebase, six surfaces
 
-> Last updated: 2026-12-29 — P23.17, P22.43, P22.41, P22.37, P22.35, P22.32, P22.31, P22.30, P22.29, P22.25, P22.19, P22.17, P22.13, P22.12, P22.08, P22.07, P22.06, P22.04, P22.03, P22.02, P22.01, P21.18, P21.14, P20.18, P21.12, P21.10, P21.09, P21.03, P21.08, P21.05
+> Last updated: 2027-01-01 — P26.26, P26.25, P26.23, P26.21, P26.19, P26.18, P26.17, P26.16, P26.15, P26.14, P26.13, P26.12, P26.09, P26.08, P26.07, P26.06, P26.04, P26.03, P26.02, P26.01, P25.09, P25.08, P25.07, P25.06, P25.05, P25.02, P24.07, P24.04, P24.03, P24.01, P23.17, P22.43, P22.41, P22.37, P22.35, P22.32, P22.31, P22.30, P22.29, P22.25, P22.19, P22.17, P22.13, P22.12, P22.08, P22.07, P22.06, P22.04, P22.03, P22.02, P22.01, P21.18, P21.14, P20.18, P21.12, P21.10, P21.09, P21.03, P21.08, P21.05
 > Source: blueprint §6.1–§6.6 · Owner of: ToWhom's single TypeScript/React client, its shells, surface matrix, client rules, local storage/offline, HTML mail rendering and notifications.
 
 Related: [system overview](overview.md) · [sync](sync.md) · [data model (client SQLite schema)](data-model.md) · [threat model](../security/threat-model.md) · [performance budget](../benchmarks/performance-budget.md)
@@ -148,12 +148,21 @@ The mobile shell choice (Capacitor) and the local store on mobile web views rema
   No inference on the client (I-02); nothing here writes provider state (I-07).
 - **Folders and layouts (P11.02, UX-02):** `src/features/mail/MailWorkspace.tsx` (sidebar + list + reader in one
   tree; `layout.ts` picks three/two/one panes from the width at 1024/640 px and follows window resizes),
-  `MailboxTree.tsx` (combined boxes, Focus, per-mailbox provider folders, `buildMailboxTree`), lists that are not made of
+  `MailboxTree.tsx` (combined boxes, Focus, the merged rows of provider folders, one row per mailbox, `buildMailboxTree`), lists that are not made of
   received mail with rows of their own (`EntryRow.tsx`: drafts, unsent mail, `features/reminders/ReminderLists.tsx`), `src/design/css/`
   (added by `installStyles()`, see [Appearance](#appearance); tokens + logical properties only). Store:
   `listMailboxFolders` (`src/store/mailboxes.ts`: active mailboxes' folders with provider names, roles and unread/total
   counts on the optimistic projection, `sortFolders`) and the views of `listInbox`: `all` (every provider-inbox message), `starred` and `sent` over all mailboxes
   (`src/store/importance.ts`, P22.03).
+  `archive`, `junk` and `trash` (P24.01) span all mailboxes too. Spam and Trash are every folder of the role. Archive has one rule
+  per mailbox ([S2](../development/folders/p24-shared-boxes.md#decisions)): its folder of role `archive`, or for Gmail All Mail without inbox, Sent, Drafts, Spam and Trash
+  (`allMailFolders` in `src/store/outboxApply.ts` says which mailboxes); any other mailbox adds nothing. The Screener filters none of the three. `boxCounts` has their
+  unread mail over all mailboxes, whatever account it is asked for. A list of Archive looks at the next 5,000 messages first and reads the set of
+  all archived mail only when they do not fill the page ([bench](../benchmarks/client-perf.md#setup)).
+  `groupFolders` (`src/store/folderGroups.ts`, P24.03) makes one row of the provider folders of several mailboxes that have the same role or the same whole path
+  ([merge key](../development/folders/p24-shared-boxes.md#merge-key)): at most one folder per mailbox, and a folder whose path is not known stands alone. `listMessages` and
+  `MessagePager` take such a row as `{ folders }`: the page of each mailbox, of these the newest; no folder is an empty page. A folder with at most 2,000 messages
+  is then read as a set, because a walk that finds little reads the whole mailbox. The Move menu (P24.04) and the sidebar (P24.07: `MailboxSelection` of kind `group`, `data-selection="group:<key>"`) use the rows.
   Read-only: selecting a view or folder never writes provider state (I-07). The app shell does not mount the workspace
   yet (it still shows the per-account `MailScreen` until a session exists, P6.11).
 - **Search (P11.07, UX-05):** `MailWorkspace` with `search` on: `MailSearch.tsx` (form, filters, coverage line),
@@ -194,10 +203,10 @@ The mobile shell choice (Capacitor) and the local store on mobile web views rema
 - **Optimistic actions (P11.06):** `MailWorkspace` with `actions` on (`src/features/mail/mailActions.ts` logic,
   `MailActions.tsx` action bar, notice and mark-read setting): a selection checkbox per row (`InboxList` `selection`)
   and an action bar on the selection or the open message — Archive, Delete (to the provider Trash), Star, Read/Unread,
-  Move (folders of the targets' mailbox only). An optimistic layer over the pager hides the rows or flips the flags in the
+  Move (`ActionRequest.targets`: one folder per mailbox, P24.04; `moveTargets` builds the menu over `groupFolders`). An optimistic layer over the pager hides the rows or flips the flags in the
   same event (the reader closes and the notice appears in a transition), then `runBatch` commits per mailbox in chunks
   of ≤ 100 (`MAX_ACTION_MESSAGES`) through `enqueueAction`; a chunk the store refuses is retried message by message, so
-  the notice names exactly how many did not change and why (gone, other mailbox, not saved). The layer entries go once
+  the notice names exactly how many did not change and why (gone, no folder in that mailbox, not saved). The layer entries go once
   the pager re-read the store's projection. Undo goes through `undoAction` ([sync](sync.md#client-outbox-p605)); one pressed before
   the action is saved waits for it (`useMailNotices.ts`, P22.12) and runs before the outbox is told to send. A save
   or an undo waits for every earlier unfinished one that shares a message (`inTurn`, P22.13). A snooze or a follow-up is the
@@ -272,7 +281,7 @@ The mobile shell choice (Capacitor) and the local store on mobile web views rema
 
 ADR: [ADR-0002 Local store: SQLite WASM/OPFS, FTS tokenizer, encryption per surface](../adr/0002-local-store.md) (Accepted — G-02 pass on web, Electron, Android; iOS pending MV-01)
 
-- SQLite WASM with FTS5 in a dedicated Worker. Web uses the OPFS-backed VFS; the app requests persistent storage and shows actual quota. Browsers can evict storage: the cache is always rebuildable from the backend, and the UI states this.
+- SQLite WASM with FTS5 in a dedicated Worker. Web uses the OPFS-backed VFS; the app asks the browser once per profile to keep the storage, when the user makes the first folder or opens one (P25.06; never on a public computer), and shows actual quota. Browsers can evict storage: the cache is always rebuildable from the backend, and the UI states this.
 - **Offline cache scope** is user-controlled: 7 / 30 / 90 / 365 days or full, per mailbox. Default is conservative on web and mobile **[PROPOSED: 30 days web/mobile, 90 days desktop]** (tracked in [open items](../reference/open-items.md)). Narrowing the scope purges local data only.
 - Bodies and attachments are encrypted at rest with a key held in the surface's secret storage. On web this protects against casual disk access, not against a compromised browser profile; the UI says so. The FTS index holds only keyed hashes of tokens and the Turkish/CJK tokenizer runs in TypeScript on every surface (decided from gate G-02 in ADR-0002).
 - Changing the server address creates a separate encrypted local profile namespaced by backend instance ID. Data from one instance is never sent to another.
@@ -300,7 +309,7 @@ ADR: [ADR-0002 Local store: SQLite WASM/OPFS, FTS tokenizer, encryption per surf
   outbox action), `enforceOfflineScopes` (the window moves: run by `MailRuntime` after each successful run);
   `putBody` does not keep a body outside the scope (returns false). The app shell states the surface default when it
   opens the profile (TODO P6.11 wiring). Storage status comes from `PlatformAdapter.storageStatus()`, which only reads
-  it (P21.02); `requestPersistentStorage()` asks the browser to keep the storage.
+  it (P21.02); `requestPersistentStorage()` asks the browser to keep the storage; only `askToKeepStorage` in `src/app/mailArea.tsx` calls it.
 - **Sync health (P11.09, UX-13):** `MailRuntime` classifies a failed run (`classifySyncError`: no response → offline,
   5xx/429/retryable → server unavailable, 401/403 → signed out, else error), exposes `health` + `subscribe`, and
   records each run per mailbox (`LocalStore.recordSyncResult` → v7 `sync_health`; the last success survives failed
@@ -365,6 +374,93 @@ ADR: [ADR-0002 Local store: SQLite WASM/OPFS, FTS tokenizer, encryption per surf
 - **Approval queue (P14.03, UX-16):** `apps/client/src/features/approvals/` — Settings (P22.02) lists the agent requests (`GET /v1/approvals`) with their state; "Review" loads the exact preview (`GET /v1/approvals/{id}`: from, to, cc, subject and the plain-text body shown as text — never rendered, no image or link) and "Approve" sends the payload hash of that preview (`POST /v1/approvals/{id}/decide`); a draft that changed after the request (409) cannot be approved, only denied. `useWaitingApprovals` counts what waits for the badges (P22.07). Nothing is stored on the device.
 
 <sub>Blueprint §6.4</sub>
+
+## Folders
+
+ADR: [ADR-0037 A folder is a definition plus a filter that lives in ToWhom](../adr/0037-user-folders-and-filters.md) · meaning: [folders](../product/folders.md).
+**Built so far: the meaning (P25.02), the store and the queue (P25.05), what is in a folder (P25.06), folders in the sidebar (P25.07), the editor of a filter (P25.08), a folder's page (P25.09).** Moving by hand is P26.
+
+- **`src/store/folderFilter.ts`** reads a definition of [`folder-definition.v1`](../../contracts/folder-schema/folder-definition.v1.schema.json), says whether it lets a
+  message in and by which entry (`evaluate` over `mailFacts`), and whether it can take a sender (`takesSender`). `parseDefinition` reads what the server stored;
+  `validateDefinition` gives the code and path with which the server would refuse it.
+- **`src/store/folderOperations.ts`** has `apply`, `replay` and `undo` for operations, `diffDefinition`, and the three-way `mergeDefinition`: a card, an "Except" row or a sender
+  with all its times is one thing; only a thing both sides changed differently is a conflict, and the result then holds the other side's version.
+- **`src/store/userFolders.ts`** (P25.05) holds what the user sees: the server's state with the queue of the user's own operations on top. `LocalStore` keeps both in one
+  transaction per write (`applyUserFolders`, `listUserFolders`, `enqueueFolderOp`, `listFolderOps`, `claimFolderOp`, `settleFolderOp`), so a folder opens and changes offline. An operation that
+  cannot count on what this device knows (a name in use, a folder that is gone) is refused at once and queued nowhere.
+- **`src/sync/userFolders.ts`**: `createUserFolderSource` is what a screen gets (`mailArea.tsx` → `SignedInMail` `folders`); `FolderOpDispatcher` sends the queue and reads the list. One per open
+  profile, run by `src/app/mailRuntimes.ts`; without `user_folders` in the features of the server it asks nothing and tells the store (`setFoldersKept`): the folders stay on the device, and Primary has all of the inbox. Rules: [sync](sync.md#the-queue-of-the-client-p2505).
+- **What waits is unsent work:** a sign-out and the closing of a public computer's page ask first, and an offline sign-out keeps the profile of another server that holds some.
+- **`src/store/mailDomains.ts`** answers `registrableDomain`, `isPublicMailDomain` and `isSharedEnding`. It is a module of its own because its list has 95 KB.
+- **Both sides run the same example files** (`contracts/folder-schema/examples/`): `apps/client/tests/folder-filter.test.ts` and `backend/crates/domain/tests/folder_definition.rs`.
+  `verify:task -- contracts` runs both.
+- **`src/store/folderMembers.ts`** (P25.06) says which mail is in a folder. `folder_matches` holds the plain result of every filter, whatever the place or the provider folder of a
+  message, so mail that comes back from Trash needs no scan. A message is tested when its envelope is stored (`putEnvelopes`, up to 50 in one transaction), and again in the next step of
+  the scan when its time or size changed (`folder_dirty`, written by a trigger). Without an envelope it is in no folder.
+- **The list** (`listUserFolder`, `MessagePager` with `{ userFolder }`) walks `(folder_id, message)` from its end and stops at the page: what matches and was put nowhere, merged with what the user
+  put there. **The number** (`userFolderCounts`) uses the same clause (`IN_USER_FOLDER` in `importance.ts`): never Spam or Trash, nothing that is only in Sent or Drafts, the Screener as in All
+  Inbox, active mailboxes only. The store does not know the live snoozes: the caller hands them in as `snoozed`.
+- **Primary (P26.01)** is the view `primary` of `listInbox`: `IN_PRIMARY` in `importance.ts` beside the conditions of All Inbox, one constant for the list and for `boxCounts().primaryUnread`. A placement whose folder is not there counts as none
+  (`PLACE_COUNTS`), for Primary and for the folders alike, so a message is never in neither. A page of Primary says with one more read which folders have its messages (`foldersOfPage`); `InboxRow` names the first unpinned one. The list is read again when a
+  pin or a folder comes or goes, and when a snooze changes.
+- **The scan** (`src/sync/folderScan.ts`, one per open profile, run by `mailRuntimes.ts`) begins when a filter changed: 500 messages a step, the newest first, pinned folders first, then
+  `setTimeout(0)`, so a list waits for one step at most. Each step replaces the matches of its own part; its place is in the store (`folder_scans`), so a restart goes on from there. A browser gives the timer
+  of a hidden tab one turn a second, so a scan is slow there and ends when the tab is back ([measured](../benchmarks/client-perf.md#the-users-own-folders-p2506)).
+- **`folderScanProgress`** says how much of the mail each filter has seen. Until it is `complete`, a number reads "at least" and an empty folder is not called empty. It is not while a mailbox takes its
+  snapshot; a filter that asks for attachments waits for the second envelope step.
+- **On the screen (P25.07):** `src/features/folders/`. `useOwnFolders` holds the list, the numbers and the dialogs for `MailWorkspace`: the list is read again right after a change, both together with the other
+  numbers (`CountReads`). `FolderList` is the section of the sidebar, `FolderNameForm.tsx` has the dialogs, `suggest.ts` finds the company a name stands for (`LocalStore.listSenders`). The
+  pager reads what the live snoozes hide with every page, and list and number are read again when that changes. `refusals.ts` puts a refusal into words; `FolderResults` (`src/sync/hints.ts`) carries the
+  dispatcher's results from the runtimes to the notice.
+- **The filter editor (P25.08)** is a chunk of its own with its styles, fetched once the folders are on screen, so it also opens offline. `filterDraft.ts` holds the unsaved filter as cards of rows and turns it into a definition
+  (`definitionOf`): a card with only senders is the list, and with "earlier mail" off the filter stays as it was before T. `FilterSentence.tsx` builds the sentence from parts, so a value is always plain text. `LocalStore.previewFolderChunk`
+  tests 500 messages a step, the newest first, against the new and the present filter and writes nothing; `folderPreview.ts` runs it 150 ms after the last change, drops a run at the next change, and shows no number of an older filter
+  ([measured](../benchmarks/client-perf.md#the-preview-of-a-filter-p2508)). When only mail arrived, the same filter is asked again behind what is shown. `UserFolderSource.save` says what became of the saved filter in the next moments.
+- **Until the chunk is there (P26.12):** the editor and `FolderChanges` are a `lazyPart` (`lazyPart.tsx`), not `React.lazy` in a `Suspense`: that waits once even for a chunk that is loaded, and meanwhile nothing had the focus, so a letter was a command on mail.
+  A loaded part is drawn in the turn of the press. For a late one `OpeningPart`, which is in the chunk of the mail, stands in the same frame (dialog or place) with the focus. For a new folder it has the name field; the editor takes over the text and the caret, but not while
+  an input method is in the middle of a letter. When the chunk fails, it says so with "Try again" and keeps the name. `opening()` of `useOwnFolders` is true from the press until the loaded part has the focus (`OpeningPart` does not count); `MailWorkspace` then runs no single-key command.
+- **What is typed (P26.13):** each open field keeps its text and a `take()` in the map of `TypedContext`, by its row. Save asks the rows of the draft, in their order, to take theirs; a row that was removed or asks for something else leaves its text in the map, so the map alone says nothing.
+  The same text counts as an unsaved change, and keeps an answer to a question from making the conditions anew. `showRefusal` scrolls the reason and the field into view; a `ResizeObserver` does it again when the keyboard or a higher foot takes the room.
+- **The page of a folder (P25.09):** `FilterLine.tsx` stands under the title, `FolderHead.tsx` has the icon and the menu (`folderMenu.ts`, one for page and sidebar). `useOwnFolders` holds the one editor there can be, also while it stands in the list
+  pane: it is drawn into an element of the line with a portal, so "Widen" changes only its frame and the unsaved filter, the half-typed value and the focus stay. What the user opens meanwhile (another list, another editor) waits until the question about unsaved
+  changes is answered. `userFolderPage` says of every row which folders have the message and whether it was put there by hand (`StoredMessage.userFolders`), from the walk itself.
+- **The line of the filter (P26.16):** `lineParts(words, definition, step)` in `FilterSentence.tsx` is pure and leaves out one whole part more at each step; `lineSteps` says how many there are. `FilterLine.tsx` looks for the first step with three lines by halves, so 500 senders are
+  about nine measures, in an unseen element of the same width beside the line, and draws it: in a layout effect when filter or language change, and, without React, when the pane has another width (`ResizeObserver`) or the root another text size (`MutationObserver`). No frame shows a line that is too long.
+- **Room for a menu (P26.17):** `design/controls/room.ts` puts every `Menu` on its own side of the button, on the other one when it fits only there or has more room there, and limits its height to that room, so it scrolls in itself. `SearchMenu` uses it too, at most 32rem high: there the field stays and the options scroll (P26.18). It asks the layout which elements
+  cut the menu off (the window, the scrolling part of a dialog), before the first frame, on scroll and on resize; a sheet of a phone is left alone. Inside `[data-menu-room]` (the filter in place) the menu is `position: fixed` and that element is its room.
+- **Changes (P25.09):** `FolderChanges.tsx` reads `GET /v1/folder-operations` a page at a time through `UserFolderSource.history` and keeps nothing; `changeText.ts` puts an operation into words from the side of one folder. Its Undo is an entry of the queue
+  ([sync](sync.md#the-queue-of-the-client-p2505)). The dialog says what came of it; when it is closed by then, a notice does.
+- **The strip (P26.03):** `FolderStrip.tsx` is in the first row of the grid of `MailWorkspace` (`css/workspace.ts`; that row has no height without it), over list and reader, so the list still counts from its own top. Every item stays in the document
+  and is `hidden` while it does not fit; all are measured in one step before the screen is drawn, and `stripFit.ts` says which ones go. It is `memo`: an action on mail does not draw it, the numbers follow with the others.
+  **Pins (P26.04):** `usePins.tsx` holds the presses in one line, so quick ones end as the last; each is a plain setting in the queue of folders. A refusal for want of a place, here or later from the server, opens `PinSwap.tsx` once the list has all
+  eight; every other one is a notice. The number of the notice is `countFolderInPrimary`: Primary's own clause over what the filter matches, without what the user placed.
+  Undo of a deleted folder gives the pin its number again, at most the end (P26.19): the store queues the place right behind the undo, in one write ([sync](sync.md#the-queue-of-the-client-p2505)). `useOwnFolders` tells that the folder is back, and once
+  more when only the server knew that all places are taken; a name the server gave goes into the notice that stands there.
+  **A move by hand (P26.06):** `folderMoves.ts` has the rules (what moves, what is off and why, which rows leave), `useFolderMoves.ts` the held move, its Undo and the panel (`MoveQuestion.tsx`). `moveToFolder` in `MailWorkspace` hides the rows in
+  the urgent update as `act` does. `mailSpots` of the store says in which lists the messages are: read when the menu opens, and again right before the move, so the panel can say what else they left.
+  **The lasting answer (P26.07):** `moveChoices.ts` is pure: what can be chosen, the changes of an answer and the sentence that tells it; `MoveAnswers.tsx` draws it. `decide` in `useFolderMoves` completes the held move with those changes, so it is one operation
+  and one Undo; when another operation let the move go first (`not_held`), the answer is a second one and the Undo takes back both. The numbers are `senderMail` of the store: it finds a sender through the correspondents, so only the envelopes of the three examples
+  are opened, unless the target has a row under "Except". Asked one read at a time, after the panel is drawn; the button reads once more for the messages that lie in the source by hand.
+  That answer also has `inPrimary` (P26.15): how many earlier messages Primary will show beside a target that is not pinned, a forecast from the matches the store has, because the scan of the changed filters runs later. `showsInPrimary` says whether new mail does: not when a pinned folder that stays takes all of the sender.
+  **New mail waits for its headers (P26.21):** a message without headers matches no filter yet, so the store counts it to Primary. `heldRows.ts` keeps such a row out of the list and of the number, at most 1 s after the screen first saw it, on a timer of its own.
+  It holds only what comes in above the rows shown, in a mailbox that is past its first sync, and only while a pinned filter could take it (`couldTake`).
+  **One number for the rows (P26.23, P26.25, P26.26):** list and count are two reads, and each can know of mail the other does not. `boxCounts` names the newest mail of Primary one by one from the read that counted it (`arrivals`: what is unread or has no headers, as far
+  down as the 1,000 newest of these, however much newer mail lies outside Primary; when they are fewer, they are the number too, without a second walk). So far down the number of Primary is the unread rows the list shows; from the count comes what the list does not reach: deeper mail, pages not read yet, the other mailboxes under an account filter. So it is never ahead of a row nor behind one,
+  for any number of arrivals and whichever is read first (`PrimaryHold.number`). When the list is further behind than the count names, the number stays until the list is read.
+  What the user does with a row (archive, move, read, snooze) changes the number in the same step as the row, before either read: `MailWorkspace` takes the difference between the rows that were read and the rows as shown.
+  The headers of held rows are asked for first (`onVisible`), and while a row waits the numbers are read at once. A new-mail notification does not look at this: it follows the place of the message in the store.
+  **Dragging (P26.08):** `features/commands/gestures.ts` is the one recogniser (click, swipe, drag), `useGestures.ts` its handlers on a list; the list captures the pointer, so neither the frame of the reader nor a row that leaves the virtual list ends a drag.
+  `dragStore.ts` holds what is dragged and what lies under the pointer outside React; targets, dragged rows and the card (`DragCard.tsx`) read it with `useSyncExternalStore`, and one animation frame per move finds the target, scrolls the sidebar and places the card, so the
+  mail screen, the tree and the reader do not render. `dropTargets.ts` is pure: which target takes these messages, why not, what kind it is (`kindOf`, from which the card has its sentence) and the action it is. The drop calls `moveToFolder` or `act` as the menu does.
+  **On a phone (P26.09):** the recogniser also knows a long press; `useGestures.ts` has its clock and stops the click and the context menu after it. `PhoneSelection.tsx` is the head and the bar of ticked rows; both bars take what they offer from `useBulkActions`. `MoveSheet.tsx` is drawn by the workspace, not by
+  the button, over the same options (`useMoveOptions`, `SearchList`). `MoveQuestion` gets `sheet`; what was chosen in it is kept by the workspace per move, because the panel changes its pane. Rows get one stable callback that opens or ticks.
+  `nav.pinned2` to `nav.pinned9` are commands of the shortcut list only on a server that keeps folders (`absentCommands`).
+- **The numbers of the sidebar** are read at once after anything the user did, and at most every 2 s while a fill or a scan runs (`features/mail/countReads.ts`).
+- **A definition of a newer version** is kept byte for byte and is not `editable`. What is not known makes the smallest part around it unknown: a value its row, a row
+  its card, a key of an entry that entry, a key of the filter itself or of "Except" the whole filter. Unknown lets nothing in; under "Except" it lets nothing through.
+- **Where the engine matters:** the mapping of an international domain is that of the engine's `URL`. A label `xn--…` is checked here again, because Node accepts broken ones.
+  Compared once with the server on 499,054 generated inputs (2026-12-29, Node 24.21): equal but for characters that Unicode 16 does not assign and for
+  domains that mix writing directions against RFC 5893, which Node accepts and the server refuses. Browsers: NOT RUN.
 
 ## HTML mail rendering
 
@@ -447,16 +543,20 @@ sender); APNs = `{"aps":{"content-available":1},"towhom":{…}}`; FCM = data-onl
 sender, built by the worker from the instance's VAPID identity, P10.13); APNs/FCM wait for M07/M08.
 
 **New mail while the app is open (P21.09, [ADR-0030](../adr/0030-start-view-without-decision-model.md),
-`src/app/newMail.ts`).** On a server without the `classification` feature every new message is announced by a local
-notification; with the feature this path is off and only `important` mail is announced, by push.
+`src/app/newMail.ts`).** On a server without the `classification` feature new mail is announced by a local
+notification, by the place of the message (P26.02); with the feature this path is off and only `important` mail is announced, by push.
 
 - **Which messages:** `applyChangePageTx` returns the messages a change inserted that are unread, no draft and in a folder
   with the inbox role, and were received after the mailbox's first complete snapshot on this device
   (`sync_cursors.notify_since`, device clock). So the first snapshot, history backfill, a resync and a repeated change
   announce nothing; a reset keeps the point. Mail that arrived while the app was closed is announced when it is read from
   the change feed after the start.
-- **How many:** one per message (tag = message ID); more than three from one run become one "{count} new messages"
-  [PROPOSED]. None while the window has the focus and shows that inbox (All Inbox, or the mailbox's inbox folder).
+- **Where it is decides ([folders](../product/folders.md#notifications)):** the store says it with the clauses of the lists (`mailPlace`): in Primary → announced; only in folders of
+  the user → when the switch of one of them is on; in neither (it waits in the Screener) → announced. A filter needs the headers, so they are waited for, at most 5 s together with the text below. What
+  is not known then, or cannot be read, counts as Primary. Without a filter nothing is waited for.
+- **How many:** one per message (tag = message ID), however many folders have it; more than three from one run become one "{count} new messages"
+  [PROPOSED], which does not count the silent ones. None while the window has the focus and the list on screen holds the message: All Inbox, Primary or the folder, with its account filter
+  (`WorkspaceArrivals.showing`), when the message came or when it would be shown.
 - **Text:** "New mail". Sender and subject (control characters removed, cut to 100 / 200) only when
   `GET /v1/me/notification-previews` says both `granted` and `allowed_by_policy`; the headers are then waited for at most
   5 s [PROPOSED], else the text stays opaque.
@@ -467,10 +567,10 @@ notification; with the feature this path is off and only `important` mail is ann
   snapshot reports none. `MailArea` offers the question where the surface can notify and this app or the server's push would
   announce mail; its button runs what onboarding runs, the push registration included. The profile setting `notify.asked`
   keeps that it was answered. Text: [ux](../product/ux.md#notices).
-- **Click:** brings the window forward and opens the message; a summary opens All Inbox. Where the browser shows
+- **Click:** brings the window forward and opens the message; a summary opens Primary. Where the browser shows
   notifications only through a service worker (Chrome on Android) the click brings the app forward without opening the
   message. The Capacitor shell has no local notifications, so it offers no switch.
-- **Tests:** `apps/client/tests/{app-notify,platform-web}.test.ts(x)`.
+- **Tests:** `apps/client/tests/{app-notify,platform-web,primary-view}.test.ts(x)`.
 
 **Push wake-up on the client (P10.13, `src/sync/push.ts`, `src/sw.ts`).** Turning notifications on is a user action
 in context — the question after the first new message or the Settings switch, which shows the browser's own subscription

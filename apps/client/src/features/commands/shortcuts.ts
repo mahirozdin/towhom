@@ -27,12 +27,15 @@ export function shortcutEnv(device: DevicePlatform, web: boolean = device === 'w
   return { keys: device === 'macos' || device === 'ios' ? 'mac' : 'other', web };
 }
 
+/** The pinned folders by the key they have at first (P26.03): 2 is the first one. */
+export const PINNED_COMMANDS = ['nav.pinned2', 'nav.pinned3', 'nav.pinned4', 'nav.pinned5', 'nav.pinned6', 'nav.pinned7', 'nav.pinned8', 'nav.pinned9'] as const;
+
 /** Every command of the palette that can carry a shortcut (UX-06: switch account, search, compose, archive, snooze, filter, navigate). */
 export const COMMAND_IDS = [
   'palette.open', 'compose.new', 'compose.send', 'search.focus',
-  'mail.archive', 'mail.trash', 'mail.move', 'mail.reply', 'mail.replyAll', 'mail.forward', 'mail.star',
+  'mail.archive', 'mail.trash', 'mail.move', 'folders.makePermanent', 'mail.reply', 'mail.replyAll', 'mail.forward', 'mail.star',
   'mail.markRead', 'mail.markUnread', 'mail.toggleRead', 'mail.snooze', 'mail.undo',
-  'nav.next', 'nav.previous', 'nav.open', 'mail.select', 'nav.back', 'nav.important', 'nav.review', 'nav.all', 'nav.drafts', 'filter.allAccounts',
+  'nav.next', 'nav.previous', 'nav.open', 'mail.select', 'nav.back', 'nav.primary', ...PINNED_COMMANDS, 'nav.important', 'nav.review', 'nav.all', 'nav.drafts', 'filter.allAccounts', 'folders.new',
   'settings.open', 'shortcuts.open',
 ] as const;
 export type CommandId = (typeof COMMAND_IDS)[number];
@@ -45,6 +48,7 @@ export const DEFAULT_BINDINGS: Readonly<Record<CommandId, string | null>> = {
   'mail.archive': 'E',
   'mail.trash': '#',
   'mail.move': 'V',
+  'folders.makePermanent': null,
   'mail.reply': 'R',
   'mail.replyAll': 'A',
   'mail.forward': 'F',
@@ -59,11 +63,21 @@ export const DEFAULT_BINDINGS: Readonly<Record<CommandId, string | null>> = {
   'nav.previous': 'K',
   'nav.open': 'O',
   'nav.back': 'U',
+  'nav.primary': '1',
+  'nav.pinned2': '2',
+  'nav.pinned3': '3',
+  'nav.pinned4': '4',
+  'nav.pinned5': '5',
+  'nav.pinned6': '6',
+  'nav.pinned7': '7',
+  'nav.pinned8': '8',
+  'nav.pinned9': '9',
   'nav.important': null,
   'nav.review': 'Shift+R',
   'nav.all': null,
   'nav.drafts': null,
   'filter.allAccounts': null,
+  'folders.new': null,
   'settings.open': 'Mod+,',
   'shortcuts.open': '?',
 };
@@ -288,4 +302,7 @@ export function isTypingTarget(t: TargetLike | null | undefined): boolean {
 }
 
 /** The commands of views only a decision model fills (ADR-0030). */
-export const MODEL_COMMANDS: readonly CommandId[] = ['nav.important', 'nav.review'];
+const MODEL_COMMANDS: readonly CommandId[] = ['nav.important', 'nav.review'];
+
+/** The commands a server has no use for: not listed among the shortcuts, and their keys are free. `folders`: it keeps the user's folders. */
+export const absentCommands = (classification: boolean, folders: boolean): readonly CommandId[] => [...(classification ? [] : MODEL_COMMANDS), ...(folders ? [] : ['folders.new' as const, 'folders.makePermanent' as const, ...PINNED_COMMANDS])];

@@ -692,9 +692,9 @@ async fn mine(
         .ok_or(ServiceError::NotFound)
 }
 
-/// [`granted_accounts`], or 404 for a member without any live grant: there is no mail to box, and the answer is
+/// [`granted_accounts`], or 404 for a member without any live grant: there is no mail to view, and the answer is
 /// the same as for a non-member (existence is never revealed).
-async fn some_grant(
+pub(crate) async fn some_grant(
     conn: &mut PgConnection,
     membership: MembershipId,
 ) -> Result<Vec<MailboxAccountId>, ServiceError> {
@@ -707,7 +707,7 @@ async fn some_grant(
 }
 
 /// The accounts the member holds a live grant on (any scope), directly or through a team.
-async fn granted_accounts(
+pub(crate) async fn granted_accounts(
     conn: &mut PgConnection,
     membership: MembershipId,
 ) -> Result<Vec<MailboxAccountId>, ServiceError> {

@@ -92,6 +92,19 @@ pub enum Login {
     XOAuth2(OAuthBearer),
 }
 
+/// One mailbox as [`ImapAdapter::list_folders`] gives it to the sync layer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ListedMailbox {
+    /// The mailbox name as the server spells it.
+    pub id: OpaqueId,
+    /// Display name.
+    pub name: String,
+    /// The names from the root to this mailbox ([`Mailbox::path`]).
+    pub path: Option<Vec<String>>,
+    /// Special use, when the server marks one.
+    pub special_use: Option<SpecialUse>,
+}
+
 /// The account's credential, read from the vault (or the token store) when a connection opens.
 pub trait LoginSource: Send + Sync {
     /// The current credential. `unauthorized` when it is revoked or gone.
@@ -761,13 +774,11 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
         self.with_session(async |s| s.ping().await).await
     }
 
-    /// The account's selectable mailboxes as folders for the sync layer: `(provider id = mailbox name, display
-    /// name, special use, UIDVALIDITY)`. A name that is not valid UTF-8 is left out.
+    /// The account's selectable mailboxes as folders for the sync layer. A name that is not valid UTF-8 is left out.
     pub async fn list_folders(
         &self,
         account: &AccountRef,
-    ) -> Result<Vec<(OpaqueId, String, Option<SpecialUse>, Option<NonZeroU32>)>, ProviderError>
-    {
+    ) -> Result<Vec<ListedMailbox>, ProviderError> {
         self.check(account)?;
         let boxes = self.mailboxes().await?;
         let mut out = Vec::new();
@@ -778,7 +789,12 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
             let Ok(id) = OpaqueId::new(name) else {
                 continue;
             };
-            out.push((id, m.display_name(), m.special_use(), None));
+            out.push(ListedMailbox {
+                id,
+                name: m.display_name(),
+                path: m.path(),
+                special_use: m.special_use(),
+            });
         }
         let mut st = self.state();
         st.mailboxes_before = std::mem::replace(&mut st.mailboxes, boxes);

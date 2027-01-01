@@ -84,7 +84,7 @@ function mailServer(preset = 'icloud') {
   return s;
 }
 
-const mailboxState = (tab: Tab) => tab.el.querySelector(`[data-section="mailbox"][data-account="${ACC}"]`)?.getAttribute('data-state');
+const mailboxState = (tab: Tab) => tab.el.querySelector(`[data-section="accounts"] [data-account="${ACC}"]`)?.getAttribute('data-state');
 
 /** The next state reaches the device with the next run. */
 async function change(tab: Tab, s: ReturnType<typeof mailServer>, to: ConnectionState) {

@@ -5,8 +5,9 @@
 //   * the text that needed a connection comes by itself once it is back, and only then the message is read;
 //   * an archive made offline leaves with the connection, and the foot of the sidebar says how it stands;
 //   * on a slow line an archived message does not come back into the list.
-import { expect, type Page, test } from '@playwright/test';
+import { expect, type Page } from '@playwright/test';
 import { DesignBackend, openDesign, row } from './design-support';
+import { test } from './network-change';
 
 test.use({ timezoneId: 'Europe/Istanbul', locale: 'tr-TR', reducedMotion: 'reduce' });
 
@@ -82,4 +83,36 @@ test('a slow line does not bring an archived message back', async ({ page }) => 
     setTimeout(() => { clearInterval(look); res(seen); }, 6000);
   }));
   expect(back).toBe(0);
+});
+
+// openDesign itself: the way back from the sign-in may take long, and the address of that page works only once
+for (const [what, path] of [['the server\'s page', '/v1/auth/authorize'], ['the session of the page that came back', '/v1/auth/token']] as const) {
+  test(`a busy machine: ${what} comes after 7 s, and the sign-in ends in the list`, async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const fake = new DesignBackend();
+    const { handle } = fake.session;
+    Object.assign(fake.session, { handle: async (route: Parameters<typeof handle>[0]) => {
+      if (route.request().url().includes(path)) await new Promise((res) => setTimeout(res, 7_000));
+      await handle(route).catch(() => undefined); // the page that asked may be gone
+    } });
+    // one picture of that page is as late: the page is there and at work before its load is over
+    await page.route('**/auth/callback?*', async (route) => {
+      const answer = await route.fetch();
+      await route.fulfill({ response: answer, body: (await answer.text()).replace('</body>', '<img src="/late.png" alt=""></body>') });
+    });
+    await page.route('**/late.png', async (route) => {
+      await new Promise((res) => setTimeout(res, 7_000));
+      await route.abort().catch(() => undefined);
+    });
+    await openDesign(page, fake);
+  });
+}
+
+test('a page that lost its sign-in on the way back signs in again', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  let loads = 0;
+  // as when the page is loaded again after a network change: its address was used already
+  await page.route('**/auth/callback?*', (route) => (++loads > 1 ? route.fallback()
+    : route.fulfill({ contentType: 'text/html', body: '<script>sessionStorage.clear(); location.reload();</script>' })));
+  await openDesign(page, new DesignBackend());
 });

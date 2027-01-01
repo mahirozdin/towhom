@@ -419,7 +419,7 @@ def checklist():
     """Step number → its surfaces, from the specification."""
     found = re.findall(r'^\| (\d+) \| (W, D|W, then D|W|D|—) \|', text(CHECKLIST), re.M)
     steps = {int(n): {s for s in 'WD' if s in where} for n, where in found}
-    assert sorted(steps) == list(range(1, 33)) and len(found) == 32, sorted(steps)
+    assert sorted(steps) == list(range(1, 34)) and len(found) == 33, sorted(steps)
     return steps
 
 
@@ -464,10 +464,10 @@ def test_every_step_has_a_recorded_result():
 
 
 def test_the_run_has_a_test_for_every_step_it_claims():
-    """The titles of live.spec.ts name the step and its surfaces, as the checklist does."""
+    """The titles of live.spec.ts name the step and its surfaces, as the checklist does. Step 33 (P24.08) runs after the first sync, step 13."""
     titles = re.findall(r"^\s*test\('(\d+) \[([WD ]+)\]", text(os.path.join(CLIENT, 'e2e', 'live.spec.ts')), re.M)
     steps = {**checklist(), 0: {'W', 'D'}}
-    assert [int(n) for n, _ in titles] == list(range(33)), titles
+    assert [int(n) for n, _ in titles] == [*range(14), 33, *range(14, 33)], titles
     for n, where in titles:
         assert set(where.split()) == steps[int(n)], (n, where)
 
@@ -480,6 +480,15 @@ def test_the_live_steps_change_mail_only_through_the_guards():
     assert not re.findall(pressed, steps), re.findall(pressed, steps)
     assert re.search(pressed, spec), 'the pattern finds the presses of steps 1–8'
     assert not re.search(r"from './live-local'", text(os.path.join(CLIENT, 'e2e', 'live-support.ts')))
+
+
+def test_step_5_asks_the_provider_whether_archive_can_work():
+    """F2: whether Archive has to be off is known from the provider. A step that asks the app itself passes on the very defect."""
+    spec = text(os.path.join(CLIENT, 'e2e', 'live.spec.ts'))
+    step = spec[spec.index("test('5 [W D]"):spec.index("test('6 [W]")]
+    assert "audit('archive-folder')" in step
+    assert step.count("toHaveAttribute('aria-disabled', 'true'") >= 2, 'off without such a folder, on with one'
+    assert 'getAttribute(\'aria-disabled\')' not in step, 'no branch on what the app shows'
 
 
 def test_nothing_automatic_starts_the_kit():
@@ -800,6 +809,25 @@ def test_count_takes_every_message_once():
     assert run_audit(box, 'count') == (0, '3\n')
 
 
+def test_archived_is_all_mail_without_what_gmail_shows_elsewhere():
+    """Step 33 (P24.08): the rule of Archive on Gmail, S2 of docs/product/smart-boxes.md. Labels as Gmail writes them; \\Important, a star and own labels change nothing."""
+    box = FakeGmail()
+    for labels in ((), ('\\Important',), ('\\Starred', 'İş "özel" (a)'), ('Inbox',), ('Sent',)):
+        box.add('Faturanız', 'Shop <shop@towhom.test>', labels=labels)
+    for label in ('\\Inbox', '\\Sent', '\\Draft', '\\Drafts', '\\Spam', '\\Trash', '\\INBOX'):
+        box.add('Faturanız', 'Shop <shop@towhom.test>', labels=(label, '\\Important'))
+    box.add('A', labels=(), place='Trash')
+    box.add('B', labels=(), place='Junk')
+    assert run_audit(box, 'archived') == (0, '5\n')
+    assert writes(box) == [] and not [c for c in box.commands if c.startswith('SELECT')], box.commands
+    assert not [c for c in box.commands if 'HEADER' in c], 'it reads no header'
+    assert run_audit(FakeGmail(), 'archived') == (0, '0\n')
+    # a message Gmail does not describe is not passed over
+    box.uid = lambda command, *a, of=box.uid: ('OK', [b'1 (UID 100 X-GM-LABELS ())']) if command == 'FETCH' else of(command, *a)
+    code, out = run_audit(box, 'archived')
+    assert code == 1 and 'described 1' in out, (code, out)
+
+
 class FakeServer(FakeGmail):
     """The mail server of `up --local`: no labels, a message is in one folder."""
     NAMES = {'INBOX': 'INBOX', 'Drafts': '"Drafts"', 'Sent': '"Sent Items"', 'Archive': '"Archive"', 'Trash': '"Deleted Items"', 'Other': '"Projeler"'}
@@ -845,6 +873,11 @@ def test_the_local_audit_keeps_the_rules_of_the_gmail_one():
     try:
         assert run_local(box, 'snapshot')[0] == 0
         assert run_local(box, 'count') == (0, '4\n')
+        assert run_local(box, 'archived') == (0, '0\n')
+        assert run_local(box, 'archive-folder') == (0, 'yes\n'), 'there is one, and it is empty'
+        box.NAMES = {r: n for r, n in FakeServer.NAMES.items() if r != 'Archive'}
+        assert run_local(box, 'archive-folder') == (0, 'no\n')
+        del box.NAMES
         code, out = run_local(box, 'list', 'test] a')
         assert code == 0 and [x.split()[0] for x in out.splitlines()] == ['INBOX', 'Sent'], out
         assert run_local(box, 'compare')[0] == 0 and writes(box) == []
@@ -856,6 +889,7 @@ def test_the_local_audit_keeps_the_rules_of_the_gmail_one():
         for change, undo in (({'flags': {'\\Seen'}}, {'flags': set()}), ({'place': 'Archive'}, {'place': 'INBOX'})):
             box.messages[real].update(change)
             assert run_local(box, 'compare')[0] == 1, change
+            assert run_local(box, 'archived') == (0, f"{int(change.get('place') == 'Archive')}\n")
             box.messages[real].update(undo)
         made = box.add('Untagged', user, place='Drafts')
         code, out = run_local(box, 'compare')

@@ -5,7 +5,7 @@ import { trapTab } from '../focusTrap';
 import { useFocusReturn } from './layer';
 
 export interface DialogProps {
-  title: string;
+  title: ReactNode;
   /** Escape, Back or a press beside the dialog; not while it is busy. */
   onClose(): void;
   children?: ReactNode;
@@ -18,6 +18,8 @@ export interface DialogProps {
   className?: string;
   /** False when the body is a table or form that nobody wants read out as a description. */
   described?: boolean;
+  /** What takes the focus when it opens, in the place of the first field; null: the title. */
+  start?: ((panel: HTMLElement) => HTMLElement | null) | undefined;
   /** `alertdialog` for a question that must be answered. */
   role?: 'dialog' | 'alertdialog';
 }
@@ -26,7 +28,7 @@ export interface DialogProps {
  * A modal dialog. The focus starts on the element marked `data-autofocus`, else in the first field, else on the title: a
  * dialog never opens with the focus on a button nobody called harmless.
  */
-export function Dialog({ title, onClose, children, actions, busy = false, wide = false, className, described = true, role = 'dialog' }: DialogProps) {
+export function Dialog({ title, onClose, children, actions, busy = false, wide = false, className, described = true, start, role = 'dialog' }: DialogProps) {
   const id = useId();
   const panel = useRef<HTMLDivElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
@@ -34,9 +36,12 @@ export function Dialog({ title, onClose, children, actions, busy = false, wide =
   useBack(true, () => {
     if (!busy) onClose();
   });
+  const first = useRef(start);
   useLayoutEffect(() => {
+    if (first.current && panel.current) return void (first.current(panel.current) ?? heading.current)?.focus();
     const find = (selector: string) => panel.current?.querySelector<HTMLElement>(selector);
     (find('[data-autofocus]') ?? find('input:not(:disabled), select:not(:disabled), textarea:not(:disabled)') ?? heading.current)?.focus();
+    return undefined;
   }, []);
   return (
     <div className="dialog-backdrop" onMouseDown={(e) => {

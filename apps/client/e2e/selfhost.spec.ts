@@ -15,6 +15,7 @@
 //     checked cross-origin (the operator lists app://towhom in TOWHOM_CORS_ORIGINS), the sign-in opens in the system browser and returns as the
 //     towhom://auth/callback deep link (the instance is already claimed, no setup code), the mailbox connected on the
 //     web is there, the seeded message opens and a message sent from the desktop comes back the same way.
+//   * folders (P25.09): two browsers of one user agree on a folder, its filter, an undo and its deletion without a reload;
 //   * password (P20.13, ADR-0033) — alice's password changes on the mail server: the app says the mailbox needs a
 //     sign-in, and the server's own log shows ONE refused login of the worker and the api together, also after the user
 //     opened a message and the retry time passed. The new password entered in the app resumes the same account with its
@@ -24,7 +25,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { expect, request, test, type ElectronApplication, type Page } from '@playwright/test';
+import { expect, request, test, type ElectronApplication, type Browser, type Page } from '@playwright/test';
 import { CLIENT, launchShell, shellEnv, virtualDisplay } from './electron-support';
 import { shortUndo } from './session-support';
 
@@ -93,8 +94,8 @@ async function openMessageWith(page: Page, text: string): Promise<void> {
  * (POST /v1/accounts/{id}/envelopes after each sync), never "(no subject)".
  */
 async function readAndSend(page: Page, surface: 'web' | 'electron', before: number): Promise<void> {
-  // the provider's own INBOX (the computed views sort by the decision model; the folder lists everything)
-  const inbox = page.getByRole('button', { name: /^Inbox Provider folder/ });
+  // All Inbox: every message of the provider's INBOX, whatever the decision model says; that folder has no row of its own (P24.07)
+  const inbox = page.locator('.tree-item[data-view="all"]');
   await expect(inbox).toBeVisible({ timeout: 120_000 });
   await inbox.click();
   const rows = page.locator('.inbox-row');
@@ -119,8 +120,56 @@ async function readAndSend(page: Page, surface: 'web' | 'electron', before: numb
   console.log(`selfhost ${surface}: read the seeded message and sent "${subject}", which came back into the INBOX and opened`);
 }
 
+/**
+ * P25.09, row 14: two browsers of one user, nothing reloaded. The first makes a folder, the second gives it a filter on the folder's page
+ * and reads its changes, the first follows with line and list and deletes the folder, the second leaves it for the start view.
+ */
+async function folderInTwoBrowsers(browser: Browser, first: Page): Promise<void> {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  const second = await context.newPage();
+  const errors: string[] = [];
+  second.on('pageerror', (e) => errors.push(e.message));
+  await second.goto(`${SERVER}/`);
+  await second.getByRole('button', { name: 'Continue in your browser', exact: true }).click({ timeout: 30_000 });
+  await expect(second.locator('[data-session="signed-in"]')).toBeVisible({ timeout: 60_000 });
+  const name = `Klasör ${TOKEN}`;
+  const own = (page: Page) => page.locator('[data-kind="user-folder"]', { hasText: name });
+  await first.locator('[data-action="folder-new"]').click();
+  await first.locator('#folder-name').fill(name);
+  await first.locator('[data-action="folder-save"]').click();
+  await expect(first.locator('#workspace-list-title')).toHaveText(name);
+  await expect(first.locator('.filter-line')).toContainText('No filter.');
+
+  await own(second).click({ timeout: 60_000 });
+  await second.locator('[data-action="filter-line"]').click();
+  await second.locator('.filter-place .value-input').fill(MAIL_USER);
+  await second.keyboard.press('Enter');
+  await second.locator('.filter-place [data-action="folder-save"]').click();
+  await expect(second.locator('.filter-line')).toContainText(MAIL_USER, { timeout: 30_000 });
+  await expect(first.locator('.filter-line')).toContainText(MAIL_USER, { timeout: 60_000 });
+  await expect(first.locator('.inbox-row')).not.toHaveCount(0, { timeout: 60_000 });
+  expect(await first.locator('.inbox-row').count()).toBe(await second.locator('.inbox-row').count());
+
+  await second.locator('[data-action="folder-page-more"]').click();
+  await second.locator('[data-menu-item="changes"]').click();
+  await expect(second.locator('.change-what')).toHaveText([`${MAIL_USER} added`, 'Folder created'], { timeout: 30_000 });
+  await second.locator('.change-row').first().locator('[data-action="undo-change"]').click();
+  await expect(second.locator('.change-said')).toHaveText('Filter change undone.', { timeout: 30_000 });
+  await second.locator('[data-action="changes-close"]').click();
+  await expect(first.locator('.filter-line')).toContainText('No filter.', { timeout: 60_000 });
+
+  await first.locator('[data-action="folder-page-more"]').click();
+  await first.locator('[data-menu-item="delete"]').click();
+  await first.locator('[data-action="folder-delete"]').click();
+  await expect(own(second)).toHaveCount(0, { timeout: 60_000 });
+  await expect(second.locator('.workspace')).not.toHaveAttribute('data-selection', /^user-folder:/);
+  expect(errors).toEqual([]);
+  await context.close();
+  console.log(`selfhost folders: "${name}" made in one browser, filtered and undone in another, deleted in the first; both agreed without a reload`);
+}
+
 test('web: the official web client signs in with the bootstrap code, connects Stalwart, reads and sends', async ({ browser }) => {
-  test.setTimeout(420_000);
+  test.setTimeout(600_000);
   const context = await browser.newContext({ ignoreHTTPSErrors: true });
   const page = await context.newPage();
   const calls = recordCalls(page);
@@ -161,6 +210,7 @@ test('web: the official web client signs in with the bootstrap code, connects St
   await expect(signedIn).toHaveAttribute('data-screen', 'mail', { timeout: 60_000 });
 
   await withCalls(calls, () => readAndSend(page, 'web', 1));
+  await withCalls(calls, () => folderInTwoBrowsers(browser, page));
   expect(errors).toEqual([]);
   await context.close();
 });
@@ -281,11 +331,11 @@ test('web: a changed mailbox password is refused once, shown, and replaced in th
   await expect(page.locator('[data-session="signed-in"]')).toBeVisible({ timeout: 60_000 });
 
   await withCalls(calls, async () => {
-    const mailbox = page.locator('section[data-section="mailbox"]');
+    const mailbox = page.locator('[data-section="accounts"] [data-account]');
     await expect(mailbox).toHaveCount(1, { timeout: 120_000 });
     await expect(mailbox).toHaveAttribute('data-state', 'connected', { timeout: 120_000 });
     const accountId = await mailbox.getAttribute('data-account');
-    await page.getByRole('button', { name: /^Inbox Provider folder/ }).click();
+    await page.locator('.tree-item[data-view="all"]').click();
     const rows = page.locator('.inbox-row');
     const seeded = rows.filter({ hasText: SEED_SUBJECT });
     await expect(seeded).toHaveCount(1, { timeout: 120_000 });
@@ -305,7 +355,7 @@ test('web: a changed mailbox password is refused once, shown, and replaced in th
     const scheduled = page.locator('.reminder-item[data-operation-id][data-status="scheduled"]');
     await expect(scheduled).toHaveCount(1, { timeout: 120_000 });
     const operationId = await scheduled.getAttribute('data-operation-id');
-    await page.getByRole('button', { name: /^Inbox Provider folder/ }).click();
+    await page.locator('.tree-item[data-view="all"]').click();
 
     // the password changes at the provider
     expect(serverLogins('auth.success').length, 'the mail server logs sign-ins').toBeGreaterThan(0);
@@ -335,7 +385,7 @@ test('web: a changed mailbox password is refused once, shown, and replaced in th
     await expect(mailbox).toHaveAttribute('data-account', accountId as string);
     await page.locator('[data-library="scheduled"]').click();
     await expect(scheduled).toHaveAttribute('data-operation-id', operationId as string);
-    await page.getByRole('button', { name: /^Inbox Provider folder/ }).click();
+    await page.locator('.tree-item[data-view="all"]').click();
     const later = `Yeni parola ${TOKEN}`;
     provision('seed', 993, MAIL_CA, later, `sonra-${TOKEN}`);
     await expect(rows).toHaveCount(before + 1, { timeout: 180_000 });

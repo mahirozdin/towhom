@@ -9,7 +9,7 @@ import { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MailRuntimeStore } from '../src/app/mailRuntimes';
 import type { CreateDraftRequest } from '../src/generated/api';
-import { ACC, cleanUpApps, mailbox, openApp, type Mail, type Net, type Seen } from './app-support';
+import { ACC, cleanUpApps, leavingOnTime, mailbox, openApp, type Mail, type Net, type Seen } from './app-support';
 import { folder } from './store-support';
 
 cleanUpApps();
@@ -91,6 +91,7 @@ describe('the notices of the shell (P22.02b)', () => {
     const app = await start();
     await app.archive('m-a');
     const undo = app.el.querySelector<HTMLElement>(`${NOTICE} [data-action="undo"]`);
+    leavingOnTime();
     await act(async () => undo?.focus());
     await app.wait(15_000);
     expect(app.has(NOTICE)).toBe(true);
@@ -110,6 +111,7 @@ describe('the notices of the shell (P22.02b)', () => {
     const card = app.el.querySelector(NOTICE) as HTMLElement;
     expect(card.querySelector('.mail-notice-time')?.getAttribute('aria-hidden')).toBe('true');
     expect(card.querySelector('[role="status"]')?.textContent).toBe('Archived: 1 message');
+    leavingOnTime();
     await act(async () => void card.dispatchEvent(new MouseEvent('pointerenter')));
     await app.wait(10_500);
     expect(app.has(NOTICE)).toBe(true);
@@ -149,6 +151,7 @@ describe('the notices of the shell (P22.02b)', () => {
     expect(app.cards()).toHaveLength(2);
     expect(app.el.querySelector('.outgoing')?.textContent).toContain('Will be sent in a moment.');
     expect(app.has('.outgoing [data-action="undo-send"]')).toBe(true);
+    leavingOnTime();
     // the send goes on while Settings shows, and says so there
     await app.openSettings();
     await app.until(() => app.has('.outgoing [data-send="sent"]'));

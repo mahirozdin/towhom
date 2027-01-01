@@ -37,27 +37,35 @@
 // another organization that profile is closed (kept) and the other one opened.
 // P21.09: with `live` one socket per session (src/sync/live.ts) says which mailbox changed: its runtime runs at once. The
 // periodic runs stay as the fallback. With `newMail` what a run brought into an inbox is announced (src/app/newMail.ts).
+// P25.05: the queue of the user's own folders belongs to the user, not to a mailbox: one dispatcher per open profile runs with
+// every pass, on `online`, when a feed says the folders changed and after something was queued (`kickFolders`). A server that
+// does not name `user_folders` gets no request, and the store is told, so that folders kept from before hold nothing out of Primary.
+// P25.06: one scanner per open profile tests the mail against the filters of these folders (src/sync/folderScan.ts): after every
+// change of the mail, the folders or a filter.
+// P26.21: `retryNow` is the button "Retry now": the same as a connection that came back, for a surface that did not say so.
 // P20.18: a wipe is marked in the record first (`KnownProfiles.mark`) and only its success forgets the profile. A marked
 // profile is wiped before it is opened; `finishWipes` wipes all of them (at the app's start, and when a session ended
 // before this module was loaded).
 import type { AccountSummary, ApiClient } from '../generated/api';
-import type { ServerIdentity } from '../session/handshake';
-import { profileFor } from '../session/handshake';
+import { offers, profileFor, type ServerIdentity } from '../session/handshake';
 import { openSessionStore, type LocalStoreClient } from '../store/client';
 import { type LocalProfile, profileKey } from '../store/profile';
 import { type KnownProfiles, markWipe } from '../store/knownProfiles';
 import type { MailboxAccount } from '../store/importance';
 import { BLOCKING_STATES } from '../store/outboxApply';
+import type { QueuedFolderOp } from '../store/userFolders';
 import type { OpenDrafts } from '../composer/openDrafts';
 import { onlyOnThisDevice } from '../store/drafts';
 import { type DraftCopyStore, withoutCopy } from '../features/mail/draftCopies';
 import type { DraftApi } from '../sync/drafts';
 import type { EnvelopeApi } from '../sync/envelopes';
 import type { SyncApi } from '../sync/engine';
-import type { BodySource } from '../store/mailbox';
+import type { BodySource, MailStoreCaller } from '../store/mailbox';
 import { LiveChannel, type LiveOptions } from '../sync/live';
 import type { MailHint } from '../sync/hints';
 import type { OutboxApi } from '../sync/outbox';
+import { FolderOpDispatcher, type FolderOpResult, type UserFolderApi } from '../sync/userFolders';
+import { FolderScanner } from '../sync/folderScan';
 import { createWakeUpHandler, parseWakeUp, type WakeUpSource } from '../sync/push';
 import { type NewMailHost, NewMailNotifier, type NewMailStore } from './newMail';
 import { NEW_MAIL_SETTING } from '../features/settings/notificationMode';
@@ -67,9 +75,10 @@ import { type ConnectivityEvents, MailRuntime, type MailRuntimeOptions, type Run
 export type MailRuntimeStore = Pick<LocalStoreClient, 'open' | 'close' | 'signOut'> & Partial<Pick<LocalStoreClient, 'wipeProfiles'>> & RuntimeStoreCaller & NewMailStore & DraftCopyStore & {
   call(method: 'listAccounts'): Promise<MailboxAccount[]>;
   call(method: 'applyAccountList', accounts: readonly AccountSummary[]): Promise<boolean>;
+  call(method: 'listFolderOps'): Promise<QueuedFolderOp[]>;
 };
 
-export type MailRuntimeApi = SyncApi & OutboxApi & DraftApi & EnvelopeApi & Pick<ApiClient, 'getMe' | 'listAccounts'> & Partial<Pick<ApiClient, 'deleteDraft' | 'getNotificationPreviews'>>;
+export type MailRuntimeApi = SyncApi & OutboxApi & DraftApi & EnvelopeApi & Pick<ApiClient, 'getMe' | 'listAccounts'> & Partial<Pick<ApiClient, 'deleteDraft' | 'getNotificationPreviews'> & UserFolderApi>;
 
 export interface MailRuntimesOptions {
   api: MailRuntimeApi;
@@ -80,6 +89,8 @@ export interface MailRuntimesOptions {
   openDrafts?: OpenDrafts;
   /** Connectivity hints (`window` in the app). */
   connectivity?: ConnectivityEvents;
+  /** The session whose token every request carries (P26.21): `retryNow` ends the pause of its refresh. */
+  session?: { retryNow(): Promise<void> };
   /** The live channel's connection (P21.09); omitted = the periodic runs alone. */
   live?: Pick<LiveOptions, 'endpoint' | 'token' | 'webSocket' | 'page'>;
   /** Announces new mail while the app is open (P21.09); omitted = nothing is announced. */
@@ -91,6 +102,10 @@ export interface MailRuntimesOptions {
   timers?: MailRuntimeOptions['timers'];
   /** Called after a run or an account pass changed what the user sees. */
   onChange?(): void;
+  /** P25.05: whether the server keeps folders, by its latest handshake; omitted = as `server` says. */
+  userFolders?(): boolean;
+  /** P25.05: what the server did with an operation on the user's folders. */
+  onFolderResult?(result: FolderOpResult): void;
   /** P21.18: what concerns the views beside the list (src/sync/hints.ts). */
   onHint?(hint: MailHint): void;
   /** The device's record of persistent profiles (P8.35; the app: `localStorage`). Without it only an opened or known profile is wiped. */
@@ -129,6 +144,15 @@ export interface MailRuntimes {
    * runtime (P21.02: a mail action was queued there), only that runtime and no pass. Never rejects.
    */
   kick(accountId?: string): Promise<void>;
+  /**
+   * "Retry now" (P26.21): what a connection that came back does, without its event. The session is renewed first, then the account
+   * pass, every mailbox and the queue of folders run; settles with them. One at a time: a call meanwhile gets the same run.
+   */
+  retryNow(): Promise<void>;
+  /** Sends what the user did with their folders (P25.05): it was just queued. `now`: the user wants no more waiting (P25.08). */
+  kickFolders(now?: boolean): void;
+  /** Envelopes are being fetched, or a scan of the user's folders runs (P25.06): the numbers are not final and change often. */
+  readonly filling: boolean;
   /** The messages on screen now (P20.08): each account's runtime fills their previews first. */
   showing(messageIds: readonly string[]): void;
   /**
@@ -147,7 +171,7 @@ export interface UnsentWork {
   drafts: number;
   /** Mails the user sent that no provider is known to have accepted: queued, on their way, not sent or uncertain (P21.06). */
   sends: number;
-  /** Mail actions the backend has not accepted yet, the deletion of a draft too (P21.05). */
+  /** Mail actions the backend has not accepted yet, the deletion of a draft too (P21.05), and waiting changes of folders (P25.05). */
   actions: number;
   /** The subjects of `sends` (P22.02); omitted = not read. */
   waiting?: readonly string[];
@@ -157,7 +181,7 @@ export { createBodySource } from '../sync/streams';
 
 /** Counts the unsent work of every account of the open store; `read` reads the copies in the provider's Drafts. */
 export async function unsentWork(store: MailRuntimeStore, read?: BodySource): Promise<UnsentWork> {
-  const [drafts, actions] = await Promise.all([store.call('listDrafts'), store.call('listActions')]);
+  const [drafts, actions, folders] = await Promise.all([store.call('listDrafts'), store.call('listActions'), store.call('listFolderOps')]);
   const now = Date.now();
   const written = drafts.filter((d) => d.status === 'draft');
   // the last save says only what was there then: what counts is that the copy is still there
@@ -167,17 +191,18 @@ export async function unsentWork(store: MailRuntimeStore, read?: BodySource): Pr
     drafts: written.filter((d) => onlyOnThisDevice(d, now)).length + gone.length,
     sends: sends.length,
     waiting: sends.map((d) => d.subject),
-    actions: drafts.filter((d) => d.status === 'deleted').length + actions.filter((a) => BLOCKING_STATES.includes(a.state)).length,
+    actions: drafts.filter((d) => d.status === 'deleted').length + actions.filter((a) => BLOCKING_STATES.includes(a.state)).length + folders.length,
   };
 }
 
 /**
  * Whether leaving the page would lose something of a store that is in memory only (a public computer, P21.05): a draft
- * the provider does not have as it is now, a mail that has not left, or a mail action the backend has not accepted.
+ * the provider does not have as it is now, a mail that has not left, or an action or change of folders that the backend has
+ * not accepted.
  */
 export async function onlyInThisPage(store: MailRuntimeStore): Promise<boolean> {
-  const [drafts, actions] = await Promise.all([store.call('listDrafts'), store.call('listActions')]);
-  return drafts.some((d) => d.status === 'deleted' || onlyOnThisDevice(d, Date.now()))
+  const [drafts, actions, folders] = await Promise.all([store.call('listDrafts'), store.call('listActions'), store.call('listFolderOps')]);
+  return folders.length > 0 || drafts.some((d) => d.status === 'deleted' || onlyOnThisDevice(d, Date.now()))
     || actions.some((a) => BLOCKING_STATES.includes(a.state));
 }
 
@@ -271,9 +296,26 @@ export function startMailRuntimes(o: MailRuntimesOptions): MailRuntimes {
   let profileStore = o.store;
   let live: LiveChannel | null = null;
   let notifier: NewMailNotifier | null = null;
+  let folders: FolderOpDispatcher | null = null;
+  const withFolders = o.userFolders ?? (() => offers(o.server, 'user_folders'));
+  /** The dispatcher of the open profile, while the server keeps folders. */
+  const foldersNow = (): FolderOpDispatcher | null => (folders && withFolders() ? folders : null);
+  /** What the open profile was told last of whether the server keeps folders. */
+  let kept: boolean | null = null;
+  let scanner: FolderScanner | null = null;
   const onChange = (): void => {
     notifier?.changed();
     o.onChange?.();
+    void scanner?.run();
+  };
+  /** Without folders on the server those of this device decide no list: Primary has all of the inbox. */
+  const tellKept = (): void => {
+    const now = withFolders();
+    if (!folders || kept === now) return;
+    kept = now;
+    (profileStore as unknown as MailStoreCaller).call('setFoldersKept', now).then((changed) => {
+      if (changed) onChange();
+    }, () => { kept = null; }); // the next kick tells it again
   };
   let pass: Promise<boolean> | null = null;
   let again = false;
@@ -341,6 +383,23 @@ export function startMailRuntimes(o: MailRuntimesOptions): MailRuntimes {
     notifier?.stop();
     live = null;
     notifier = null;
+    folders?.stop();
+    folders = null;
+    kept = null;
+    scanner?.stop();
+    scanner = null;
+  };
+
+  const openFolders = (organization: string): void => {
+    if (folders || !o.api.listUserFolders) return;
+    folders = new FolderOpDispatcher({
+      api: o.api as UserFolderApi, store: profileStore as unknown as MailStoreCaller, organizationId: organization, onChange,
+      ...(o.onFolderResult ? { onResult: o.onFolderResult } : {}),
+    });
+    scanner = new FolderScanner({ store: profileStore as unknown as MailStoreCaller, onChange: () => o.onChange?.() });
+    tellKept();
+    void scanner.run();
+    void foldersNow()?.wake(); // a start waits for no backoff of the page before it
   };
 
   /** Starts a runtime for every stored account that has none yet; stops the runtime of one that is gone. */
@@ -349,6 +408,7 @@ export function startMailRuntimes(o: MailRuntimesOptions): MailRuntimes {
     if (stopped) return;
     stopRuntimes(runtimes.filter((rt) => !accounts.some((a) => a.accountId === rt.health.accountId)));
     openChannel(org);
+    openFolders(org);
     if (o.newMail) notifier ??= new NewMailNotifier({ host: o.newMail, store: profileStore, api: o.api, organizationId: org, setting: NEW_MAIL_SETTING });
     const added: MailRuntime[] = [];
     for (const { accountId } of accounts) {
@@ -364,6 +424,7 @@ export function startMailRuntimes(o: MailRuntimesOptions): MailRuntimes {
         ...(o.timers ? { timers: o.timers } : {}),
         onChange,
         ...(o.onHint ? { onHint: o.onHint } : {}),
+        onFolders: () => void foldersNow()?.refresh(),
         onArrived: (messageIds) => void notifier?.arrived(accountId, messageIds),
       });
       rt.subscribe(() => {
@@ -452,11 +513,18 @@ export function startMailRuntimes(o: MailRuntimesOptions): MailRuntimes {
     return pass;
   };
 
-  const onHint = (): void => {
-    if (!stopped) void run();
+  const onTick = (): void => {
+    if (stopped) return;
+    void run();
+    void foldersNow()?.run();
   };
-  const timer = timers.setInterval(onHint, interval);
-  o.connectivity?.addEventListener('online', onHint);
+  const onOnline = (): void => {
+    if (stopped) return;
+    void run();
+    void foldersNow()?.wake();
+  };
+  const timer = timers.setInterval(onTick, interval);
+  o.connectivity?.addEventListener('online', onOnline);
   const kick = async (accountId?: string): Promise<void> => {
     if (stopped) return;
     const one = accountId === undefined ? undefined : byAccount(accountId);
@@ -465,7 +533,18 @@ export function startMailRuntimes(o: MailRuntimesOptions): MailRuntimes {
       return;
     }
     for (const rt of runtimes) void rt.kick(); // user work never waits for the pass; a new account's runtime starts itself
+    void foldersNow()?.run();
     await run();
+  };
+  let retrying: Promise<void> | null = null;
+  const retryNow = (): Promise<void> => {
+    retrying ??= (async () => {
+      await o.session?.retryNow().catch(() => undefined);
+      if (stopped) return;
+      live?.wake();
+      await Promise.all([run(), foldersNow()?.wake(), ...runtimes.map((rt) => rt.retryNow())]);
+    })().finally(() => { retrying = null; });
+    return retrying;
   };
   const onWake = createWakeUpHandler(() => void kick());
   const stopWakeUps = o.wakeUps?.onPushWakeUp((payload) => {
@@ -484,6 +563,15 @@ export function startMailRuntimes(o: MailRuntimesOptions): MailRuntimes {
     },
     closed,
     kick,
+    retryNow,
+    kickFolders(now = false) {
+      tellKept();
+      void scanner?.run();
+      void (now ? foldersNow()?.wake() : foldersNow()?.run());
+    },
+    get filling() {
+      return runtimes.some((rt) => rt.fills) || scanner?.running === true;
+    },
     showing(messageIds) {
       for (const rt of runtimes) rt.showing(messageIds);
     },
@@ -491,7 +579,7 @@ export function startMailRuntimes(o: MailRuntimesOptions): MailRuntimes {
       if (stopped) return;
       stopped = true;
       timers.clearInterval(timer as never);
-      o.connectivity?.removeEventListener('online', onHint);
+      o.connectivity?.removeEventListener('online', onOnline);
       stopWakeUps?.();
       endOrganization();
       for (const rt of runtimes) rt.stop();

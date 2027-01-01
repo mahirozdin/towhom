@@ -430,12 +430,100 @@ CREATE TABLE draft_saves (
   note BLOB NOT NULL
 ) WITHOUT ROWID;`,
   },
+  {
+    version: 24,
+    name: 'the path of a folder (P24.02)',
+    // The names from the root to the folder's own, a sealed JSON array; NULL = not known. An older app ignored the field
+    // and no event says it again, so every mailbox takes one new snapshot. Folders come with its first page only: a
+    // snapshot in progress begins again.
+    sql: `
+ALTER TABLE folders ADD COLUMN path BLOB;
+UPDATE sync_cursors SET snapshot_token = NULL, phase = CASE phase WHEN 'snapshot' THEN 'snapshot' ELSE 'resync' END;`,
+  },
+  {
+    version: 25,
+    name: 'the folders of the user (P25.05)',
+    // ADR-0037, userFolders.ts. The plain columns hold what the user sees, the server's state with the queue on top, because
+    // the lists read them in SQL; the server's own state stands beside it. user_folders: shown = 0 is a folder that a waiting
+    // operation deleted; body = name and filter, server_body = the folder as the server gave it (NULL = it has none), both
+    // sealed. folder_placements: folder_id NULL = Primary; placed = 0 is a message that a waiting operation gave back to the
+    // filters. No foreign key to user_folders: a place can arrive before its folder. pending_folder_ops: op is sealed;
+    // pause_until as in pending_actions. An older app ignored the places in the feed: every mailbox takes one new snapshot.
+    sql: `
+CREATE TABLE user_folders (
+  folder_id TEXT PRIMARY KEY,
+  shown INTEGER NOT NULL,
+  body BLOB NOT NULL,
+  icon TEXT NOT NULL,
+  color INTEGER NOT NULL,
+  position INTEGER NOT NULL,
+  pin_position INTEGER,
+  paused_at TEXT,
+  notify INTEGER NOT NULL,
+  revision INTEGER NOT NULL,
+  server_body BLOB
+) WITHOUT ROWID;
+CREATE TABLE folder_placements (
+  message INTEGER PRIMARY KEY REFERENCES messages (id) ON DELETE CASCADE,
+  folder_id TEXT,
+  placed INTEGER NOT NULL,
+  server_folder_id TEXT,
+  server_placed INTEGER NOT NULL
+);
+CREATE INDEX folder_placements_folder_idx ON folder_placements (folder_id, message) WHERE placed = 1;
+CREATE TABLE pending_folder_ops (
+  seq INTEGER PRIMARY KEY,
+  op_key TEXT NOT NULL UNIQUE,
+  op BLOB NOT NULL,
+  conflict INTEGER NOT NULL,
+  attempts INTEGER NOT NULL,
+  not_before TEXT,
+  pause_until TEXT
+);
+UPDATE sync_cursors SET snapshot_token = NULL, phase = CASE phase WHEN 'snapshot' THEN 'snapshot' ELSE 'resync' END;`,
+  },
+  {
+    version: 26,
+    name: 'what the filters of the folders match (P25.06)',
+    // folderMembers.ts. folder_matches: the plain result of a filter, whatever the place or the provider folder of the message.
+    // folder_scans: the folders with a filter; next = the scan has seen every row ID from here up (NULL = none yet). folder_dirty:
+    // messages whose facts changed since they were tested; the trigger writes them in the transaction of the change.
+    sql: `
+CREATE TABLE folder_matches (
+  folder_id TEXT NOT NULL,
+  message INTEGER NOT NULL REFERENCES messages (id) ON DELETE CASCADE,
+  PRIMARY KEY (folder_id, message)
+) WITHOUT ROWID;
+CREATE INDEX folder_matches_message_idx ON folder_matches (message);
+CREATE TABLE folder_scans (
+  folder_id TEXT PRIMARY KEY,
+  next INTEGER,
+  done INTEGER NOT NULL
+) WITHOUT ROWID;
+CREATE TABLE folder_dirty (message INTEGER PRIMARY KEY REFERENCES messages (id) ON DELETE CASCADE);
+CREATE TRIGGER messages_facts_changed AFTER UPDATE OF received_at, size ON messages
+WHEN new.envelope IS NOT NULL AND (new.received_at IS NOT old.received_at OR new.size IS NOT old.size) AND EXISTS (SELECT 1 FROM folder_scans)
+BEGIN
+  INSERT OR IGNORE INTO folder_dirty (message) VALUES (new.id);
+END;
+INSERT INTO folder_scans (folder_id, next, done) SELECT folder_id, NULL, 0 FROM user_folders WHERE shown = 1;`,
+  },
+  {
+    version: 27,
+    name: 'the state of an operation on folders (P26.05)',
+    // userFolders.ts `FolderOpState`: held, queued or sending. An older app did not write down whether a request had left, so what
+    // waits counts as one that may have.
+    sql: `
+ALTER TABLE pending_folder_ops ADD COLUMN state TEXT NOT NULL DEFAULT 'queued';
+UPDATE pending_folder_ops SET state = 'sending';`,
+  },
 ];
 
 /** Every table of the client schema, in an order that deletes children before parents. */
 export const DATA_TABLES = [
   'fts_messages', 'body_cache', 'attachment_cache', 'attachments', 'message_correspondents', 'correspondents',
   'classifications', 'user_overrides', 'participants',
+  'folder_matches', 'folder_dirty', 'folder_scans', 'folder_placements', 'user_folders', 'pending_folder_ops',
   'overlay_locations', 'message_overlay', 'message_locations', 'messages', 'threads', 'pending_action_messages', 'pending_actions', 'send_holds', 'draft_saves', 'local_drafts', 'sync_events', 'sync_cursors', 'smart_boxes', 'offline_scopes', 'sync_health', 'screener_senders',
   'folders', 'accounts', 'settings',
 ] as const;

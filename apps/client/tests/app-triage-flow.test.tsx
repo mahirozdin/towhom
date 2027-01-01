@@ -6,7 +6,9 @@
 //     else the newer one, else none; the one-pane layout goes back to the list; the focus stays in the workspace;
 //   * a message opened this way was not chosen by the user: under "Mark it as read" it is marked only after 3 s;
 //   * "Report spam" moves to the mailbox's Spam folder and "Not spam" to its inbox; without a Spam folder, or for
-//     messages of two mailboxes, there is no such button.
+//     messages of two mailboxes, there is no such button;
+//   * P24.05 (docs/development/folders/p24-shared-boxes.md, cases 15-17): a message archived from Spam or from its own folder leaves that
+//     list at once, stays away after the sync, and Undo puts it back at its place; the same without a connection.
 import { act } from 'react';
 import { afterEach, describe, expect, it } from 'vitest';
 import { ACC, ACC2, cleanUpApps, mailbox, openApp, type Mail, type Net } from './app-support';
@@ -149,6 +151,26 @@ describe('the next message after one leaves (P21.02b)', () => {
     await other.reads('m-a');
   }, TIMEOUT);
 
+  it.each([['Spam', 'f-junk', '[data-view="junk"]', true], ['Spam, offline', 'f-junk', '[data-view="junk"]', false], ['its folder', 'f-user', '[data-folder-id="f-user"]', true], ['its folder, offline', 'f-user', '[data-folder-id="f-user"]', false]] as const)(
+    'archived from %s it leaves at once and for good, and Undo puts it back (P24.05)', async (_n, folderId, entry, online) => {
+      const app = await start({ mails: ABC.map((m) => ({ ...m, folders: [folderId] })) });
+      const rows = () => [...app.el.querySelectorAll('.inbox-row')].map((x) => x.getAttribute('data-message-id'));
+      await app.show(entry);
+      expect(rows()).toEqual(['m-a', 'm-b', 'm-c']);
+      await app.open('m-b');
+      app.net.online = online;
+      await app.press(`${IN_READER} [data-action="archive"]`);
+      expect(rows()).toEqual(['m-a', 'm-c']);
+      await app.reads('m-c');
+      if (online) await app.until(() => app.net.feeds?.get(ACC)?.messages.get('m-b')?.folder_ids[0] === 'f-archive');
+      await app.settle();
+      expect(rows()).toEqual(['m-a', 'm-c']);
+      await app.press('.mail-notice [data-action="undo"]');
+      await app.until(() => rows().length === 3);
+      await app.settle();
+      expect(rows()).toEqual(['m-a', 'm-b', 'm-c']);
+    }, TIMEOUT);
+
   it('two archives in quick succession are two messages, never one twice', async () => {
     const app = await start();
     await app.open('m-a');
@@ -198,7 +220,7 @@ describe('spam (P21.02b)', () => {
     await app.onOpen('spam');
     await app.notice('Moved to Spam: 1 message');
     await app.reads('m-c');
-    await app.show('.tree-item[data-folder-id="f-junk"]');
+    await app.show('.tree-item[data-view="junk"]');
     await app.open('m-b');
     await app.press(`${IN_READER} [data-action="more"]`);
     await app.shown(`${IN_READER} [data-action="not-spam"]`);
@@ -212,7 +234,7 @@ describe('spam (P21.02b)', () => {
     ]);
   }, TIMEOUT);
 
-  it('no button without a Spam folder or across mailboxes', async () => {
+  it('no button without a Spam folder; over two mailboxes it is there (P24.04)', async () => {
     const none = await start({ junk: false });
     await none.open('m-b');
     await none.shown(`${IN_READER} [data-action="archive"]`);
@@ -227,6 +249,6 @@ describe('spam (P21.02b)', () => {
     await two.shown(`${IN_LIST} [data-action="spam"]`);
     await two.press('[data-select="n-a"]');
     await two.shown(`${IN_LIST} [data-action="snooze"]`);
-    expect(two.has(`${IN_LIST} [data-action="spam"]`)).toBe(false);
+    expect(two.el.querySelector<HTMLButtonElement>(`${IN_LIST} [data-action="spam"]`)?.disabled).toBe(false);
   }, TIMEOUT);
 });

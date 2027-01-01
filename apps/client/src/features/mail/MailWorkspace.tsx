@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Mail workspace (P11.02, UX-02; docs/product/ux.md design system): one component tree for every surface.
-//   - sidebar: the mailbox tree (virtual views vs provider folders, each mailbox under its identity);
-//   - list: the selected view (Important, Needs review, All Inbox; account filter) or provider folder, with the kind of
-//     list and, for a folder, its mailbox in the header;
+//   - sidebar: the mailbox tree (virtual views vs provider folders, and one row per mailbox);
+//   - list: the selected view (Primary, where the app opens; All Inbox, Important, Needs review) or row of provider folders (P24.07), both with the account
+//     filter, with the kind of list and, for folders, their mailboxes in the header;
 //   - reader / composer.
 // Width decides the layout (layout.ts): three panes with a collapsible sidebar, two panes with the sidebar as a drawer
 // over them (P22.02: the panes behind it are inert, the focus goes in and comes back), or a one-pane navigation stack with Back buttons (no gesture needed). Everything here reads the local store; the only writes are
@@ -40,7 +40,7 @@
 // Follow-ups lists (P22.03: entries of the tree, shown in the list pane; features/reminders). View state only (I-07).
 // P22.17: J, K and O also work in the lists of entries (`stepEntry`). Where a row is a message J opens it, as in the lists of
 // mail; a draft, a scheduled or an unsent message only takes the focus.
-// P21.07: a new message starts from the mailbox of the folder, of the filter, of the open message, or the one that sent
+// P21.07: a new message starts from the mailbox of the filter, of a folder only one has, of the open message, or the one that sent
 // last (kept on this device); the composer can move its draft to another mailbox.
 // P12.10: with `reminders` the composer offers Send later (suggestions from the working hours) and a scheduled send
 // shows in the list Scheduled, first as waiting for sync while it is still on this device.
@@ -58,10 +58,22 @@
 // message in a window over it. What a command does while a composer is open depends on whether it covers the message
 // (`covers`; the table in docs/product/ux.md "Compose"). Going on to another message or box minimizes the draft, which stays
 // mounted; one pane has no place for that, so leaving it saves and closes it.
+// P25.07 (`userFolders`): the user's own folders in the sidebar (features/folders). The list of one is a list like the others: its filter
+// and what was moved there decide what is in it, the store leaves out what a live snooze hides, and while mail is still being tested an
+// empty one says how far that is.
+// P25.09: a folder has a page: its filter under the title, which turns into the editor in place of the line and the list; its states;
+// and in its rows the other folders that have the message, or that the user put it there.
+// P26.03: Primary and the pinned folders stand in a strip over list and reader (FolderStrip.tsx), with the keys 1 to 9; on a phone over the list.
+// P26.06: a message goes to a folder of the user through the Move menu (`moveToFolder`). That is an operation of the folders and no mail action:
+// it has its own queue and no command to the provider (I-07). One panel says what moved (MoveQuestion.tsx); it stands at the end of the reader
+// pane, or of the list while a composer is there.
+// P26.07: the panel asks about the next ones; its answer changes the filters in the same operation (moveChoices.ts, MoveAnswers.tsx).
+// P26.08: rows are dragged with the mouse (`dragRow`, dragStore.ts): a drop does what the Move menu, `moveToFolder` or `act` would. This component
+// says once what is dragged and what is dropped, and does not render in between.
 // P17.07 (accessibility audit): the keyboard focus is never dropped. When the focused element leaves the tree (a view
 // switched by a shortcut or the palette, an archived row), the focus moves to the heading of the list pane, so a
 // keyboard or screen-reader user stays in the workspace instead of restarting from the top of the document.
-import { type KeyboardEvent, memo, startTransition, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { type KeyboardEvent, memo, startTransition, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { IconButton } from '../../design/controls/IconButton';
 import { Notice } from '../../design/controls/Notice';
@@ -69,15 +81,18 @@ import { StateView } from '../../design/controls/StateView';
 import { useBack } from '../../design/back';
 import { trapTab } from '../../design/focusTrap';
 import { Icon } from '../../design/Icon';
-import { filePen, forward, inbox, listFilter, mail, menu, reply, replyAll, search as searchIcon, send, settings as settingsIcon, squarePen, star } from '../../design/icons/mail';
-import { useT } from '../../i18n/I18nProvider';
+import { x } from '../../design/icons/entry';
+import { filePen, forward, inbox, listFilter, mail, menu, reply, replyAll, search as searchIcon, settings as settingsIcon, squarePen } from '../../design/icons/mail';
+import { useLocale, useT } from '../../i18n/I18nProvider';
 import {
   ACTION_VIEWS, type ActionView, type BoxCounts, categoryOf, type InboxCounts, type InboxView, type MailboxAccount, POSSIBLY_MISSED_DAYS, daysAgo, isActionView,
 } from '../../store/importance';
 import type { TaskCorrector } from '../../sync/taskCorrection';
 import { ActionWindowFilter, TaskCorrectionButton, type TaskCorrectionNotice, TaskCorrectionNoticeBar } from './ActionViews';
 import type { StoredMessage } from '../../store/localStore';
-import type { MailboxFolder } from '../../store/mailboxes';
+import type { FolderGroup } from '../../store/folderGroups';
+import type { FolderRef, MailboxFolder } from '../../store/mailboxes';
+import type { HiddenMail, MailSpot } from '../../store/folderMembers';
 import { type BodySource, type MailStoreCaller, MessagePager, type PagerState } from '../../store/mailbox';
 import { AiSearch } from '../ai/AiSearch';
 import { MessageAi } from '../ai/MessageAi';
@@ -95,20 +110,42 @@ import { EntryPlaceContext, EntryPlaces } from './EntryList';
 import { UnsentList } from './UnsentList';
 import { isNotSent } from './unsent';
 import { type AttachmentLister, knownOriginal, loadReplyContext } from './replyContext';
+import { counted } from '../folders/counts';
+import { useHeldRows } from '../folders/heldRows';
+import { FilterLine } from '../folders/FilterLine';
+import { DragCard, type TargetNames } from '../folders/DragCard';
+import { type DragPlan, currentDrag } from '../folders/dragStore';
+import { type DropReason, dropJudge, dropRequest, groupTarget, ownOf, ownTarget, viewTarget } from '../folders/dropTargets';
+import { FolderStrip } from '../folders/FolderStrip';
+import { leavesPlace } from '../folders/folderMoves';
+import type { Chosen } from '../folders/MoveAnswers';
+import { MoveQuestion } from '../folders/MoveQuestion';
+import { MoveSheet } from '../folders/MoveSheet';
+import { useFolderMoves } from '../folders/useFolderMoves';
+import { FolderInk, FolderPageMenu } from '../folders/FolderHead';
+import { useLasting } from '../folders/useLasting';
+import { useOwnFolders } from '../folders/useOwnFolders';
+import { folderShape } from '../folders/folderLook';
+import { PRIMARY as PRIMARY_PLACE } from '../../store/folderOperations';
+import type { UserFolderView } from '../../store/userFolders';
+import type { UserFolderSource } from '../../sync/userFolders';
 import { ActionBar, BulkBar } from './MailActions';
+import { SelectionBar, SelectionHead } from './PhoneSelection';
 import { Notices } from '../shell/Notices';
 import { type MailNotices, queuedAccounts, useMailNotices } from '../shell/useMailNotices';
 import {
-  type ActionRequest, MARK_READ_SETTING, type MarkReadPreference, isDraft, leavesList, leavesSearch, leavesView, markReadDelay,
+  type ActionRequest, MARK_READ_SETTING, type MarkReadPreference, isDraft, leavesSearch, leavesShown, markReadDelay,
   markReadPreference, moveTargets, movedBy, nextOpen, optimisticState, runBatch,
 } from './mailActions';
-import { displayFolders } from './folderNames';
+import { displayFolders, roleNames } from './folderNames';
 import { NothingFound } from './listStates';
 import { folderIcon } from './MoveMenu';
 import { WhyImportant, mailboxLabels } from './ImportantInbox';
 import { InboxList, type ListPlace } from './InboxList';
+import type { FolderTag } from './InboxRow';
 import { rowMarks } from './markMatches';
-import { ENTRY_TITLE, type LibraryEntry, type ListEntry, MailboxTree, type MailboxSelection, VIEW_TITLE, buildMailboxTree, needsModel } from './MailboxTree';
+import { CountReads } from './countReads';
+import { ENTRY_TITLE, type LibraryEntry, type ListEntry, MailboxTree, type MailboxSelection, VIEW_ICON, VIEW_TITLE, buildMailboxTree, needsModel } from './MailboxTree';
 import { EMPTY_FIELDS, SearchCoverageBar, type SearchFields, SearchForm, fieldsToQuery } from './MailSearch';
 import { MailSearch, type RemoteEnvelope, type RemoteEnvelopeReader, type SearchView, type ServerSearchSource, unavailableServerSearch } from './mailSearch';
 import type { SearchQuery } from '../../store/search';
@@ -123,14 +160,14 @@ import { ScreenerNoticeBar, ScreenerRowActions, type ScreenerNotice } from './Sc
 import type { ScreenerChoice } from '../../store/screener';
 import type { ScreenerDecider } from '../../sync/screener';
 import { type WorkspaceCommands, useWorkspaceCommands } from '../commands/useWorkspaceCommands';
-import { type CommandId, MODEL_COMMANDS } from '../commands/shortcuts';
+import { type CommandId, PINNED_COMMANDS, absentCommands } from '../commands/shortcuts';
 import { type WorkspaceReminders, useReminders } from '../reminders/Reminders';
 
 export interface MailWorkspaceProps {
   store: MailStoreCaller;
   bodySource: BodySource;
   /**
-   * P21.11: the server sorts mail (its `classification` flag, ADR-0030). Without it the workspace starts on All Inbox and
+   * P21.11: the server sorts mail (its `classification` flag, ADR-0030). Without it the workspace
    * has no view, command, label or explanation that only a decision model can fill.
    */
   classification: boolean;
@@ -181,6 +218,8 @@ export interface MailWorkspaceProps {
   addresses?: ReadonlyMap<string, string>;
   /** P10.11: the Library group's entries: `drafts` is shown here (P21.05), the host opens the others; omitted = no group. */
   library?: WorkspaceLibrary;
+  /** P25.07: the user's own folders (`createUserFolderSource`); omitted = no section, no request. */
+  userFolders?: UserFolderSource;
   /** P22.02: what can be told and undone, kept by the host over its screens; omitted = the workspace shows its own notices. */
   notices?: MailNotices;
   /** P22.02: opens Settings, another screen; omitted = no way there. */
@@ -191,14 +230,23 @@ export interface MailWorkspaceProps {
   waiting?: number | null;
 }
 
-export type WorkspaceHealth = Omit<SyncHealthProps, 'store' | 'labels' | 'refreshKey' | 'onChanged'>;
+export type WorkspaceHealth = Omit<SyncHealthProps, 'store' | 'labels' | 'refreshKey' | 'onChanged'> & {
+  /** P25.06: a fill or a scan of the user's folders runs, so the numbers change several times a second. */
+  filling?(): boolean;
+};
 
 export interface WorkspaceArrivals {
-  /** What a clicked notification asks for: that message, or (`messageId: null`) all inboxes; `done` once it was taken. */
+  /** What a clicked notification asks for: that message, or (`messageId: null`) Primary; `done` once it was taken. */
   wanted: { messageId: string | null } | null;
   done(): void;
-  /** Told whose inbox is on screen: one mailbox, 'all' of them, or null (another view, a search). */
-  showing(inbox: string | null): void;
+  /** Told which list is on screen; null = one that new mail does not come into (another view, a search). */
+  showing(list: ListOnScreen | null): void;
+}
+
+/** P26.02: a list on screen that new mail comes into, and its account filter (null = every mailbox). */
+export interface ListOnScreen {
+  readonly list: 'all' | 'primary' | { readonly folderId: string };
+  readonly accountId: string | null;
 }
 
 export interface WorkspaceLibrary {
@@ -253,20 +301,25 @@ function withOptimistic(state: PagerState, layer: ReadonlyMap<string, Optimistic
   return { ...state, items };
 }
 
+const unreadIn = (rows: readonly StoredMessage[]) => rows.filter((m) => !m.flags.seen).length;
+
 // An action's urgent update (the optimistic layer: rows leave, flags flip) must stay within the ≤ 50 ms feedback
 // budget, so the panes it does not change skip that render: the mailbox tree and the open
 // message's reader re-render only when their own props change (their callbacks are stable).
 const Tree = memo(MailboxTree);
 const Reader = memo(MessageReader);
+const Strip = memo(FolderStrip);
 
 const NO_COUNTS: InboxCounts | BoxCounts = { importantUnread: 0, review: 0 };
-/** Device setting: the mailboxes whose folders show in the tree (P22.03). */
-const OPEN_ACCOUNTS_SETTING = 'tree.open_accounts';
+/** Device setting: "Folders in your accounts" is open in the tree (P24.07). */
+const FOLDERS_OPEN_SETTING = 'tree.provider_folders';
 /** Device setting: the sidebar of the three panes is collapsed (P22.17). */
 const COLLAPSED_SETTING = 'sidebar.collapsed';
 /** The lists of entries whose rows open something, and those whose rows are received messages. */
 const OPENING: readonly ListEntry[] = ['snoozed', 'followups', 'drafts'];
 const OF_MESSAGES: readonly ListEntry[] = ['snoozed', 'followups'];
+/** The boxes over all mailboxes that are empty in their own words. */
+const OWN_EMPTY = ['starred', 'sent', 'archive', 'junk', 'trash'] as const;
 /** From this window width the bulk bar has room for "Move to" (p22-design.md, P22.03a). */
 const WIDE_BAR_PX = 1280;
 /** From this window width the reader's bar holds every one of its actions (P22.04a). */
@@ -274,6 +327,12 @@ const FULL_BAR_PX = 768;
 /** Below this window width a composer that is a window fills the reader pane (P22.05). */
 const WINDOW_PX = 1280;
 
+/** The headers of new mail take a moment: a line for each of them would push the list of Primary down and up again (P26.02) [PROPOSED]. */
+const SCAN_LINE_MS = 1500;
+
+const NOTHING_HIDDEN: HiddenMail = { messages: [], threads: [] };
+/** The start view, and where everything leads whose list is gone, on every server (P26.02, owner decision KR46). */
+const PRIMARY: MailboxSelection = { kind: 'view', view: 'primary' };
 const IMPORTANT: MailboxSelection = { kind: 'view', view: 'important' };
 const ALL_INBOX: MailboxSelection = { kind: 'view', view: 'all' };
 
@@ -313,6 +372,10 @@ interface Away {
 /** Where the workspace stood when the app lock took it off the screen (P22.47, `Shell.stood`). */
 interface Stood {
   selection: MailboxSelection;
+  /** The row of provider folders it is, shown until the folders are read again. */
+  group: FolderGroup | null;
+  /** The user's folder it is, shown until they are read again. */
+  folder: UserFolderView | null;
   filter: string | null;
   open: StoredMessage | null;
   stage: PaneStage;
@@ -339,7 +402,11 @@ function focusInPlace(heading: HTMLElement | null): void {
 }
 
 /** A list by the name `data-selection` has for it. */
-const listName = (s: MailboxSelection): string => (s.kind === 'view' ? `view:${s.view}` : `folder:${s.folderId}`);
+const listName = (s: MailboxSelection): string => (s.kind === 'view' ? `view:${s.view}` : s.kind === 'group' ? `group:${s.key}` : `user-folder:${s.folderId}`);
+/** The entry of the open list in the tree, unless it is folded away. */
+const CURRENT_ENTRY = '.tree-items:not([hidden]) .tree-item[aria-current="page"]';
+/** The current box takes the focus; the first one, when the current one stands in the folded list. */
+const focusTree = (pane: HTMLElement | null) => (pane?.querySelector<HTMLElement>(CURRENT_ENTRY) ?? pane?.querySelector<HTMLElement>('.tree-item'))?.focus();
 
 function composerField(): ComposerField | null {
   const el = document.activeElement;
@@ -348,14 +415,14 @@ function composerField(): ComposerField | null {
   return { id: el.id, start: text?.selectionStart ?? null, end: text?.selectionEnd ?? null };
 }
 
-export function MailWorkspace({ store, bodySource, classification, kick, onVisible, refreshKey, width: fixedWidth, actions, search, attachmentFiles, remoteContent, listAttachments, health, screener, ai, commands, reminders, actionViews: corrections, drafts, reopen, arrivals, senders, addresses, library, notices: hostNotices, onSettings, waiting, inboxTurn, stood }: MailWorkspaceProps) {
+export function MailWorkspace({ store, bodySource, classification, kick, onVisible, refreshKey, width: fixedWidth, actions, search, attachmentFiles, remoteContent, listAttachments, health, screener, ai, commands, reminders, actionViews: corrections, userFolders, drafts, reopen, arrivals, senders, addresses, library, notices: hostNotices, onSettings, waiting, inboxTurn, stood }: MailWorkspaceProps) {
   const t = useT();
-  const start = classification ? IMPORTANT : ALL_INBOX;
+  const locale = useLocale();
   const actionViews = classification ? corrections : undefined;
   const width = useWidth(fixedWidth);
   const layout = paneLayout(width);
   const [before] = useState(() => (stood?.mail ?? null) as Stood | null);
-  const [selection, setSelection] = useState<MailboxSelection>(before?.selection ?? start);
+  const [selection, setSelection] = useState<MailboxSelection>(before?.selection ?? PRIMARY);
   const [filter, setFilter] = useState<string | null>(before?.filter ?? null);
   const [accounts, setAccounts] = useState<MailboxAccount[] | null>(null);
   const [providerFolders, setFolders] = useState<MailboxFolder[]>([]);
@@ -496,6 +563,38 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
   }, [layout]);
   const untuck = useCallback(() => setCompose((c) => (c.min ? { ...c, min: false } : c)), []);
 
+  const labels = useMemo(() => mailboxLabels(accounts ?? [], t, addresses), [accounts, t, addresses]);
+  /** The mailboxes in their order, by address (P24.04). */
+  const named = useMemo(() => (accounts ?? []).map((a) => ({ accountId: a.accountId, address: labels.get(a.accountId) ?? a.providerPreset })), [accounts, labels]);
+  const openDrafts = useContext(OpenDraftsContext);
+  const ownNotices = useMailNotices({ store, openDrafts, onQueued: actions?.onQueued });
+  const notices = hostNotices ?? ownNotices;
+  /** Opens a folder of the user, or the start view in place of one that was just deleted; the list heading takes the focus. */
+  const openOwn = useRef<(folderId: string | null) => void>(() => undefined);
+  /** A row of the preview opens its message beside the editor. */
+  const openPreviewed = useRef<(m: StoredMessage) => void>(() => undefined);
+  const own = useOwnFolders({
+    source: userFolders, store, tell: notices.folderTold, onPinned: notices.folderPinned, onNamed: notices.folderNamed, accounts: named, currentId: selection.kind === 'user-folder' ? selection.folderId : null,
+    onOpen: (folderId) => openOwn.current(folderId), onChanged: () => setMetaKey((n) => n + 1),
+    inPlace: layout !== 'one', counted: layout === 'one',
+    onMessage: (messageId) => void store.call('getMessage', messageId).then((m) => { if (m) openPreviewed.current(m); }, () => undefined),
+  });
+  /** The names of the user's other folders, by ID and in their order: a new map only when one of them changed. */
+  const otherFolders = JSON.stringify(selection.kind === 'user-folder' ? (own.list ?? []).filter((f) => f.folderId !== selection.folderId).map((f) => [f.folderId, f.name]) : []);
+  const folderNames = useMemo(() => new Map(JSON.parse(otherFolders) as [string, string][]), [otherFolders]);
+  // P26.01: what the rows of Primary name, and what decides which mail is in it
+  const unpinned = JSON.stringify(selection.kind === 'view' && selection.view === 'primary' ? (own.list ?? []).filter((f) => f.pinPosition === null).map(({ folderId, name, icon, color }) => [folderId, { name, icon, color }]) : []);
+  const folderTags = useMemo(() => new Map(JSON.parse(unpinned) as [string, FolderTag][]), [unpinned]);
+  // P26.02: how far the filter is that has seen the least
+  const slowestScan = (own.list ?? []).flatMap((f) => own.scanning(f) ?? []).reduce<{ done: number; total: number } | null>((a, b) => (a && a.done <= b.done ? a : b), null);
+  const scanLasts = useLasting(slowestScan !== null, SCAN_LINE_MS);
+  const pinKey = own.list === null ? null : JSON.stringify(own.list.map((f) => [f.folderId, f.pinPosition !== null]).sort());
+  /** The pinned folders in the order of their pins (P26.03). */
+  const ownItems = own.items;
+  const pins = useMemo(() => (ownItems ?? []).filter((i) => i.folder.pinPosition !== null).sort((a, b) => (a.folder.pinPosition ?? 0) - (b.folder.pinPosition ?? 0)), [ownItems]);
+  const libraryEntries = library?.entries;
+  const wholeTree = useMemo(() => buildMailboxTree(accounts ?? [], folders, counts, labels, classification, actionViews !== undefined, libraryEntries ?? [], { ...roleNames(t), drafts: t('mail.tree.providerDrafts') }, own.items),
+    [accounts, folders, counts, labels, classification, actionViews, libraryEntries, own.items, t]);
   // A selection or filter whose mailbox is no longer active (disabled, removed) falls back.
   const known = (id: string) => accounts === null || accounts.some((a) => a.accountId === id);
   // a Screener view falls back once the Screener is off (the store then counts no screener mail)
@@ -504,19 +603,41 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
   const smartGone = selection.kind === 'view' && categoryOf(selection.view) !== null && !('categories' in counts && counts.categories !== null);
   // P21.11: the server stopped sorting mail while such a view was open
   const modelGone = selection.kind === 'view' && !classification && needsModel(selection.view);
-  const current: MailboxSelection = (selection.kind === 'folder' && !known(selection.accountId)) || screenerGone || smartGone || modelGone ? start : selection;
-  const active = filter !== null && !known(filter) ? null : filter;
+  // P24.07: a row of provider folders is there as long as one of its folders is; before the folders are read, as it was left
+  const chosenGroup = selection.kind !== 'group' ? null : wholeTree.groups.find((g) => g.key === selection.key) ?? (accounts === null ? before?.group ?? null : null);
+  const chosenOwn = selection.kind !== 'user-folder' ? null : own.list === null ? before?.folder ?? null : own.list.find((f) => f.folderId === selection.folderId) ?? null;
+  // P25.07: another device deleted the open folder. Its Undo there does not bring this screen back to it.
+  if (selection.kind === 'user-folder' && chosenOwn === null) setSelection(PRIMARY);
+  const current: MailboxSelection = selection.kind === 'group' && chosenGroup === null || screenerGone || smartGone || modelGone ? PRIMARY : selection;
+  /** The row of provider folders in the list pane; null = a view. */
+  const group = current.kind === 'group' ? chosenGroup : null;
+  /** The user's own folder in the list pane. */
+  const ownFolder = current.kind === 'user-folder' ? chosenOwn : null;
+  const wantedFilter = filter !== null && !known(filter) ? null : filter;
+  // a mailbox without such a folder does not empty the row: the filter waits for the next list
+  const active = group && !group.members.some((m) => m.accountId === wantedFilter) ? null : wantedFilter;
+  const shownFolders = group?.members.filter((m) => active === null || m.accountId === active) ?? [];
+  /** The same as text: the numbers of the row change with every sync, its folders seldom. */
+  const foldersKey = JSON.stringify(shownFolders);
 
   const windowed = current.kind === 'view' && (isActionView(current.view) || current.view === 'possibly_missed') ? current.view : null;
   const since = windowed ? dateWindow.since : undefined;
-  const pager = useMemo(() => current.kind === 'view'
+  /** What the live snoozes hide: the store leaves it out of the list and number of Primary and of a folder, so that a page stays full. */
+  const hiddenMail = useRef<HiddenMail>(NOTHING_HIDDEN);
+  const pager = useMemo(() => current.kind === 'user-folder'
+    ? new MessagePager(store, { userFolder: { folderId: current.folderId, ...(active === null ? {} : { accountId: active }), get snoozed() { return hiddenMail.current; } } })
+    : current.kind === 'view' && current.view === 'primary'
+    ? new MessagePager(store, { inbox: { view: current.view, ...(active === null ? {} : { accountId: active }), get snoozed() { return hiddenMail.current; } } })
+    : current.kind === 'view'
     ? new MessagePager(store, {
       inbox: { view: current.view, ...(active === null ? {} : { accountId: active }), ...(since === undefined ? {} : { since }) },
     })
-    : new MessagePager(store, { accountId: current.accountId, folderId: current.folderId }),
-  // `current` is the selection state or a constant (`start`): its identity changes only on a new selection.
-  [store, current, active, since]);
-  const pagerState = useSyncExternalStore(pager.subscribe, pager.snapshot);
+    : new MessagePager(store, { folders: JSON.parse(foldersKey) as FolderRef[] }),
+  // `current` is the selection state or a constant (`PRIMARY`): its identity changes only on a new selection.
+  [store, current, active, since, foldersKey]);
+  const inPrimary = current.kind === 'view' && current.view === 'primary';
+  // P26.21: new mail that a pinned folder can still take waits for its headers, in the list and in the number
+  const { state: pagerState, held: heldMail, unread: heldNumber, counted: countedHeld, waits: rowsWait } = useHeldRows(pager, inPrimary, active, own.list);
   /** The list in the list pane that is not made of received mail; null = the selected view or folder (P22.03). */
   const [chosenEntry, setEntry] = useState<ListEntry | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -533,9 +654,6 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     ? { items: found ? [...found.local, ...found.server] : [], hasMore: false, loading: !searchFailed && (found === null || (found.serverPhase === 'searching' && found.local.length + found.server.length === 0)), error: searchFailed }
     : pagerState), [searching, found, searchFailed, pagerState]);
   const snoozed = useRef<(messageIds: readonly string[]) => void>(() => undefined);
-  const openDrafts = useContext(OpenDraftsContext);
-  const ownNotices = useMailNotices({ store, openDrafts, onQueued: actions?.onQueued });
-  const notices = hostNotices ?? ownNotices;
   const { draftNotSent, dismissNotSent } = notices;
   useEffect(() => {
     leaveComposer.current = (next) => {
@@ -558,8 +676,17 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     if (written !== null) dismissNotSent(written);
   }, [written, dismissNotSent]);
   const rem = useReminders(reminders, store, refreshKey, () => setMetaKey((n) => n + 1), (ids) => snoozed.current(ids), notices);
+  const hiddenKey = JSON.stringify({ messages: [...rem.hidden.messages].sort(), threads: [...rem.hidden.threads].sort() } satisfies HiddenMail);
+  useLayoutEffect(() => {
+    hiddenMail.current = JSON.parse(hiddenKey) as HiddenMail; // before the list asks for its first page
+  }, [hiddenKey]);
   const optimistic = useMemo(() => withOptimistic(listState, layer), [listState, layer]);
   const shown = rem.visible(optimistic.items);
+  // what the user did with the rows of Primary is in its number with the rows, before the list is read again
+  const ownUnread = heldNumber === null ? null
+    : Math.max(0, heldNumber - unreadIn(pagerState.items) + unreadIn(rem.visible((searching ? withOptimistic(pagerState, layer) : optimistic).items)));
+  const tree = useMemo(() => (ownUnread === null || !wholeTree.views.some((v) => v.view === 'primary' && v.count !== ownUnread) ? wholeTree
+    : { ...wholeTree, views: wholeTree.views.map((v) => (v.view === 'primary' ? { ...v, count: ownUnread } : v)) }), [wholeTree, ownUnread]);
   // Snoozed mail left the selection with its rows: a tick that came back hours later would be what the next key acts on (P22.44).
   const asleep = selected.size === 0 || shown.length === optimistic.items.length ? []
     : optimistic.items.filter((m) => selected.has(m.messageId) && !shown.includes(m)).map((m) => m.messageId);
@@ -617,19 +744,54 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
   }, [pager]);
   const loadMore = useCallback(() => void pager.loadMore(), [pager]);
 
+  const filling = health?.filling;
+  const countReads = useRef<CountReads | null>(null);
+  const readOwn = own.read;
   useEffect(() => {
+    let asked = 0;
+    let shown = 0;
     let live = true;
-    // P10.11: every Focus and Smart count from one store read
-    Promise.all([store.call('listAccounts'), store.call('listMailboxFolders'), store.call('boxCounts')]).then(([a, f, c]) => {
-      if (!live) return;
-      setAccounts(a);
-      setFolders(f);
-      setCounts(c);
-    }, () => undefined);
+    const reads = new CountReads(() => {
+      const turn = ++asked;
+      // P10.11: every Focus and Smart count from one store read
+      Promise.all([store.call('listAccounts'), store.call('listMailboxFolders'), store.call('boxCounts', undefined, undefined, hiddenMail.current, true), readOwn(hiddenMail.current)]).then(([a, f, c, showOwn]) => {
+        if (!live || turn < shown) return;
+        shown = turn;
+        setAccounts(a);
+        setFolders(f);
+        countedHeld(c);
+        setCounts(c);
+        showOwn();
+      }, () => undefined);
+    }, () => filling?.() === true);
+    countReads.current = reads;
     return () => {
       live = false;
+      reads.stop();
     };
-  }, [store, refreshKey, metaKey]);
+  }, [store, filling, readOwn, countedHeld]);
+  // P25.06: what the user did is counted at once (its rows left the list in the same event), a fill or a scan in its turn
+  const countedMeta = useRef(-1);
+  useEffect(() => {
+    countReads.current?.changed(countedMeta.current !== metaKey || rowsWait());
+    countedMeta.current = metaKey;
+  }, [store, filling, readOwn, countedHeld, rowsWait, refreshKey, metaKey]);
+  // P25.07, P26.01: a snooze that is new, over or undone changes the number of Primary and of a folder, and the rows that fill their page
+  const countedHidden = useRef(hiddenKey);
+  const refills = ownFolder !== null || inPrimary;
+  useEffect(() => {
+    if (countedHidden.current === hiddenKey) return;
+    countedHidden.current = hiddenKey;
+    countReads.current?.changed(true);
+    if (refills) void pager.refresh();
+  }, [hiddenKey, refills, pager]);
+  // a pin that came or went, or a folder: other mail is in Primary, also without a connection
+  const listedPins = useRef(pinKey);
+  useEffect(() => {
+    const before = listedPins.current;
+    listedPins.current = pinKey;
+    if (inPrimary && before !== null && before !== pinKey) void pager.refresh();
+  }, [pinKey, inPrimary, pager]);
 
   useEffect(() => {
     if (!actions) return undefined;
@@ -658,7 +820,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     if (stage === 'list') {
       if (!document.activeElement?.closest('.entry-list')) listHeading.current?.focus(); // else it is on its row already
     } else if (stage === 'reader') readerHeading.current?.focus();
-    else treePane.current?.querySelector<HTMLElement>('.tree-item[aria-current="page"]')?.focus();
+    else focusTree(treePane.current);
   }, [stage, layout, navigated]);
   // P22.02: the drawer takes the focus to the current box and gives it back to its button.
   const drawerOpen = layout === 'two' && drawer;
@@ -666,7 +828,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     if (!drawerOpen) return undefined;
     const pane = treePane.current;
     const root = workspaceRoot.current;
-    (pane?.querySelector<HTMLElement>('.tree-item[aria-current="page"]') ?? pane?.querySelector<HTMLElement>('.tree-item'))?.focus();
+    focusTree(pane);
     return () => {
       const now = document.activeElement;
       if (now === null || now === document.body || pane?.contains(now)) root?.querySelector<HTMLElement>('[data-action="toggle-sidebar"]')?.focus();
@@ -722,37 +884,34 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     setStage(next);
   }, []);
 
-  const labels = useMemo(() => mailboxLabels(accounts ?? [], t, addresses), [accounts, t, addresses]);
-  // P22.03: the mailboxes whose folders show in the tree: the first one until the user chose, then the stored choice.
-  const [chosenOpen, setChosenOpen] = useState<readonly string[] | null>(null);
+  const [chosenFolders, setChosenFolders] = useState<boolean | null>(null);
   useEffect(() => {
     let live = true;
-    store.call('getSetting', OPEN_ACCOUNTS_SETTING).then((v) => {
-      if (live && Array.isArray(v)) setChosenOpen((now) => now ?? v.filter((x): x is string => typeof x === 'string'));
+    store.call('getSetting', FOLDERS_OPEN_SETTING).then((v) => {
+      if (live && typeof v === 'boolean') setChosenFolders((now) => now ?? v);
     }, () => undefined);
     return () => {
       live = false;
     };
   }, [store]);
-  const firstAccount = accounts?.[0]?.accountId;
-  const openAccounts = useMemo<ReadonlySet<string>>(() => new Set(chosenOpen ?? (firstAccount === undefined ? [] : [firstAccount])), [chosenOpen, firstAccount]);
-  const showAccounts = useCallback((ids: readonly string[]) => {
-    setChosenOpen(ids);
-    void store.call('setSetting', OPEN_ACCOUNTS_SETTING, ids).catch(() => undefined);
-  }, [store]);
-  const toggleAccount = useCallback((id: string) => {
-    showAccounts(openAccounts.has(id) ? [...openAccounts].filter((x) => x !== id) : [...openAccounts, id]);
-  }, [openAccounts, showAccounts]);
-  const libraryEntries = library?.entries;
-  const tree = useMemo(() => buildMailboxTree(accounts ?? [], folders, counts, labels, classification, actionViews !== undefined, libraryEntries ?? []),
-    [accounts, folders, counts, labels, classification, actionViews, libraryEntries]);
+  const foldersOpen = chosenFolders ?? true;
+  const toggleFolders = useCallback(() => {
+    setChosenFolders(!foldersOpen);
+    void store.call('setSetting', FOLDERS_OPEN_SETTING, !foldersOpen).catch(() => undefined);
+  }, [store, foldersOpen]);
   const panes = visiblePanes(layout, stage, layout === 'three' ? !collapsed : drawer);
   // P20.08: the open message's snippet and attachments are wanted before those of the rows around it.
   const openId = open?.messageId;
   useEffect(() => {
     if (openId !== undefined) lastRow.current = openId;
   }, [openId]);
-  const showRows = useCallback((ids: readonly string[]) => onVisible?.(openId === undefined ? ids : [openId, ...ids]), [onVisible, openId]);
+  // P26.21: and the headers of a row that waits for them, which is not drawn
+  const heldKey = JSON.stringify([...heldMail]);
+  const showRows = useCallback((ids: readonly string[]) => onVisible?.([...(openId === undefined ? [] : [openId]), ...JSON.parse(heldKey) as string[], ...ids]), [onVisible, openId, heldKey]);
+  const noRows = state.items.length === 0;
+  useEffect(() => {
+    if (noRows && heldKey !== '[]') showRows([]);
+  }, [noRows, heldKey, showRows]);
   useEffect(() => {
     if (!panes.list && openId !== undefined) onVisible?.([openId]);
   }, [panes.list, openId, onVisible]);
@@ -786,14 +945,16 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     };
   }, [store]);
   const sendFrom = newMessageSender({
-    place: current.kind === 'folder' ? current.accountId : active, chosen: defaultSender, open: open?.accountId, last: lastSender, accounts: accounts?.map((a) => a.accountId) ?? null,
+    place: active ?? (group?.members.length === 1 ? group.members[0]?.accountId : undefined) ?? null, chosen: defaultSender, open: open?.accountId, last: lastSender, accounts: accounts?.map((a) => a.accountId) ?? null,
   });
   const mailboxes = useMemo(() => (accounts ?? []).map((a) => ({ accountId: a.accountId, label: labels.get(a.accountId) ?? a.providerPreset })), [accounts, labels]);
 
   const chooseWindow = useCallback((days: number | null) => setDateWindow(days === null ? { days } : { days, since: daysAgo(days) }), []);
   const isSearch = query !== null;
+  const folderOpened = userFolders?.opened;
   const select = useCallback((s: MailboxSelection) => {
     paneTurn.current++;
+    if (s.kind === 'user-folder') folderOpened?.();
     if (isSearch) endSearch();
     setSearchOpen(false);
     setPlace((p) => (p?.list === listName(s) ? p : null));
@@ -801,7 +962,6 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     entryRow.current = null;
     // on a phone the same box is the way back to its list, at the place where it stood; elsewhere it is read anew, from its top
     setSelection((now) => (layout === 'one' && listName(now) === listName(s) ? now : s));
-    if (s.kind === 'folder' && !openAccounts.has(s.accountId)) showAccounts([...openAccounts, s.accountId]);
     chooseWindow(s.kind === 'view' ? defaultWindow(s.view) : null);
     setTaskNotice(null);
     setSelected(new Set());
@@ -810,7 +970,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     tuck();
     setDrawer(false);
     go('list');
-  }, [go, layout, tuck, chooseWindow, isSearch, endSearch, openAccounts, showAccounts]);
+  }, [go, layout, tuck, chooseWindow, isSearch, endSearch, folderOpened]);
   // P21.05: the drafts of this device, read again whenever one was saved, queued or deleted
   const [draftTurn, setDraftTurn] = useState(0);
   /** How often they changed, and the change `localDrafts` was read after. */
@@ -852,9 +1012,9 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
       if (hostLibrary) leaveNow.current(() => hostLibrary(to));
       return;
     }
-    select(start);
+    select(PRIMARY);
     setEntry(to);
-  }, [hostLibrary, select, start]);
+  }, [hostLibrary, select]);
   const composeFrom = compose.accountId ?? sendFrom;
   const composeLimit = accounts?.find((a) => a.accountId === composeFrom)?.messageLimitBytes;
   const composedId = composing ? compose.draftId : null;
@@ -977,16 +1137,22 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
       if (inboxSeen.current === inboxTurn) return;
       inboxSeen.current = inboxTurn;
       setFilter(null);
-      select(start);
+      select(PRIMARY);
       inboxFocus.current = true;
     };
   });
   useEffect(() => takeInbox.current(), [inboxTurn]);
+  useEffect(() => {
+    openOwn.current = (folderId) => {
+      select(folderId === null ? PRIMARY : { kind: 'user-folder', folderId });
+      if (folderId !== null) inboxFocus.current = true;
+    };
+  });
   // P22.47: the app lock takes the workspace away with its state. This cleanup runs while the composer still has its handle and its field.
-  const standing = useRef<() => Stood>(() => ({ selection, filter, open, stage: chosenStage, away: { focus: null, composer: null } }));
+  const standing = useRef<() => Stood>(() => ({ selection, group, folder: ownFolder, filter, open, stage: chosenStage, away: { focus: null, composer: null } }));
   useLayoutEffect(() => {
     standing.current = () => ({
-      selection, filter, open, stage: chosenStage,
+      selection, group, folder: ownFolder, filter, open, stage: chosenStage,
       away: { focus: null, composer: away.current ? away.current.composer
         : composing ? { compose: { ...compose, sendAt: composer.current?.sendAt() ?? null }, changed: composer.current?.changed() ?? false, field: composerField() } : null },
     });
@@ -1127,15 +1293,19 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     tuck();
     go('reader');
   }, [go, tuck]);
-  // P21.09: whose inbox the user sees now, and what a clicked notification opens (the focus goes with it).
-  const inboxShown = !panes.list || searchOpen || entry !== null ? null
-    : current.kind === 'view' ? (current.view === 'all' ? active ?? 'all' : null)
-      : folders.some((f) => f.accountId === current.accountId && f.folderId === current.folderId && f.role === 'inbox') ? current.accountId : null;
+  useEffect(() => {
+    openPreviewed.current = openMessage;
+  });
+  // P21.09, P26.02: which list the user sees now, and what a clicked notification opens (the focus goes with it).
+  const listOnScreen = !panes.list || searchOpen || entry !== null ? null
+    : current.kind === 'view' ? (current.view === 'all' || current.view === 'primary' ? current.view : null)
+      : current.kind === 'user-folder' && !own.editing ? { folderId: current.folderId } : null;
+  const onScreen = listOnScreen === null ? null : JSON.stringify({ list: listOnScreen, accountId: active } satisfies ListOnScreen);
   const showing = arrivals?.showing;
   useEffect(() => {
-    showing?.(inboxShown);
+    showing?.(onScreen === null ? null : JSON.parse(onScreen) as ListOnScreen);
     return () => showing?.(null);
-  }, [showing, inboxShown]);
+  }, [showing, onScreen]);
   const arrival = arrivals?.wanted ?? null;
   // The message (or the list) takes the focus with the render that shows it. A flag in a ref could be taken by an effect of
   // the render before, while the message is still inert behind a composer (P23 review r1).
@@ -1148,7 +1318,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
       arrivals?.done();
       if (arrival.messageId === null) {
         setFilter(null);
-        select({ kind: 'view', view: 'all' });
+        select(PRIMARY);
         setArrivalFocus((n) => n + 1);
         return;
       }
@@ -1189,6 +1359,12 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
       return next;
     });
   }, []);
+  /** P26.09: on one pane a press on a row ticks it too, as long as something is ticked. */
+  const ticking = useRef(false);
+  const pressRow = useCallback((m: StoredMessage) => {
+    if (!ticking.current) openMessage(m);
+    else if (!m.remoteOnly) toggleSelected(m);
+  }, [openMessage, toggleSelected]);
   const whyView = current.kind === 'view' ? current.view : null;
   const screenerView = whyView === 'screener' || whyView === 'screened_out' ? whyView : null;
   const screenerButtons = useCallback((m: StoredMessage) => (
@@ -1226,9 +1402,9 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
   /**
    * One action on `targets`: the optimistic layer shows the result in the same event (rows leave, flags flip), then
    * the batch commits through the store; once the pager re-read the store's projection the layer entries go, and a
-   * chunk the store refused comes back (the notice says which part did not change).
+   * chunk the store refused comes back (the notice says which part did not change). `keepTicks`: they are of other messages (P26.08).
    */
-  const act = (request: ActionRequest, asked: readonly StoredMessage[], quiet = false) => {
+  const act = (request: ActionRequest, asked: readonly StoredMessage[], quiet = false, keepTicks = false) => {
     // a second click before the next message is there names one that already left; the outbox knows only stored messages
     const here = asked.filter((m) => !m.remoteOnly && !layer.get(m.messageId)?.hide);
     // what is there already is not reported as moved there (P22.17)
@@ -1238,10 +1414,9 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     if (request.kind === 'set_read' && open && targets.some((m) => m.messageId === open.messageId)) readDecided.current = opening.turn;
     const token = ++tokens.current;
     const ids = targets.map((m) => m.messageId);
-    // Starred and Sent decide by the message: the mailboxes differ (P22.03)
-    const view = current.kind === 'view' && (current.view === 'starred' || current.view === 'sent') && !searching ? current.view : null;
-    const everywhere = searching ? leavesSearch(request, query, folders) : view === null && leavesList(request, current.kind === 'folder' ? current : null, folders);
-    const leaving = new Set(targets.filter((m) => everywhere || (view !== null && leavesView(request, view, m, folders))).map((m) => m.messageId));
+    // each message by itself: the mailboxes differ (P24.05)
+    const list = current.kind === 'view' ? { view: current.view } : current.kind === 'user-folder' ? { userFolder: current.folderId } : { folders: shownFolders };
+    const leaving = new Set(targets.filter((m) => (searching ? leavesSearch(request, query, m, folders) : leavesShown(request, list, m, folders))).map((m) => m.messageId));
     setLayer((prev) => {
       const next = new Map(prev);
       for (const id of ids) {
@@ -1266,7 +1441,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     // leaves user-owned state alone: the automatic mark-read on open keeps the ticked rows (P11.12)
     if (!quiet) {
       notices.begin(request, new Set(ids).size, folders);
-      startTransition(() => setSelected(new Set()));
+      if (!keepTicks) startTransition(() => setSelected(new Set()));
     }
     const settle = (accountIds: readonly string[], after: () => void) => {
       if (accountIds.length > 0) actions?.onQueued?.(accountIds);
@@ -1286,6 +1461,8 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
       if (!quiet) notices.settled(request, saved);
     }), () => settle([], () => undefined));
   };
+  /** P22.02: which bar has its folder menu open: over the list for ticked messages, else over the open one. */
+  const [moveAt, setMoveAt] = useState<'list' | 'reader' | null>(null);
   /** The open message is a copy: after an undo or a move it takes the flags and folders the store has now. */
   const showStored = (ids: readonly string[]) => {
     if (openId === undefined || !ids.includes(openId)) return;
@@ -1365,10 +1542,108 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     const row = [...(workspaceRoot.current?.querySelectorAll<HTMLElement>('.inbox-row') ?? [])].find((r) => r.dataset.messageId === want.messageId);
     (row ?? (want.orList ? listHeading.current : null))?.focus();
   });
+  /** P26.06: the list on screen when it is Primary or a folder of the user: only from there a move to a folder takes a row. */
+  const placeList = searching || entry !== null ? null : inPrimary ? PRIMARY_PLACE : ownFolder?.folderId ?? null;
+  const senderAliases = useMemo(() => (senders ? (accountId: string) => senders.list(accountId).then((l) => l.addresses.map((a) => a.address)) : undefined), [senders]);
+  // P26.24: the bar over the list and the one of the open message each ask for theirs
+  const stuck = (actions ? [targets(), open && !open.remoteOnly ? [open] : []] : []).filter((of) => of.length > 0
+    && folders.some((f) => f.role === 'sent' && of.some((m) => m.accountId === f.accountId)) && moveTargets(of, folders).length === 0).flat();
+  const moves = useFolderMoves({
+    source: actions && own.movable ? userFolders ?? null : null, store, notices, own: own.list, folders, listed: placeList, version: `${refreshKey ?? ''} ${metaKey}`,
+    lasting: own.lasting, addresses, aliases: senderAliases, stuck,
+    asking: moveAt === null ? null : moveAt === 'list' ? state.items.filter((m) => selected.has(m.messageId)) : open ? [open] : [],
+  });
+  /** A move to a folder of the user, or to Primary: as `act` the rows leave in this event, and everything else follows. */
+  const moveToFolder = (target: string, asked: readonly StoredMessage[], dragged?: { spots: ReadonlyMap<string, MailSpot>; keepTicks: boolean }) => {
+    const targets = moves.taken(asked.filter((m) => !layer.get(m.messageId)?.hide), target, dragged?.spots);
+    if (targets.length === 0) return;
+    const token = ++tokens.current;
+    const ids = new Set(targets.map((m) => m.messageId));
+    const from = lastRow.current !== null && ids.has(lastRow.current) ? lastRow.current : [...ids][0] ?? '';
+    if (leavesPlace(placeList, target)) {
+      setLayer((prev) => {
+        const next = new Map(prev);
+        for (const id of ids) next.set(id, { ...next.get(id), token, hide: true });
+        return next;
+      });
+      rowFocus.current = { messageId: nextOpen(rows.current, from, new Set([...ids, ...[...layer].filter(([, x]) => x.hide).map(([id]) => id)]))?.messageId ?? null, orList: true };
+      if (layout !== 'one' && open && ids.has(open.messageId)) startTransition(() => leave(ids));
+    } else if (moveAt === 'list') rowFocus.current = { messageId: from, orList: true }; // the bar with the button goes
+    moves.begin(target, targets, () => {
+      setMetaKey((n) => n + 1);
+      void pager.refresh().then(() => setLayer((prev) => new Map([...prev].filter(([id, x]) => !(ids.has(id) && x.token === token)))));
+    });
+    startTransition(() => {
+      if (!dragged?.keepTicks) setSelected(new Set());
+      if (layout !== 'one') return;
+      // P26.09: the list is on the screen, whether the message left it or not, and says where it is
+      leave(ids);
+      if (stage === 'reader') {
+        if (entry !== null) entryPlaces.goBack();
+        go('list');
+      }
+      setArrivalFocus((n) => n + 1);
+    });
+  };
+  /** P26.09: a finger rested on a row: it is ticked. */
+  const pressed = (messageId: string): boolean => {
+    const m = state.items.find((x) => x.messageId === messageId);
+    if (!actions || entry !== null || !m || m.remoteOnly) return false;
+    if (!selected.has(messageId)) toggleSelected(m);
+    return true;
+  };
+  /** The entry of the sidebar that is the list on screen: nothing is dropped where it lies. */
+  const openTarget = searching || entry !== null ? null : current.kind === 'view' ? viewTarget(current.view) : current.kind === 'group' ? groupTarget(current.key) : ownTarget(current.folderId);
+  const whyNot = (reason: DropReason): string => (typeof reason === 'object'
+    ? t('mail.actions.notIn', { accounts: new Intl.ListFormat(locale, { type: 'conjunction' }).format(reason.missing.map((id) => labels.get(id) ?? id)) })
+    : reason === 'there' ? t('folders.drag.there') : reason === 'notReceived' ? t('folders.drag.notReceived') : t(`folders.move.off.${reason}`));
+  /** What a drop does: at that time, with the list as it is then. */
+  const dropped = useRef<(target: string, messages: readonly StoredMessage[], spots: ReadonlyMap<string, MailSpot>, keepTicks: boolean) => void>(() => undefined);
+  useEffect(() => {
+    dropped.current = (target, messages, spots, keepTicks) => {
+      const now = new Map(rows.current.map((m) => [m.messageId, m]));
+      const all = messages.map((m) => now.get(m.messageId) ?? m);
+      const own = ownOf(target);
+      if (own !== null) moveToFolder(own, all, { spots, keepTicks });
+      else {
+        const real = dropRequest(target, { messages: all, folders, groups: tree.groups });
+        // a mailbox can lose the folder during the drag: all of them move, or none
+        if (real && real.missing.length === 0) act(real.request, all, false, keepTicks);
+      }
+    };
+  });
+  /** P26.08: a row is pulled: all ticked ones when it is one of them, else it alone. */
+  const dragRow = (messageId: string): DragPlan | null => {
+    const row = state.items.find((m) => m.messageId === messageId);
+    if (!actions || entry !== null || !row || row.remoteOnly) return null;
+    const keepTicks = !selected.has(messageId);
+    const messages = keepTicks ? [row] : state.items.filter((m) => selected.has(m.messageId));
+    let spots: ReadonlyMap<string, MailSpot> = new Map();
+    const judge = () => dropJudge({ messages, folders, groups: tree.groups, spots, listed: placeList, open: openTarget, own: moves.offered, say: whyNot });
+    if (moves.offered) store.call('mailSpots', messages.map((m) => m.messageId)).then((all) => {
+      spots = new Map(Object.entries(all));
+      currentDrag()?.judge(messages, judge());
+    }, () => undefined);
+    return { drag: { kind: 'mail', messages, judge: judge() }, onTarget: (target) => dropped.current(target, messages, spots, keepTicks) };
+  };
+  /** The names of the targets, for the card. */
+  const targetNames: TargetNames = { own: (folderId) => own.list?.find((f) => f.folderId === folderId)?.name, group: (key) => tree.groups.find((g) => g.key === key)?.name };
+  /** The panel ends; what had the focus in it gives it to the list. */
+  const endMove = (how: () => void) => {
+    if (document.activeElement?.closest('.move-question')) rowFocus.current = { messageId: lastRow.current, orList: true };
+    how();
+  };
+  /** What was chosen in the panel, by the turn of its move. */
+  const [keptAnswers] = useState(() => new Map<number, Chosen>());
   /** The ticked rows of the list on screen: the bulk bar acts on them. */
   const bulk = actions && entry === null ? state.items.filter((m) => selected.has(m.messageId)) : [];
   const clearSelection = () => setSelected(new Set());
   const selecting = bulk.length > 0;
+  useLayoutEffect(() => {
+    ticking.current = layout === 'one' && selecting;
+  });
+  // what was to move is gone meanwhile: the menu does not open by itself for the next one
+  if (moveAt !== null && (moveAt === 'list' ? !selecting : open === null)) setMoveAt(null);
   useEffect(() => {
     if (!selecting) return undefined;
     // after every menu, dialog and field: they take their Escape themselves
@@ -1521,10 +1796,14 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
       setArrivalFocus((n) => n + 1);
     };
   });
-  useBack(chosenEntry !== null || listName(current) !== listName(start), () => select(start));
+  useBack(chosenEntry !== null || listName(current) !== listName(PRIMARY), () => {
+    select(PRIMARY);
+    inboxFocus.current = true;
+  });
   useBack(layout === 'one' && stage === 'nav', () => go('list'));
   useBack(drawerOpen, () => setDrawer(false));
   useBack(searchOpen, closeSearch);
+  useBack(layout === 'one' && moves.done !== null, () => endMove(moves.end));
   useBack(selecting, clearSelection);
   useBack(open !== null && (layout !== 'one' || (stage === 'reader' && (!composing || under === 'reader'))), closeReader,
     openId === undefined ? undefined : () => inTurn.current(openId));
@@ -1538,8 +1817,6 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
       tuck();
     }
   });
-  /** P22.02: which bar has its folder menu open: over the list for ticked messages, else over the open one. */
-  const [moveAt, setMoveAt] = useState<'list' | 'reader' | null>(null);
   const moveMenu = (at: 'list' | 'reader') => ({ open: moveAt === at, onOpen: (on: boolean) => setMoveAt(on ? at : null) });
   /** The bar over what a command acts on now, brought on screen: its menu opens there. */
   const barFor = (): 'list' | 'reader' => {
@@ -1563,13 +1840,14 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
       startSearch(q);
     };
   };
+  const openPinned = (folderId: string) => select({ kind: 'user-folder', folderId });
   const handlers: Partial<Record<CommandId, () => void>> = {
     ...(sendFrom ? { 'compose.new': () => newMessage() } : {}),
     ...(search ? { 'search.focus': openSearch } : {}),
     ...(targets().length > 0 && actions ? {
       ...(movedBy({ kind: 'archive' }, targets(), folders).length > 0 ? { 'mail.archive': () => act({ kind: 'archive' }, targets()) } : {}),
       ...(movedBy({ kind: 'trash' }, targets(), folders).length > 0 ? { 'mail.trash': () => act({ kind: 'trash' }, targets()) } : {}),
-      ...(moveTargets(targets(), folders).length > 0 ? { 'mail.move': openMove } : {}),
+      ...(moveTargets(targets(), folders, undefined, moves.ownAddresses).length + moves.offer(targets()).length > 0 ? { 'mail.move': openMove } : {}),
       'mail.star': () => {
         const list = targets();
         act({ kind: 'set_flagged', value: !list.every((m) => m.flags.flagged) }, list);
@@ -1583,7 +1861,8 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     } : {}),
     // the action first: a draft deleted before it may still be in the notice for a moment
     ...(notices.canUndo ? { 'mail.undo': () => notices.undo() }
-      : actions && notices.deleted.length > 0 ? { 'mail.undo': notices.undoDrafts } : {}),
+      : actions && notices.deleted.length > 0 ? { 'mail.undo': notices.undoDrafts }
+        : notices.folder?.phase === 'deleted' ? { 'mail.undo': notices.undoFolder } : {}),
     ...(open && !openIsDraft && panes.reader && !covers && frame !== 'reply' ? {
       'mail.reply': () => answer(open, 'reply'),
       'mail.replyAll': () => answer(open, 'replyAll'),
@@ -1597,7 +1876,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
       'nav.open': () => {
         const m = currentRow();
         if (m && m.messageId === openId && panes.reader && !covers) focusText();
-        else if (m) openMessage(m);
+        else if (m) pressRow(m);
       },
       ...(actions ? { 'mail.select': () => {
         const m = currentRow();
@@ -1612,52 +1891,63 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
       'nav.important': () => select(IMPORTANT),
       'nav.review': () => select({ kind: 'view', view: 'review' }),
     } : {}),
+    // the panel never takes the focus by itself: this is the way to it by keyboard
+    ...(moves.ask ? { 'folders.makePermanent': () => workspaceRoot.current?.querySelector<HTMLElement>('.move-question input[type="radio"]:checked')?.focus() } : {}),
+    ...(own.list ? { 'folders.new': own.commands.add } : {}),
+    'nav.primary': () => select(PRIMARY),
+    ...Object.fromEntries(pins.slice(0, PINNED_COMMANDS.length).map(({ folder }, i) => [PINNED_COMMANDS[i], () => openPinned(folder.folderId)])),
     'nav.all': () => select(ALL_INBOX),
     ...(listsDrafts ? { 'nav.drafts': () => openEntry('drafts') } : {}),
     ...(onSettings ? { 'settings.open': () => leaveTo(onSettings) } : {}),
     ...(active !== null ? { 'filter.allAccounts': () => setFilter(null) } : {}),
   };
+  /** The mailboxes of the open row of provider folders; null = a view, over all of them. */
+  const groupAccounts = group?.members.map((m) => m.accountId).join(' ') ?? null;
   const switchAccount = useCallback((accountId: string) => {
     setFilter(accountId);
     setWhy(null);
-    if (current.kind === 'folder') select(start);
+    if (groupAccounts !== null && !groupAccounts.split(' ').includes(accountId)) select(PRIMARY);
     else if (isSearch) endSearch();
-  }, [current.kind, select, start, isSearch, endSearch]);
+  }, [groupAccounts, select, isSearch, endSearch]);
   const onGesture = (command: CommandId, messageId: string) => {
     const m = state.items.find((x) => x.messageId === messageId);
     if (!m || !actions) return;
     if (command === 'mail.archive') act({ kind: 'archive' }, [m]);
     else if (command === 'mail.toggleRead') act({ kind: 'set_read', value: !m.flags.seen }, [m]);
   };
-  /** An answer is on its way, or its composer is and its field has the focus in a moment (P22.15). */
-  const typingSoon = () => (awaited.current !== null && awaited.current === paneTurn.current) || (composedId !== null && focusComposer.current === composedId);
+  /** An answer is on its way, or its composer is and its field has the focus in a moment (P22.15); or the editor of a folder is (P26.12). */
+  const typingSoon = () => own.opening() || (awaited.current !== null && awaited.current === paneTurn.current) || (composedId !== null && focusComposer.current === composedId);
   const busyAnswer = (mode: ReplyMode) => (answering && !answering.failed && answering.messageId === openId && answering.mode === mode ? { 'aria-busy': true } : {});
   const cmd = useWorkspaceCommands({
-    store, config: commands, handlers, typingSoon, onAccount: switchAccount, onGesture, ...(search ? { onSearch: searchFor } : {}), ...(classification ? {} : { absent: MODEL_COMMANDS }),
+    store, config: commands, handlers, typingSoon, onAccount: switchAccount, onGesture, onPress: pressed, onDrag: dragRow, ...(search ? { onSearch: searchFor } : {}), absent: absentCommands(classification, userFolders !== undefined),
+    folders: (own.list ?? []).map(({ folderId, name, icon }) => ({ folderId, name, icon: folderShape(icon), command: PINNED_COMMANDS[pins.findIndex((p) => p.folder.folderId === folderId)] })), onFolder: openPinned,
     accounts: (accounts ?? []).map((a) => ({ accountId: a.accountId, label: labels.get(a.accountId) ?? a.providerPreset })),
   });
 
   const nobody = accounts !== null && accounts.length === 0;
-  const folder = current.kind === 'folder' ? folders.find((f) => f.accountId === current.accountId && f.folderId === current.folderId) : undefined;
-  const title = entry !== null ? t(ENTRY_TITLE[entry]) : searching ? t('mail.search.results') : searchOpen ? t('mail.search.label') : current.kind === 'view' ? t(VIEW_TITLE[current.view]) : folder?.name ?? '';
+  const title = entry !== null ? t(ENTRY_TITLE[entry]) : searching ? t('mail.search.results') : searchOpen ? t('mail.search.label') : current.kind === 'view' ? t(VIEW_TITLE[current.view]) : ownFolder?.name ?? group?.name ?? '';
   const explains = current.kind === 'view' && (current.view === 'important' || current.view === 'review' || current.view === 'possibly_missed');
-  const inInbox = current.kind === 'folder' ? folder?.role === 'inbox' : current.view === 'all';
+  const inInbox = current.kind === 'view' && (current.view === 'all' || current.view === 'primary');
   /** No mailbox of this inbox gets mail before a sign-in (the notice above asks for it): what is there now is not known. */
-  const signedOut = inInbox && accounts !== null && accounts.filter((a) => current.kind !== 'folder' || a.accountId === current.accountId).every((a) => a.connectionState === 'auth_required');
-  const emptyTitle = signedOut ? t('mail.empty.signedOut') : inInbox ? t('mail.empty.title') : current.kind === 'folder' ? t('mail.workspace.folderEmpty')
+  const signedOut = inInbox && accounts !== null && accounts.every((a) => a.connectionState === 'auth_required');
+  const ownEmpty = current.kind === 'view' ? OWN_EMPTY.find((v) => v === current.view) : undefined;
+  /** The open folder of the user, while some mail was not tested yet: it is never called empty then. */
+  const scanning = ownFolder ? own.scanning(ownFolder) : null;
+  const scanLine = (p: { done: number; total: number }) => t('folders.scanning', { done: p.done.toLocaleString(locale), total: p.total.toLocaleString(locale), count: p.total });
+  const scanText = scanning && scanLine(scanning);
+  const temporaryText = own.temporary ? t('folders.temporary') : null;
+  const emptyTitle = ownFolder ? (scanText !== null ? scanText : ownFolder.filtered ? t('folders.emptyFilter') : t('folders.empty', { folder: ownFolder.name })) : signedOut ? t('mail.empty.signedOut') : inInbox ? t('mail.empty.title') : current.kind !== 'view' ? t('mail.workspace.folderEmpty')
     : current.view === 'important' ? t('mail.unified.importantEmpty')
       : current.view === 'review' ? t('mail.unified.reviewEmpty')
-        : current.view === 'starred' ? t('mail.empty.starred')
-        : current.view === 'sent' ? t('mail.empty.sent')
+        : ownEmpty !== undefined ? t(`mail.empty.${ownEmpty}`)
         : current.view === 'screener' ? t('mail.screener.empty')
           : current.view === 'screened_out' ? t('mail.screener.outEmpty')
             : current.view === 'action_required' ? t('mail.action.requiredEmpty')
               : current.view === 'awaiting_reply' ? t('mail.action.awaitingEmpty')
                 : current.view === 'possibly_missed' ? t('mail.action.missedEmpty')
                   : categoryOf(current.view) !== null ? t('mail.box.categoryEmpty') : t('mail.empty.title');
-  const emptyBody = signedOut ? t('mail.empty.signedOut.body') : inInbox ? t('mail.empty.body') : current.kind === 'view' && current.view === 'starred' ? t('mail.empty.starred.body')
-    : current.kind === 'view' && current.view === 'sent' ? t('mail.empty.sent.body') : null;
-  const emptyIcon = current.kind === 'folder' ? folderIcon(folder?.role ?? null) : current.view === 'starred' ? star : current.view === 'sent' ? send : inbox;
+  const emptyBody = ownFolder ? (scanning ? temporaryText : ownFolder.filtered ? null : t('folders.empty.body')) : signedOut ? t('mail.empty.signedOut.body') : inInbox ? t('mail.empty.body') : ownEmpty !== undefined ? t(`mail.empty.${ownEmpty}.body`) : null;
+  const emptyIcon = ownFolder ? folderShape(ownFolder.icon) : group ? folderIcon(group.role) : (ownEmpty !== undefined && VIEW_ICON[ownEmpty]) || inbox;
   /** The list again, after it could not be read; the button goes with it. */
   const readAgain = () => {
     listHeading.current?.focus();
@@ -1688,19 +1978,47 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
     ...(stepKeys === '' ? [] : [t('mail.reader.emptyHint.move', { keys: stepKeys })]), ...(openKeys === undefined || (entry !== null && !OPENING.includes(entry)) ? [] : [t('mail.reader.emptyHint.open', { open: openKeys })]),
   ].join(', ');
   /** The folder or view whose mail the user wrote: Sent or Drafts, also searched on its own. */
-  const listed = searching ? { accountId: query.accountId, folderId: query.folderId } : current.kind === 'folder' ? current : null;
-  const listedRole = folders.find((f) => f.accountId === listed?.accountId && f.folderId === listed?.folderId)?.role;
+  const listedRole = searching ? folders.find((f) => f.accountId === query.accountId && f.folderId === query.folderId)?.role : group?.role;
   const outgoing = listedRole === 'sent' || listedRole === 'drafts' || (!searching && current.kind === 'view' && current.view === 'sent');
+  /** The mailboxes the filter offers: for provider folders those that have one of them (P24.07). */
+  const filterable = (accounts ?? []).filter((a) => !group || group.members.some((m) => m.accountId === a.accountId));
   /** The place of the open message in the list on screen. */
   const at = open && entry === null ? state.items.findIndex((m) => m.messageId === open.messageId) : -1;
   /** Lists over every mailbox name the mailbox of a row when there are several. */
   const listAccount = (accounts?.length ?? 0) > 1 ? { account } : {};
   const behind = drawerOpen ? { inert: true } : {};
+  /** The page of the user's folder is in the list pane, and its filter stands under the title. */
+  const page = entry === null && !searching && !searchOpen ? ownFolder : null;
+  const editing = page !== null && own.editing;
+  /** Primary while a filter has not seen all mail: how far the last one is. */
+  const primaryScan = inPrimary && scanLasts && entry === null && !searching && !searchOpen ? slowestScan : null;
+  const editFilter = (folder: UserFolderView) => {
+    setSelected(new Set());
+    own.editHere(folder);
+  };
+
+  const questionAt = !moves.done ? null : panes.reader && (frame === null || frame === 'min' || !panes.list) ? 'reader' : 'list';
+  const question = moves.done && (
+    <MoveQuestion key={moves.done.turn} done={moves.done} sheet={layout === 'one'} kept={keptAnswers} closeAfterMs={actions?.noticeMs} onClose={() => endMove(moves.end)} onUndo={() => endMove(() => notices.undo(moves.done?.request))}
+      ask={moves.ask} store={store} version={`${refreshKey ?? ''} ${metaKey}`} onDecide={(answer) => endMove(() => moves.decide(answer))} onFilter={(folderId) => {
+        const folder = own.list?.find((f) => f.folderId === folderId);
+        if (folder) own.commands.filter(folder);
+      }} />
+  );
+
+  /** The bar of ticked rows, whatever it looks like. */
+  const ticked = {
+    targets: bulk, folders, accounts: named, ownAddresses: moves.ownAddresses, move: moveMenu('list'), ownTargets: moves.offer(bulk), onMoveTo: (target: string) => moveToFolder(target, bulk), keysOf: cmd.keysOf,
+    onAction: (r: ActionRequest) => act(r, bulk), onSnooze: handlers['mail.snooze'], reminders: rem.menu('list', bulk),
+  };
+  /** What the sheet of a phone moves. */
+  const sheetFor = moveAt === 'list' ? bulk : open ? [open] : [];
+  const underSheet = layout === 'one' && questionAt === 'reader';
 
   const workspace = (
     <div ref={workspaceRoot} className="workspace mail" data-mail="ready" data-layout={layout} data-stage={stage}
       data-sidebar={panes.sidebar ? 'open' : 'closed'} {...(drawerOpen ? { 'data-drawer': 'open' } : {})}
-      data-selection={entry !== null ? `library:${entry}` : current.kind === 'view' ? `view:${current.view}` : `folder:${current.folderId}`} data-filter={active ?? 'all'}
+      data-selection={entry !== null ? `library:${entry}` : listName(current)} data-filter={active ?? 'all'}
       data-search={searching ? 'active' : 'off'}>
       {drawerOpen ? <div className="drawer-scrim" onClick={() => setDrawer(false)} /> : null}
       {panes.sidebar ? (
@@ -1709,21 +2027,31 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
             if (trapTab(e, e.currentTarget) || e.key !== 'Escape' || e.defaultPrevented) return;
             e.preventDefault();
             setDrawer(false);
+          } } : layout === 'one' ? { onKeyDown: (e: KeyboardEvent<HTMLElement>) => {
+            if (e.key !== 'Escape' || e.defaultPrevented) return;
+            e.preventDefault();
+            go('list');
           } } : {})}>
           <div className="sidebar-head">
             <span className="wordmark" title={t('app.name')}>{t('app.name')}</span>
             <span className="spacer" />
             {layout === 'three' ? toggleSidebar : null}
             {search ? <IconButton icon={searchIcon} data-action="search-open" label={t('mail.search.label')} tooltip="end" {...keysProp('search.focus')} onClick={openSearch} /> : null}
+            {layout === 'one' ? (
+              <>
+                {sendFrom ? <IconButton icon={squarePen} className="btn-primary" data-action="compose" label={t('mail.compose.new')} tooltip="end" onClick={newMessage} /> : null}
+                <IconButton icon={x} data-action="boxes-close" label={t('mail.bar.closeBoxes')} tooltip="end" onClick={() => go('list')} />
+              </>
+            ) : null}
           </div>
-          {sendFrom ? (
+          {sendFrom && layout !== 'one' ? (
             <div className="sidebar-compose">
               <button type="button" className="btn btn-primary btn-block" data-action="compose" onClick={newMessage}><Icon of={squarePen} />{t('mail.compose.new')}</button>
             </div>
           ) : null}
           <div className="sidebar-scroll">
             <Tree tree={tree} selected={entry !== null ? null : current} openEntry={entry} entries={entries} onSelect={select}
-              openAccounts={openAccounts} onToggleAccount={toggleAccount} onEntry={openEntry} />
+              foldersOpen={foldersOpen} onToggleFolders={toggleFolders} folderCommands={own.commands} onEntry={openEntry} />
           </div>
           {onSettings || health ? (
             <div className="sidebar-foot">
@@ -1740,6 +2068,10 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
           ) : null}
         </aside>
       ) : null}
+      {pins.length > 0 && (layout !== 'one' || (panes.list && !searchOpen)) ? (
+        <Strip folders={pins} primaryUnread={tree.views.find((v) => v.view === 'primary')?.count ?? 0} phone={layout === 'one'} behind={drawerOpen || (layout === 'one' && selecting)} onOpen={select} commands={own.commands}
+          current={entry !== null ? null : current.kind === 'user-folder' ? current.folderId : inPrimary ? 'primary' : null} />
+      ) : null}
       {panes.list ? (
         <section className="workspace-pane mail-list" aria-labelledby="workspace-list-title" {...cmd.gestures} {...behind} onKeyDown={(e) => {
           if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && e.target instanceof Element && e.target.matches('.inbox-row') && intoText(e.target)) e.preventDefault();
@@ -1747,21 +2079,21 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
           {bulk.length > 0 ? (
             <header>
               <h1 id="workspace-list-title" className="visually-hidden" tabIndex={-1} ref={listHeading}>{title}</h1>
-              <BulkBar targets={bulk} folders={folders} wide={width >= WIDE_BAR_PX} narrow={layout !== 'one' && width < WIDE_BAR_PX}
-                move={moveMenu('list')} keysOf={cmd.keysOf} onClear={clearSelection} onAction={(r) => act(r, bulk)}
-                onSnooze={handlers['mail.snooze']} reminders={rem.menu('list', bulk)} />
+              {layout === 'one' ? <SelectionHead count={bulk.length} onClear={clearSelection} />
+                : <BulkBar {...ticked} wide={width >= WIDE_BAR_PX} narrow={width < WIDE_BAR_PX} onClear={clearSelection} />}
             </header>
           ) : searchOpen ? <h1 id="workspace-list-title" className="visually-hidden" tabIndex={-1} ref={listHeading}>{title}</h1> : (
           <header className="pane-header">
             {layout === 'two' || (layout === 'three' && collapsed) ? toggleSidebar : null}
+            {page ? <FolderInk folder={page} /> : null}
             <h1 id="workspace-list-title" className="pane-title" tabIndex={-1} ref={listHeading} dir="auto" title={title}>{title}</h1>
             {searching || entry !== null ? null : (
               <span className="pane-kind visually-hidden" data-kind={current.kind}>
-                {current.kind === 'view' ? t('mail.workspace.viewKind') : t('mail.workspace.folderKind', { mailbox: labels.get(current.accountId) ?? '' })}
+                {current.kind === 'view' ? t('mail.workspace.viewKind') : ownFolder ? t('folders.badge') : t('mail.workspace.folderKind', { mailbox: shownFolders.map((m) => labels.get(m.accountId)).join(', ') })}
               </span>
             )}
             <span className="spacer" />
-            {!searching && entry === null && current.kind === 'view' && (accounts?.length ?? 0) > 1 ? (
+            {!searching && entry === null && filterable.length > 1 ? (
               <label className="btn btn-quiet unified-filter">
                 <Icon of={listFilter} />
                 <span className="visually-hidden">{t('mail.unified.accountFilter')}</span>
@@ -1771,10 +2103,11 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
                   setWhy(null);
                 }}>
                   <option value="">{t('mail.unified.allAccounts')}</option>
-                  {(accounts ?? []).map((a) => <option key={a.accountId} value={a.accountId}>{labels.get(a.accountId) ?? a.providerPreset}</option>)}
+                  {filterable.map((a) => <option key={a.accountId} value={a.accountId}>{labels.get(a.accountId) ?? a.providerPreset}</option>)}
                 </select>
               </label>
             ) : null}
+            {page ? <FolderPageMenu folder={page} last={own.list?.length ?? 0} commands={{ ...own.commands, filter: editFilter }} /> : null}
             {!searching && entry === null && windowed ? <ActionWindowFilter view={windowed} days={dateWindow.days} onChange={chooseWindow} /> : null}
             {sendFrom && !panes.sidebar && layout !== 'one' ? (
               <IconButton icon={squarePen} data-action="compose" label={t('mail.compose.new')} tooltip="end" onClick={newMessage} />
@@ -1815,22 +2148,29 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
           {entry === null && state.error && state.items.length > 0 ? (
             <div className="list-notice"><Notice tone="danger" action={<button type="button" className="btn btn-link" data-action="list-retry" onClick={readAgain}>{t('mail.reader.retry')}</button>}>{t('mail.listError.body')}</Notice></div>
           ) : null}
+          {primaryScan ? <p className="folder-scan">{[scanLine(primaryScan), ...(temporaryText === null ? [] : [temporaryText])].join(' · ')}</p> : null}
+          {page ? (
+            <FilterLine key={page.folderId} folder={page} accountName={(id) => named.find((a) => a.accountId === id)?.address} onEdit={() => editFilter(page)} onResume={own.commands.pause && (() => own.commands.pause?.(page))}
+              count={own.count === null ? null : { n: own.count, partial: scanning !== null }} editing={editing} slot={own.slot} turn={own.turn}
+              scan={scanText === null || state.items.length === 0 ? null : [counted(t, 'folders.suggest.count', state.items.length, true), scanText, ...(temporaryText === null ? [] : [temporaryText])].join(' · ')} />
+          ) : null}
           {nobody ? (
             <StateView icon={mail} title={t('mail.empty.accounts')} data={{ 'data-unified': 'no-accounts' }}>{t('mail.empty.accounts.body')}</StateView>
           ) : entry === 'unsent' ? (
             <UnsentList store={store} sends={unsent ?? []} onEdit={openDraft} {...listAccount} />
           ) : entry !== null && entry !== 'drafts' ? rem.list(entry, { ...listAccount, currentId: openId ?? null, onOpen: openMessage }) : entry === 'drafts' ? (
             <DraftList drafts={draftList} currentId={composedId} onOpen={(id) => openDraft(id)} onDelete={(d) => void deleteDraft(d)} {...listAccount} />
-          ) : searchOpen && !searching ? <p className="search-scope">{t('mail.search.scope')}</p> : (
+          ) : searchOpen && !searching ? <p className="search-scope">{t('mail.search.scope')}</p> : editing ? null : (
           <InboxList key={searching ? 'search' : 'list'} state={state} {...(searching ? { start: foundPlace, ...(marks ? { marks } : {}) } : { start: place })} selectedId={open?.messageId ?? null} onLoadMore={loadMore} {...(onVisible ? { onVisible: showRows } : {})}
-            onOpen={openMessage} outgoing={outgoing}
-            {...((searching || (current.kind === 'view' && active === null)) && (accounts?.length ?? 0) > 1 ? { account } : {})}
-            showImportance={classification && !searching && current.kind === 'view' && (current.view === 'review' || current.view === 'all' || windowed !== null)}
+            onOpen={pressRow} outgoing={outgoing} {...(page ? { folderNames } : {})} {...(inPrimary && !searching ? { folderTags } : {})}
+            {...((searching ? (accounts?.length ?? 0) > 1 : active === null && filterable.length > 1) ? { account } : {})}
+            showImportance={classification && !searching && current.kind === 'view' && (inInbox || current.view === 'review' || windowed !== null)}
             {...(searching && found && found.server.length > 0 ? { rowBadge: fromServer } : {})}
             {...(actions ? { selection: { selected, onToggle: toggleSelected } } : {})}
             onRetry={readAgain}
             empty={searching ? <NothingFound fields={searched.fields} onRemoveFilters={removeFilters} />
-              : <StateView icon={emptyIcon} title={emptyTitle} className="inbox-empty" data={{ 'data-inbox': 'empty' }}>{emptyBody}</StateView>}
+              : <StateView icon={emptyIcon} title={emptyTitle} className={page ? 'inbox-empty folder-empty' : 'inbox-empty'} data={{ 'data-inbox': scanning ? 'scanning' : 'empty', ...(page ? { 'data-ink': String(page.color) } : {}) }}
+                {...(page && !page.filtered && page.editable && !scanning ? { action: <button type="button" className="btn btn-primary" data-action="add-filter" onClick={() => editFilter(page)}>{t('folders.filter.add')}</button>, foot: t('folders.lives') } : {})}>{emptyBody}</StateView>}
             {...(explains && !searching && current.kind === 'view' ? { rowAside: whyButton }
               : !searching && screenerView && screener ? { rowAside: screenerButtons }
                 : !searching && actionView ? { rowAside: correctButton } : {})} />
@@ -1840,13 +2180,14 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
               {t('mail.search.junkTrash')}
             </button>
           ) : null}
-          {layout === 'one' ? (
-            <nav className="list-bar" aria-label={t('mail.bar.label')}>
+          {questionAt === 'list' ? question : null}
+          {layout !== 'one' ? null : selecting ? <SelectionBar {...ticked} /> : (
+            <nav className="list-bar" inert={questionAt === 'list'} aria-label={t('mail.bar.label')}>
               <button type="button" className="btn btn-quiet" data-action="boxes" onClick={() => go('nav')}><Icon of={menu} />{t('mail.bar.boxes')}</button>
               {search ? <button type="button" className="btn btn-quiet" data-action="search-open" onClick={openSearch}><Icon of={searchIcon} />{t('mail.bar.search')}</button> : null}
               {sendFrom ? <button type="button" className="btn btn-primary" data-action="compose" onClick={newMessage}><Icon of={squarePen} />{t('mail.compose.new')}</button> : null}
             </nav>
-          ) : null}
+          )}
         </section>
       ) : null}
       {panes.reader ? (
@@ -1854,7 +2195,7 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
           <div className="reader-behind" inert={covers}>
           {open ? (
             <ActionBar message={open} size={layout === 'one' ? 'phone' : width >= FULL_BAR_PX ? 'full' : 'short'} folders={folders}
-              onAction={actions && !open.remoteOnly ? (r) => act(r, [open]) : undefined} move={moveMenu('reader')}
+              onAction={actions && !open.remoteOnly ? (r) => act(r, [open]) : undefined} move={moveMenu('reader')} ownTargets={moves.offer([open])} onMoveTo={(target) => moveToFolder(target, [open])} accounts={named} ownAddresses={moves.ownAddresses}
               reminders={rem.menu('reader', [open])} tools={tools} keysOf={cmd.keysOf} onBack={goBack}
               onPrevious={at > 0 ? () => step(-1) : null} onNext={entry === null && at < state.items.length - 1 ? () => step(1) : null}>
               {layout === 'one' ? <h2 id="workspace-reader-back" className="visually-hidden" tabIndex={-1} ref={readerHeading} dir="auto">{title}</h2> : null}
@@ -1877,19 +2218,19 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
               </div>
               {answering?.failed && answering.messageId === open.messageId ? <div className="reader-answer" data-answer="failed"><Notice tone="danger">{t('mail.search.remoteUnread')}</Notice></div> : null}
               {frame === 'reply' ? null : openIsDraft ? (
-                <div className="reply-actions" data-draft={ownDraft ? 'own' : ownDrafts.length > 0 ? 'several' : 'elsewhere'}>
+                <div className="reply-actions" inert={underSheet} data-draft={ownDraft ? 'own' : ownDrafts.length > 0 ? 'several' : 'elsewhere'}>
                   <p>{t(ownDraft ? 'mail.drafts.openOwn' : ownDrafts.length > 0 ? 'mail.drafts.openSeveral' : 'mail.drafts.openElsewhere')}</p>
                   {ownDraft ? <button type="button" className="btn btn-primary" data-action="continue-draft" onClick={() => openDraft(ownDraft.draftId)}><Icon of={squarePen} />{t('mail.drafts.continue')}</button> : null}
                   {ownDrafts.length > 1 && listsDrafts ? <button type="button" className="btn btn-primary" data-action="open-drafts" onClick={() => openEntry('drafts')}><Icon of={filePen} />{t('mail.drafts.title')}</button> : null}
                 </div>
-              ) : <div className="reply-actions" role="group" aria-label={t('mail.compose.reply')}>
+              ) : <div className="reply-actions" role="group" inert={underSheet} aria-label={t('mail.compose.reply')}>
                 <button type="button" className="btn btn-primary" data-action="reply" {...busyAnswer('reply')} onClick={() => answer(open, 'reply')}><Icon of={reply} />{t('mail.compose.reply')}</button>
                 <button type="button" className="btn btn-secondary" data-action="reply-all" {...busyAnswer('replyAll')} onClick={() => answer(open, 'replyAll')}><Icon of={replyAll} />{t('mail.compose.replyAll')}</button>
                 <button type="button" className="btn btn-secondary" data-action="forward" {...busyAnswer('forward')} onClick={() => answer(open, 'forward')}><Icon of={forward} />{t('mail.compose.forward')}</button>
               </div>}
             </>
           ) : (
-            <StateView icon={mail} title={t('mail.reader.none')}>{emptyHint === '' ? null : emptyHint}</StateView>
+            <StateView icon={mail} title={selecting ? t('mail.reader.selected', { count: bulk.length }) : t('mail.reader.none')}>{selecting || emptyHint === '' ? null : emptyHint}</StateView>
           )}
           </div>
           {composing && composeFrom ? (
@@ -1908,11 +2249,18 @@ export function MailWorkspace({ store, bodySource, classification, kick, onVisib
                 if (reminders) rem.refresh();
               }} />
           ) : null}
+          {questionAt === 'reader' ? question : null}
         </section>
       ) : null}
       {hostNotices ? null : <Notices notices={notices} closeAfterMs={actions?.noticeMs} onScheduled={() => showList('scheduled')} onDraft={(id) => openDraft(id)} />}
       {cmd.overlay}
+      {layout === 'one' && moveAt !== null ? (
+        <MoveSheet messages={sheetFor} folders={moveTargets(sheetFor, folders, { accounts: named, roles: roleNames(t) }, moves.ownAddresses)} ownTargets={moves.offer(sheetFor)} onMoveTo={(target) => moveToFolder(target, sheetFor)}
+          accounts={named} onMove={(to) => act({ kind: 'move', targets: to.targets }, sheetFor)} notIn={(ids) => whyNot({ missing: ids })} onClose={() => setMoveAt(null)} />
+      ) : null}
+      <DragCard names={targetNames} />
       {rem.dialog}
+      {own.dialog}
     </div>
   );
   const placed = <EntryPlaceContext value={entryPlaces}>{workspace}</EntryPlaceContext>;

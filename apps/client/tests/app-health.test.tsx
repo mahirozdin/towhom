@@ -8,11 +8,12 @@
 //   * a mailbox added after the start has its own state in the panel;
 //   * looking at the details only reads the storage status, it never asks the browser for persistent storage.
 import { act } from 'react';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ACC, ACC2, cleanUpApps, mailbox, openApp, type Mail, type Net, type SignInOptions } from './app-support';
 import { folder } from './store-support';
 
 cleanUpApps();
+afterEach(() => void vi.restoreAllMocks());
 
 const TIMEOUT = 30_000;
 const mail = (id: string, minute: number, folders = ['f-inbox']): Mail => ({
@@ -27,6 +28,7 @@ async function start(o: SignInOptions = {}) {
   const net: Net = { online: true, accounts: [ACC] };
   mailbox(net, ACC, { folders: [folder('f-inbox', 'INBOX', 'inbox'), folder('f-archive', 'Arşiv', 'archive')], mails: [mail('m-a', 30), mail('m-b', 20)] });
   const app = await openApp(net, o);
+  const q = (selector: string) => app.el.querySelector<HTMLButtonElement>(selector);
   const has = (selector: string) => app.el.querySelector(selector) !== null;
   const shown = async (selector: string, there = true) => {
     await app.until(() => has(selector) === there);
@@ -44,7 +46,7 @@ async function start(o: SignInOptions = {}) {
   await shown('.tree-item[data-view="all"]');
   await app.press('.tree-item[data-view="all"]');
   await shown(row('m-a'));
-  return Object.assign(app, { has, shown, text, go, archive });
+  return Object.assign(app, { q, has, shown, text, go, archive });
 }
 
 describe('sync health in the shipped app (P21.02c)', () => {
@@ -128,5 +130,92 @@ describe('sync health in the shipped app (P21.02c)', () => {
     expect(app.text('.sync-health-storage')).toContain('of 2 MB available');
     expect(app.has('.sync-health-eviction')).toBe(true);
     expect(requestPersistentStorage).not.toHaveBeenCalled();
+  }, TIMEOUT);
+});
+
+describe('"Retry now" is the same as a connection that came back (P26.21)', () => {
+  const RETRY = '[data-action="sync-retry"]';
+  const LATE = { status: 503, headers: { 'Retry-After': '120' } };
+
+  /** Two mailboxes; the access token has run out without a connection, and the pause before the next refresh is long. */
+  async function cut(o: { refused?: boolean } = {}) {
+    const real = Date.now.bind(Date);
+    let ahead = 0;
+    vi.spyOn(Date, 'now').mockImplementation(() => real() + ahead);
+    const app = await start();
+    mailbox(app.net, ACC2, { folders: [folder('g-inbox', 'INBOX', 'inbox')], mails: [mail('n-a', 10, ['g-inbox'])] });
+    app.net.accounts = [ACC, ACC2];
+    await app.go(true);
+    await app.shown(row('n-a'));
+    await app.shown(level('ok'));
+    let asked = 0;
+    const wire = { up: false, get asked() { return asked; } };
+    app.net.refresh = () => {
+      asked++;
+      if (wire.up) return new Response('{}', { status: 200 });
+      return o.refused ? new Response(JSON.stringify({ error: { code: 'provider_unavailable', message: 'x', retryable: true, request_id: 'r' } }), LATE) : null;
+    };
+    ahead = 700_000;
+    for (let i = 1; i <= (o.refused ? 1 : 7); i++) {
+      await app.go(false);
+      await app.until(() => asked >= i);
+      await app.settle();
+    }
+    await app.shown(level('offline'));
+    await app.until(() => app.q(RETRY)?.disabled === false);
+    return { app, wire };
+  }
+  const changes = (paths: readonly { path: string }[], account: string) => paths.filter((s) => s.path.startsWith(`/v1/accounts/${account}/changes`)).length;
+
+  it('8: no `online` event, one press: the session is renewed, and every mailbox, the accounts and the folders are asked', async () => {
+    const { app, wire } = await cut();
+    Object.assign(wire, { up: true });
+    app.net.online = true;
+    const before = app.seen.length;
+    const refreshes = wire.asked;
+    const at = performance.now();
+    await app.press(RETRY);
+    await app.until(() => changes(app.seen.slice(before), ACC) > 0 && changes(app.seen.slice(before), ACC2) > 0);
+    expect(performance.now() - at).toBeLessThan(5000); // the pause alone is 16 s at least
+    const asked = app.seen.slice(before);
+    expect([changes(asked, ACC) > 0, changes(asked, ACC2) > 0, asked.some((s) => s.path === '/v1/accounts')]).toEqual([true, true, true]);
+    expect(wire.asked - refreshes).toBe(1);
+    await app.shown(level('ok'));
+  }, TIMEOUT);
+
+  it('9: a pause the server asked for is respected, and the notice stays', async () => {
+    const { app, wire } = await cut({ refused: true });
+    Object.assign(wire, { up: true });
+    app.net.online = true;
+    const [before, refreshes] = [app.seen.length, wire.asked];
+    await app.press(RETRY);
+    await app.settle();
+    await app.until(() => app.q(RETRY)?.disabled === false);
+    expect([app.seen.slice(before), wire.asked - refreshes, app.has(RETRY)]).toEqual([[], 0, true]);
+  }, TIMEOUT);
+
+  it('10: two quick presses are one run, and the button says that it runs', async () => {
+    const { app, wire } = await cut();
+    Object.assign(wire, { up: true });
+    app.net.online = true;
+    const before = app.seen.length;
+    const refreshes = wire.asked;
+    let go: () => void = () => undefined;
+    const gate = new Promise<void>((res) => { go = res; });
+    app.net.routes?.unshift({ method: 'GET', path: '/v1/accounts', answer: async () => {
+      await gate;
+      return new Response('{}', { status: 503 });
+    } });
+    await act(async () => {
+      app.q(RETRY)?.click();
+      app.q(RETRY)?.click();
+    });
+    expect([app.q(RETRY)?.disabled ?? true, app.text(RETRY) ?? 'Syncing…']).toEqual([true, expect.stringContaining('…')]);
+    await app.until(() => changes(app.seen.slice(before), ACC) > 0);
+    go();
+    await app.shown(level('ok'));
+    await app.settle();
+    expect(changes(app.seen.slice(before), ACC)).toBeLessThanOrEqual(2);
+    expect(wire.asked - refreshes).toBe(1);
   }, TIMEOUT);
 });

@@ -167,14 +167,19 @@ export class FakeBackend implements SyncApi, OutboxApi {
         // JMAP sets exactly the folders a move names; IMAP takes the destination (P20.26)
         const also = this.account.protocol === 'jmap' ? (body.also_folder_ids ?? []).filter((f) => this.folders.has(f)) : [];
         target = [body.target_folder_id, ...also];
+        // Gmail's folders are labels: a move adds one and leaves the inbox; only Trash and Spam take the others along (ADR-0031)
+        const alone = [...roleOf('trash'), ...roleOf('junk')];
+        if (['gmail', 'google_workspace'].includes(this.account.provider_preset) && roleOf('all').length > 0 && !alone.includes(body.target_folder_id)) {
+          const left = new Set([...roleOf('inbox'), ...alone, ...(body.from_folder_id === undefined ? [] : [body.from_folder_id])]);
+          target = [...new Set([...m.folder_ids.filter((f) => !left.has(f)), ...roleOf('all'), body.target_folder_id])];
+        }
       }
       if (body.action === 'trash') target = roleOf('trash').slice(0, 1);
       if (body.action === 'archive') {
-        const inbox = new Set(roleOf('inbox'));
-        const trash = new Set(roleOf('trash'));
-        target = m.folder_ids.filter((f) => !inbox.has(f) && !trash.has(f));
+        // with an archive folder the message is moved there, out of every other one (both adapters, P24.05)
+        const out = new Set([...roleOf('inbox'), ...roleOf('trash')]);
         const arch = roleOf('archive')[0];
-        if (arch !== undefined && !target.includes(arch)) target.push(arch);
+        target = arch !== undefined ? [arch] : m.folder_ids.filter((f) => !out.has(f));
       }
       if (target !== null && [...target].sort().join() !== [...m.folder_ids].sort().join()) this.move(id, target);
     }

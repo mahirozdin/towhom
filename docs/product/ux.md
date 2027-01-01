@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-28 — P22.47, P22.46, P22.44, P22.43, P22.41, P22.40, P22.38, P23.06, P22.37, P22.36, P22.35, P22.34, P22.33, P22.32, P22.31, P22.30, P22.22, P20.26, P22.21, P22.20, P22.19, P22.18, P22.17, P22.16, P22.15, P22.13, P22.12, P22.10, P20.25, P22.08, P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
+> Last updated: 2026-12-31 — P26.21, P26.20, P26.18, P26.17, P26.16, P26.15, P26.14, P26.13, P26.12, P24.09, P26.09, P26.08, P26.07, P26.06, P26.04, P26.03, P26.02, P25.09, P25.08, P25.07, P24.08, P24.07, P24.06, P24.05, P24.04, P24.02, P24.00, P22.47, P22.46, P22.44, P22.43, P22.41, P22.40, P22.38, P23.06, P22.37, P22.36, P22.35, P22.34, P22.33, P22.32, P22.31, P22.30, P22.22, P20.26, P22.21, P22.20, P22.19, P22.18, P22.17, P22.16, P22.15, P22.13, P22.12, P22.10, P20.25, P22.08, P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P20.24, P21.14, P21.13, P20.23, P20.21, P20.18, P21.12, P21.10, P21.11, P21.09, P21.03, P21.08
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -35,7 +35,8 @@ paint, also offline ([client architecture](../architecture/client.md#appearance)
 **Icons and controls (P22.01):** `src/design/Icon.tsx` draws the Lucide icons, kept as path data in `src/design/icons/`.
 `src/design/controls/` holds what needs behaviour: icon button with tooltip, menu, menu with a search field, dialog, field,
 date and time, switch, notice, badge, avatar, account dot and skeleton. Plain buttons, inputs and checkboxes are native
-elements with the classes of `src/design/css/base.ts`. While a menu or dialog is open no workspace shortcut runs. Every
+elements with the classes of `src/design/css/base.ts`. While a menu or dialog is open no workspace shortcut runs. A menu
+opens on its side of the button, on the other one when it fits only there or has more room there, and scrolls in itself when neither side holds it (P26.17); on a phone it is a sheet. Every
 control in every state is on the page `apps/client/e2e/harness/controls.html` (axe in `a11y.spec.ts`, look in
 `controls-visual.spec.ts`). The screens use them as P22 redraws them.
 
@@ -105,7 +106,7 @@ goes to step 3 with an empty form while the first one keeps syncing; Back there 
 recipients"** (P22.36), as in Settings: empty, because the server knows no name of the member, and never required. A typed name stays over the
 other pages and is saved at the latest by "Continue to your inbox", which waits at most 3 s [PROPOSED] for it and goes on after a refusal too. **What the server lacks is
 not mentioned (P21.11, [ADR-0030](../adr/0030-start-view-without-decision-model.md)):** only with the `classification`
-flag step 4 links to the introduction (Important, All Inbox, categories, VIP, visible pending classification), only with `ai` to the AI page (BYOK pointer, the plan's trial,
+flag step 4 links to the introduction (Primary as the start, Important, All Inbox, categories, VIP, visible pending classification), only with `ai` to the AI page (BYOK pointer, the plan's trial,
 consent only on an explicit click). Locked by
 `apps/client/tests/onboarding.test.ts` and `onboarding-ui.test.tsx` (journeys against a fake API). **What happened is said where the
 user looks (P22.19):** the reason of a refusal stands in the panel of the password, directly above it; an empty or wrong field takes the focus and
@@ -150,10 +151,11 @@ changes carry the user's classification; [classification in sync](../architectur
 
 **A server without a decision model or AI (P21.11, [ADR-0030](../adr/0030-start-view-without-decision-model.md)):** the
 app follows the server's `features` ([REST](../api/rest.md#endpoint-map)); a missing or unknown flag means "not offered".
-Without `classification` the start and fallback view is All Inbox, and there is no Important, Needs review, action view
+The start and fallback view is Primary on every server, with and without `classification` (P26.02: [folders](folders.md), which also owns filters, pins
+and the question after a move). Without `classification` there is no Important, Needs review, action view
 (UX-08) or Smart box, no such command or shortcut row, no row label and no "Why important?", also when an earlier model
 left results on the device. Custom boxes (UX-07) from before can only be deleted (`features/boxes/RemainingBoxes.tsx`);
-the section is absent when there is none. Settings (UX-12) says once that automatic sorting is off. Without `ai` Settings
+the section is absent when there is none. Settings (UX-12) says once that automatic sorting is off and that new mail is in Primary and in the user's folders. Without `ai` Settings
 says that the server does not offer AI and shows only what the user can take back: a recorded consent and stored keys.
 The plan panel has no row, and agent access no scope, for what is not offered. With a flag the documented screens are
 back without a new client. Locked by `apps/client/tests/app-without-model.test.tsx` and an axe and keyboard case in
@@ -167,14 +169,14 @@ order). Details: [smart boxes](smart-boxes.md#smart-boxes-ui-p1005-ux-07-e10).
 
 **UX-06 in code (P12.03):** `apps/client/src/features/commands/` wired into the mail workspace (`commands` prop with
 the PlatformAdapter's `devicePlatform()`). The palette (Mod+K; every command has its own control on the screen too) lists only the commands
-available now (those of the key table below, Important / All Inbox, one "Show only <mailbox>" per mailbox, all
+available now (those of the key table below, Primary / Important / All Inbox, one "Show only <mailbox>" per mailbox, all
 mailboxes) and matches without case or accents, Turkish i forms folded, the other language's label as a
 keyword. Mod = Cmd on macOS/iOS (also in a browser there), Ctrl elsewhere; letters come from the physical key (Turkish layouts, Alt on macOS);
 single-key shortcuts never fire in a text field or during IME composition, and no shortcut fires while a modal
 dialog (e.g. the Snooze / Follow up picker, the app lock) is open, so its focus trap keeps every key. Remaps are stored on the device
 (`commands.shortcuts`, differences only) and refused when another command holds the chord, when the browser keeps it
 (web: tabs, windows, reload, zoom, find, devtools) or when the OS / editing / focus keys keep it (every surface); the
-palette always keeps a shortcut. Touch/pen swipes on a row archive (towards the start) or toggle read (towards the
+palette always keeps a shortcut. What a pointer does on a row is decided in one place (`gestures.ts`): a click, a swipe, with a finger a [long press](#phone) (P26.09), or with a mouse a [drag](#screens-and-acceptance-criteria) (P26.08). Touch/pen swipes on a row archive (towards the start) or toggle read (towards the
 end), mirrored in RTL, also from the avatar on (P22.20; `e2e/phone.spec.ts` with a real browser's touch events); each also has a shortcut (one per direction of read / unread), a palette entry and an action-bar
 button. Locked by `apps/client/tests/commands.test.ts` and `apps/client/tests/commands-ui.test.tsx`.
 
@@ -194,8 +196,12 @@ button. Locked by `apps/client/tests/commands.test.ts` and `apps/client/tests/co
 | Snooze | `B` |
 | Send, in the composer | `Mod+Enter` |
 | Commands / shortcut list | `Mod+K` / `?` |
+| Primary (P26.02) | `1`, unless the user gave that key to another command |
+| The first to the eighth pinned folder (P26.03) | `2` to `9`, the same; nothing without such a folder. "Go to {folder}" in the palette is there for every folder |
 | Needs review (a server that sorts mail) | `Shift+R` |
 | Open settings (P22.02) | `Mod+,`; none in a browser on a Mac, which keeps it |
+| Make this move permanent (P26.07) | none, in the palette while the panel after a move asks; it puts the focus on the chosen answer |
+| New folder (P26.12) | none, in the palette; what "+" beside "Folders" does. Not there on a server without folders |
 | All Inbox, Drafts, Important, all mailboxes | none, in the palette |
 
 - **Layouts.** A symbol is the character typed, without the Shift, AltGr or Option that typed it, so on Turkish Q `/`
@@ -215,12 +221,17 @@ button. Locked by `apps/client/tests/commands.test.ts` and `apps/client/tests/co
   In Drafts they go to a row and `O` opens it. In Scheduled and Not sent they go to a row; there is nothing to open, so the hint
   of the empty reader does not name `O`.
 - **Writing.** The composer opens with the focus in it (an answer: in the text), so the next letter is text; an answer opens at
-  once, also while its original is still being read ([below](#compose)). Until its field has the focus no single key is a command (P22.15). No key
+  once, also while its original is still being read ([below](#compose)). Until its field has the focus no single key is a command (P22.15); the same from "+" beside "Folders" to the name field (P26.12). No key
   changes a message that the composer covers ([Compose](#compose) says what each key does beside one). `Mod+Enter` is the Send button, with its review and undo, and does nothing elsewhere.
 - Keys also work while the focus is in the message text (`ReaderFrame.tsx` hands them to the app).
 - **Move (P22.02):** `V`, the palette or the button of the action bar open one menu (`features/mail/MoveMenu.tsx`) with the
   folders these messages can go to, by role and then by name; typing narrows it without case and accents, `Enter` takes the
-  first. It acts on the ticked messages, else on the open one. Snoozed mail leaves the selection and comes back unticked (P22.44). Messages of two mailboxes have no Move.
+  first. It acts on the ticked messages, else on the open one. Snoozed mail leaves the selection and comes back unticked (P22.44).
+  For messages of several mailboxes the menu has one row per folder of the same name (P24.04, [below](#mail-actions-and-undo)).
+  Once the user has [folders](folders.md), they stand first, under "Folders", and the provider's under "Moves in your account" (P26.06); a provider folder with the name of one of them names its mailbox. Primary stands over them for a
+  message that lies in a folder. What cannot be chosen is dim and says why; beside a dim Primary stands "Move to inbox", a real move. A draft and mail that is only in Sent have no folder there.
+  Drafts is a target only when all chosen messages are drafts, and Sent only when the user wrote them all (From is an own address or alias, none is a draft); a mixed selection has neither, over one mailbox or several (P26.18). The menu is as high as the room under its button, at most
+  32rem [PROPOSED]; with more folders than that they scroll under the field, with a scroll bar that is always there. Firefox shows it as the system does.
 - **Palette (P22.02):** the commands stand in the groups "On the open message", "Go to" and "Other", the group with the best
   match first. A text that matches none is offered as a search of the mail. The shortcut list has the groups "Navigation",
   "Writing" and "Message".
@@ -324,8 +335,8 @@ and no section is on two pages. "Sign out" is at the end of the menu.
   (sign out here, sign in there; each server keeps its own local data, ADR-0002); that automatic sorting is off, where it is; the
   P15.06 plan panel with the mailbox count.
 
-**Default sender (P22.07,** `apps/client/src/composer/sendFrom.ts`**):** a new message starts from the mailbox of the folder on
-screen, else of the account filter, else the default chosen in Settings (`compose.default_account`, a setting of this device;
+**Default sender (P22.07,** `apps/client/src/composer/sendFrom.ts`**):** a new message starts from the mailbox of the account
+filter, else of the provider folder on screen when only one mailbox has it (P24.07), else the default chosen in Settings (`compose.default_account`, a setting of this device;
 "The account used last" = none), else of the open message, else the one that sent last, else the first. A default whose mailbox
 is gone counts as none.
 
@@ -500,35 +511,90 @@ message leaves only that view and stays in Important. Semantics: [smart boxes �
 
 **UX-02 and the layouts in code (P11.02):** `apps/client/src/features/mail/MailWorkspace.tsx` with the sidebar
 `MailboxTree.tsx` ([client](../architecture/client.md#client-rules)). The tree (P22.03) starts with the boxes over every mailbox:
-Not sent (while there is one), **All Inbox**, **Starred**, Snoozed, Drafts, **Sent**, Scheduled, Follow-ups (while there is
-one) and the Screener's; **Focus** follows with the views of a decision model, then Smart and Library. What ToWhom computes is
-marked "View" for screen readers, with the note that it never changes mail at the provider. Under **Accounts** each active
-mailbox is a button with its colour, address and state that opens the provider's folders
-(system roles first: inbox, starred, important, drafts, sent, archive, all mail, spam,
-trash; then the rest by name), each a "Provider folder" — a Gmail folder called "Important" stays a folder. The first
-mailbox is open at the start; the user's choice is kept on the device, and a closed mailbox shows its unread mail. Counts of
-mail are unread messages, counts of the other lists their entries; Starred and Sent have none. Starred holds flagged mail of
+Not sent (while there is one), **Primary** (the start view), **All Inbox**, **Starred**, Snoozed, Drafts, **Sent**, Scheduled, Follow-ups (while there is
+one), **Archive**, **Spam**, **Trash** (P24.06) and the Screener's; **Focus** follows with the views of a decision model, then Smart and Library. What ToWhom computes is
+marked "View" for screen readers, with the note that it never changes mail at the provider. **Folders in your accounts** (P24.07) holds the
+provider folders that no box shows: the provider's Drafts ("Drafts in your accounts"), Important, All Mail, then the others by name, each a
+"Provider folder" — a Gmail folder called "Important" stays a folder. Folders of the same role or path in several mailboxes are one row
+([merge key](../development/folders/p24-shared-boxes.md#merge-key)) with the sum of their unread mail; with several mailboxes its title, and a tooltip for the
+keyboard focus, say in which it is. The heading folds the list; the choice is kept on the device, and without an entry the section is
+absent. An open row stays while one of its folders is left, else Primary opens.
+**Folders** (P25.07, only on a server that keeps them) stand before those: the user's own, in the user's order, each with its icon in its colour, the name and the number of unread messages. Their hidden
+badge says "Folder", so a provider folder of the same name is told apart. "+" opens the filter editor for a new folder; it opens at once when it was made, and the focus goes to its heading.
+The "…" of a row (on hover, on focus, always without a hover and on a phone) has Edit filter (or Add filter), Pause filter (or Resume), Rename, Icon and color, Changes, Move earlier, Move later and Delete folder with the line "Your messages are not deleted". A deletion asks with the number of messages, and
+its notice has Undo (`Z` too). A name that cannot be one is refused in the dialog; what the server refuses later is taken back with a notice that says why. While mail is still being read or
+tested, the number says "at least" in the tooltip and to screen readers, and an empty folder says how far the scan is instead of being called empty. When another device deletes the open
+folder, the start view opens. The list works like All Inbox; archive keeps a row in it, Spam and Trash take it out. Meaning and texts: [folders](folders.md); code: `apps/client/src/features/folders/`; tests:
+`apps/client/tests/{app-folder-sidebar,folder-list-ui,folder-suggest}.test.ts*`. **The filter editor** (P25.08) is a dialog of two columns: name, look, suggestions from the name (a company whose mail is here, compared without accents, P26.20; the subject; or no filter), the filter as one
+sentence and as cards; beside it the number of messages after saving and now, what comes in and goes out with the reason in words and a sign, and "Don't let in" for a sender. Under 960 px it is one column, on a phone the whole screen with the count over one
+button; every condition has its own bin, all in one column, and a group "Remove this group" as a text at its lower end. A value goes on in the next line only after "@", "." or "-", and "or" stays beside the value after it (P26.17). Nothing is written before Save, whose button says how many come in and go out ("at least" until all mail was seen). A value in the filter and under "Except" is refused at both. Save first takes what the open fields still hold; what cannot be a value stops it in every
+frame: each such field has its reason, the first one the focus, and both lie between head and foot, also over the keyboard of a phone (P26.13). `Esc` with changes asks, a text that is no value yet counts as one. A new folder opens in its name, an existing one at its filter: at a
+question, else in the empty field, else on "+ or", which opens no keyboard; a filter that cannot be edited here at the title. When another device
+changed the same condition, both versions stand there with a button each; an edit that waits for this answer is announced in the filter line of the folder's page. Code: `apps/client/src/features/folders/FilterEditor.tsx`; tests:
+`apps/client/tests/{app-filter-editor,filter-draft,filter-sentence,folder-preview}.test.ts*`, `apps/client/e2e/folders.spec.ts`. **The page of a folder** (P25.09): icon and name, the "…" of its row, and under them the filter as one line that is one
+button: it begins with the field, has three lines at most at every width and text size, leaves out whole values, groups and conditions with their number, and has the whole sentence as tooltip and for screen readers (P26.16). It turns into the editor in the same place, with what saving would do where the list was, as rows of the same height; "Widen" takes the unsaved filter into the dialog and "Shrink" back. There the values stand under their field, the readable sentence is for screen readers only, and
+the foot has Cancel and Save in one row ("Pause filter" is in the menu of the folder and in the large form). The conditions take at most 55 % of the pane and scroll by themselves, so that three matches are whole in view at 900 px; in a window under 700 px the pane scrolls as a
+whole, with the foot in view (P26.17). On a phone the line also says the number of messages and its scope, and opens the whole screen. Going to another list with unsaved changes asks. Paused, a change that waits and a filter of a newer app take the line's place; the scanned part stands below it. A row says "Also in" with
+the first other folder (16 characters) and "and n more", or "Moved by hand"; the text of the message stands beside it with at least 6rem or not at all (P26.16). **Changes** lists what was done to the folder on any device, 50 a page, each with Undo; the focus stays on the row, what the undo did is said once. Undo of "Folder created" is the question of a deletion. Tests:
+`apps/client/tests/{app-folder-page.test.tsx,folder-changes.test.ts}`. At the end **Accounts** has one row per active mailbox: colour, address and
+the state of its connection in words, for the eye only when it is not connected. It has no folders and no number, and opens the details of the sync.
+While more is below, a line and a shade lie over the lower edge of the tree. Counts of
+mail are unread messages, counts of the other lists their entries; Starred and Sent have none. Above 99 a count reads "99+", and screen readers
+get the exact number. Archive, Spam and Trash hold the mail of every active mailbox by the role of its folder (on Gmail, Archive is All Mail without
+inbox, Sent, Drafts, Spam and Trash); their rows are always there, their counts ignore the account filter, and none of them is an inbox for notifications
+(`apps/client/tests/app-shared-boxes.test.tsx`). Starred holds flagged mail of
 every folder except Spam and Trash, Sent what is in a folder of that role; a row leaves them when its message no longer
-belongs there, so archive keeps it (`leavesView`, `apps/client/tests/{app-tree,app-starred,app-list-head}.test.tsx`). The list
-head has the title (the `h1`), the account filter in a list over several mailboxes, and New message while the sidebar's own
+belongs there: archive keeps it in Starred, and in Sent only on Gmail (P24.05, `leavesShown`, `apps/client/tests/{app-tree,app-starred,app-list-head}.test.tsx`). The list
+head has the title (the `h1`), the account filter ("All accounts" / "Tüm hesaplar", the same words as in search, attachments, the palette and Settings, P26.20) in a list over several mailboxes (in a row of provider folders with the mailboxes that have it; one that has none does not narrow it), and New message while the sidebar's own
 button is out of sight. All Inbox =
 every provider-inbox message of the active mailboxes, any decision; a folder lists what the provider holds there, and
-folder unread/total counts follow pending (optimistic) actions. The list header names the kind of list and, for a folder,
-its mailbox. Layout by width: ≥ 1024 px three panes with a collapsible sidebar (the choice is kept on the device, P22.17; collapsed, the account filter shows only its icon; its text gives way before the heading does, P22.37), 640–1023 px list and reader with the
+folder unread/total counts follow pending (optimistic) actions. The list header names the kind of list and, for provider folders,
+their mailboxes. Layout by width: ≥ 1024 px three panes with a collapsible sidebar (the choice is kept on the device, P22.17; collapsed, the account filter shows only its icon; its text gives way before the heading does, P22.37), 640–1023 px list and reader with the
 sidebar as a drawer over both (P22.02: the panes behind it are inert; `Escape`, a press beside it or choosing a box closes
 it and gives the focus back), < 640 px one pane at a time ([Phone](#phone)). Styles (`src/design/css/`) use only tokens and logical properties, so dark, compact and RTL need no
-extra rules; Chromium visual baselines cover light, dark, compact, RTL, two and one pane (`apps/client/e2e/workspace-visual.spec.ts`), and twelve screens of the shipped app in light and dark at 1440 and 390 px (`design-visual.spec.ts`, P22.08).
+extra rules; Chromium visual baselines cover light, dark, compact, RTL, two and one pane (`apps/client/e2e/workspace-visual.spec.ts`), and the screens of the shipped app in light and dark at 1440 and 390 px (`design-visual.spec.ts`, P22.08).
 Since P11.18 the UX-01, UX-02 and UX-03 e2e scenarios (`apps/client/e2e/{inbox,workspace,reader}-support.ts`) run in Chromium,
 Firefox, WebKit and the Electron shell (`playwright.surfaces.config.ts`, `verify:smoke`).
 Pane resizing by drag is not built yet.
+
+**The strip (P26.03,** `features/folders/FolderStrip.tsx`**):** once a folder is pinned, Primary and the pinned folders stand in one row over list and reader, over every list and the search, in the user's order, with the
+number of unread messages ([counts](folders.md#counts)). It is a navigation with buttons, no tab list; the open one has `aria-current`, a line and a green icon, and the weight of the others, so the gaps are equal (P26.14). From 640 px what does not fit goes behind "{n} more" at the end,
+with a dot, and words for a screen reader, when one of those has unread mail; the open folder is always in view. A name is cut after 16 characters; the tooltip and a screen reader have all of it. Opening a
+folder moves no other item, and nothing moves under the mouse when a number goes. On a phone the strip stands with the list only, not in the search, and scrolls sideways while Primary stands still. The drawer covers it (`inert`).
+Locked by `apps/client/tests/app-strip.test.tsx`, `apps/client/e2e/{overflow,a11y}.spec.ts` and the pictures `strip-*` of `design-visual.spec.ts`.
+
+**Pinning (P26.04):** every folder of the user has a pin at the end of its row in the sidebar, always in view: filled = pinned, and its name says what a press does ("Pin {folder}", "Unpin {folder}"). The menu button of the row
+comes beside it with the pointer or the keyboard, and always on a touch screen. When all eight places are taken, or another device took the last one meanwhile, a question beside the pin (a sheet on a phone) lists the eight; the chosen one
+gives its place, and Escape, Back, the close button or a press outside change nothing. Unpinning has no undo; a notice says how many messages of the filter show in Primary again, also for a folder that gave its place. An item of the strip has a
+menu with "Move earlier", "Move later" and "Unpin {folder}": right button, menu key, `Shift+F10`, or a finger that rests on it. The filter editor has the box "Pin above Primary", saved with the rest. Locked by
+`apps/client/tests/app-pin.test.tsx`, `apps/client/e2e/{a11y,back}.spec.ts` and the pictures `ninth-pin-*`.
+
+**A move to a folder (P26.06):** the row leaves Primary or the folder it was in at once, the next message opens, and its row has the focus, else the heading of the list; in All Inbox, a search and the lists of the provider the row stays.
+One panel at the end of the reader pane, above the reply bar, says what moved where, also which other folder it left, with Undo; while a composer is in that pane it stands at the end of the list. When the pane is too low for all of it, the text under the message scrolls; title, close button and Undo stay. It takes no focus and stops no key.
+It leaves after 10 s, by its button, by Escape inside it, with the next move, or when Settings opens; `Z` still takes the move back then. The time stands still under the pointer or the focus. Nothing goes to the provider.
+Locked by `apps/client/tests/{app-move-question.test.tsx,folder-moves.test.ts}`, `apps/client/e2e/{folders,actions}.spec.ts` and the pictures `move-menu` and `move-once`.
+
+**Make it permanent (P26.07):** under the moved message the same panel asks "What about the next ones?". "Only this message" is chosen; the others are everything from this sender and everyone at this domain, each with its number of messages, which follows
+a moment later. At a public mail service a line says why the domain is not there; after a move to Primary the one other choice is "Don't put this sender in {source} anymore". Choosing one makes the panel longer and ends its time, also after going back: earlier mail (on) with the
+last three, senders with a box each, other folders that take the sender, the pin when the folder is not pinned, and one button that says what it does and stays whole at the lower edge while the middle scrolls. No second window opens. While the folder is not pinned the panel says before the answer that this mail also shows in Primary, and after it how many earlier messages do; "out of Primary" stands only for the move alone or with the pin (P26.15). Then the panel says what came of it, with "Open filter" and one Undo for the filter and the
+move together, and leaves after 10 s. By keyboard: "Make this move permanent" in the palette, arrows, Space, `Enter`; afterwards the focus is on the list. What is asked when, and every text: [folders](folders.md#moving-a-message).
+Locked by `apps/client/tests/{move-choices.test.ts,sender-mail.test.ts,app-move-question.test.tsx}`, `apps/client/e2e/{folders,overflow}.spec.ts` and the pictures `move-{once,permanent,several,public,result}`.
+
+**Dragging with the mouse (P26.08):** a row that is pulled 6 px with the main button is dragged: with all ticked ones when it is ticked, else alone, and then the ticks stay. Targets are the folders of the user in the sidebar and the strip, Primary for a message that is not only
+there, and in the sidebar Archive, Spam, Trash and the folders of the accounts, which are real moves with their usual notice and no question. They get a frame without changing their place, in the strip 4 px from the next one; the one under the pointer shows its name in bold, in the strip as it is, and the card beside the pointer says what the drop does: "Drop in Archive", "Drop in {target}", for a folder of the accounts "Drop in {target} in your account" (P26.14).
+A target where nothing would change or that is not allowed has no frame, and the card says why; the open list is none. "{n} more" opens after half a second of rest, and the sidebar scrolls within 40 px of its edges and up to 40 px beyond them, but not while the pointer is over a target that is whole in view. No text fades meanwhile: what is no target is in the muted colour, at 4.5:1 or more. Escape, another button, a window without focus and a dialog end the drag; no other key works
+meanwhile. A drop elsewhere does nothing and says nothing. The focus stays in the list. Touch and pen do not drag: every drop is also in the Move menu (`V`). In the sidebar a folder, and in the strip a pin, is dragged to another place in its own list, shown by a line; that is
+"Move earlier" and "Move later". Locked by `apps/client/tests/{gestures.test.ts,app-drag.test.tsx}`, `apps/client/e2e/{folders,actions,a11y,overflow}.spec.ts` and the pictures `dragging-*`.
 
 **Names of mailboxes and folders (P21.12):** a mailbox is named by its own address in the tree, the filter, the rows, the
 search, Settings and the agent consent page. The address is read once per mailbox and kept on the device, so it is there
 offline; while it is not known the provider preset stands in, numbered when two are the same
 (`features/mailboxes/mailboxAddresses.ts`). A folder with a role has a localized name: Inbox, Sent, Drafts, Trash, Spam,
-Archive, All Mail, Starred, Important. Any other folder has the provider's name without a leading `[Gmail]/` or
-`[Google Mail]/`. When two folders of one mailbox would read the same (two with the role "sent", or a label called "Sent"), they keep
-the provider's names. This is display only, in every place that names a folder (`features/mail/folderNames.ts`); the stored
+Archive, All Mail, Starred, Important. Any other folder has its path joined by `/` (P24.02: `İş/Fatura`, whatever the
+provider's delimiter is; the provider's name while the path is not known) without a leading `[Gmail]/` or `[Google Mail]/`, and
+without `INBOX/` when every other folder of the mailbox stands under INBOX. When two folders of one mailbox would read the same (two with the role "sent", or a label called "Sent"), they keep
+the provider's names or the whole path. In the tree a row that reads like another one or like a shared box also has the addresses of its
+mailboxes: `Arşiv · deniz@kuzeyatolye.example` (P24.07). This is display only, in every place that names a folder (`features/mail/folderNames.ts`); the stored
 name and the provider do not change (I-07). The consent page asks the server for the addresses of the chosen organization's
 mailboxes and does not wait for them; two that would read the same show the end of the account ID. Locked by
 `apps/client/tests/app-account-labels.test.tsx`.
@@ -570,12 +636,12 @@ smaller until it fits, to half its size at most, then it scrolls sideways. Web a
 a mail address opens a message to exactly the address shown, also with an apostrophe in it (P22.43).
 
 **Mail actions in code (P11.06):** the workspace action bar acts on the open message or a selection: Archive, Delete
-(moves to the provider's Trash), Star / Remove star, Mark as read / unread, Move to a folder of the same mailbox. The
+(moves to the provider's Trash), Star / Remove star, Mark as read / unread, Move to a folder of each message's own mailbox. The
 list shows the result at once (≤ 50 ms in the e2e gate), the store commits it as desired-state outbox actions and a
 notice says what changed, with **Undo**: an action not yet sent is cancelled; one already sent is reversed by new
 actions back to the previous state (read/star value, previous inbox folder; on JMAP every folder the message had, P20.26; on Gmail without the label the move added, P22.33). A selection across mailboxes becomes one
 action per mailbox and at most 100 messages per action; messages that cannot change (removed by sync meanwhile, a
-folder of another mailbox) are counted in the notice ("Archived: 2 of 3 messages. 1 could not be changed: …").
+folder that is gone) are counted in the notice ("Archived: 2 of 3 messages. 1 could not be changed: …").
 "Undone" appears only when every message is back (P20.09). A move that was already sent says "1 message is being moved
 back." instead: the provider still has to do it. So does the undo of an action that failed at the provider: a part of it
 may be done, so every message is sent back (P20.21). So does the undo of an action whose answer was lost, because it may
@@ -584,7 +650,7 @@ refused it because of too many requests (P20.25). Else "2 of 3 undone." or "Coul
 where the rest is ("1 message is in Trash."): Trash, Archive or All Mail, or the chosen folder. Where a Gmail label cannot be
 taken away again (All Mail is hidden from the app) the notice adds "The label {folder} cannot be removed and stays." and waits to be closed (P22.33).
 On Gmail one mail is one row with several folders (P20.11): archive or a move takes it out of the inbox list and leaves it in
-its other label lists and in All Mail, and the move menu names only folders that would change something, never Starred, Drafts or Sent (P22.32). Another provider's
+its other label lists and in All Mail, and the move menu names only folders that would change something, never Starred, Drafts or Sent (P22.32); elsewhere Drafts and Sent are for drafts and own mail only (P26.18). Another provider's
 All Mail folder is a plain folder: a moved mail is shown only where it went (P20.23).
 **Mark-read preference** "When I open a message" (Settings, Reading and writing): mark it as read (default), after 3 seconds, or leave it unread.
 The automatic mark-read is quiet: no notice, and it keeps the ticked rows and the selection bar (P11.12).
@@ -593,9 +659,17 @@ screen: a message whose text did not load stays unread (P22.34). An opening mark
 once: "Mark as unread" on the open message stays until the message is opened again (P21.02).
 **Next message (P21.02):** when the open message leaves the list (archive, delete, move, spam, snooze) the next older row
 of the same list opens, else the newer one, else none; one pane returns to the list. The user did not choose that message, so
-under "Mark it as read" it is marked only after 3 seconds. **Report spam** moves the targets of one mailbox to its Spam
-folder; when all are in it, **Not spam** moves them to its inbox. Without a Spam folder there is no button, and no text
-claims that the provider learns from it.
+under "Mark it as read" it is marked only after 3 seconds. **Report spam** moves each target to the Spam
+folder of its own mailbox; when all are in Spam, **Not spam** moves each to its own inbox (P24.04). A selection of both kinds, or with
+a draft, has neither. Where only some of the selected mailboxes have a Spam folder the item is off with "Not in {accounts}"; where none has one there is no
+button. No text claims that the provider learns from it.
+**A selection over several mailboxes (P24.04)** has Move too: one row for the folders of the same name or path
+([merge key](../development/folders/p24-shared-boxes.md#merge-key)) and one each for Inbox, Archive, Spam and Trash; Archive of a Gmail mailbox is its All Mail,
+also when all of the selected mailboxes are Gmail (P24.09).
+Each message goes to the folder of its own mailbox, with one notice and one Undo. A row that one of the mailboxes does not have stays in
+the menu, off, with "Not in {accounts}": typing finds it, the arrows and `Enter` pass over it. A move is never made for a part of the selection because
+a folder is missing. A message that is in the chosen folder already stays as it is and is not counted, so on JMAP it keeps its other folders;
+only one that is in Spam or Trash as well leaves those, and on Gmail the inbox, because its other labels stay. For messages of one mailbox the menu is that mailbox's own folders, as before.
 **In the shipped app (P21.02):** `mailArea.tsx` hands the workspace its `actions`; a queued action or undo starts the
 outbox of its mailbox at once. Locked by `apps/client/tests/app-mail-actions.test.tsx` and
 `apps/client/tests/app-triage-flow.test.tsx`.
@@ -680,10 +754,11 @@ to screen readers. The **state** is, most urgent first: Offline (no response at 
 mailbox `degraded`, or a message waits because the server could not reach its provider, P23.06), Some changes need your attention (a rolled-back change, a mailbox that needs sign-in), Syncing…, or
 Up to date — with **Last synced** (the stalest active mailbox; "never on this device" until one run succeeded; kept in
 the store across restarts) and how many changes wait to be sent; a plain-words explanation says what still works and
-that nothing is lost. **Retry now** runs every mailbox's sync at once, and so do the connection coming back and the first sync
-that gets through again: what waits for a retry goes with it, but not before a pause that the server itself asked for with 429
+that nothing is lost. **Retry now** renews the session and runs every mailbox's sync, the list of accounts and the waiting changes of folders in one press, and so does the connection coming back (P26.21);
+while it runs the button says so and a second press adds nothing. The first sync that gets through again runs the changes too: what waits for a retry goes with it, but not before a pause that the server itself asked for with 429
 (P22.34). The state is Offline as soon as the browser says that there is no connection, and while a change waits the foot says
-"Changes waiting to be sent: {count}" and not "Up to date" (P22.34). **Sync details:** each mailbox with its state and last sync; pending changes (waiting, will be retried,
+"Changes waiting to be sent: {count}" and not "Up to date" (P22.34). One mailbox that needs a sign-in is named there, "{account}: sign-in needed"; a name without room is cut in its middle,
+the words after it never; several are counted, "{count} accounts need a sign-in" (P26.18). **Sync details:** each mailbox with its state and last sync; pending changes (waiting, will be retried,
 sent and waiting for the provider to confirm, messages waiting to be sent); each change that was **not made** with its
 reason (changed on the server meanwhile, not accepted after several tries, outcome unknown, refused), **Try again**
 (back in the queue with a new idempotency key) and **Dismiss**, which the mail list follows; **storage** (what offline mail uses, the quota the
@@ -743,6 +818,7 @@ Invariants behind specific rows: UX-10 never mutates the provider (I-07, [ADR-00
 P22.02, `apps/client/src/features/shell/`: one place on every screen says what became of an action and what becomes of a send,
 under the sidebar from 1024 px, across the bottom below that. It has a row of its own and covers no row, field or subject.
 
+- **One exception (P26.06):** a move to a folder of the user is told by its [panel](#screens-and-acceptance-criteria) beside the message and not here. What became of its Undo, and a refusal by the server, are told here.
 - At most two cards: the newest mail action, snooze or follow-up (P22.17), deleted draft or scheduled message (P22.15), and the [outgoing sends](#screens-and-acceptance-criteria).
   Undo works on every screen.
 - A settled notice and "Sent" leave after 10 s; the time stands still while the pointer or the focus is on the card, and a bar
@@ -761,7 +837,7 @@ leave the app.
 
 - **What counts as open:** a message, a box or list other than the first one, the boxes and the drawer, the search, Settings, on a
   phone each page of it, one mailbox in Settings, the custom boxes, a screen of "Add account" with a way back, every menu and dialog,
-  the palette, the file preview, the composer, ticked messages and the form that renews a sign-in over the list (P22.44). Another message, box or page in the same place takes the place of the
+  the palette, the file preview, the composer, ticked messages, on a phone the question after a move (P26.09), and the form that renews a sign-in over the list (P22.44). Another message, box or page in the same place takes the place of the
   one before; it is not one more step.
 - **The composer** becomes a bar beside the list; on a phone it is saved and closed. Back never discards a draft.
 - **What cannot be closed now**, such as a dialog whose request runs, stays, and the app stays with it.
@@ -794,14 +870,26 @@ Below 640 px (P22.08; `design/css/narrow.ts`, `MailWorkspace.tsx`):
   shrinks, a minimized draft is saved and closed, and an open composer fills the screen.
 - **Menus and dialogs** are sheets from the lower edge; a press beside one closes it and reaches nothing under it. The palette
   and the file preview fill the screen. Shortcut keys are not shown in menus.
-- **Boxes:** the tree is the only thing that scrolls (P22.37). **Snoozed, Scheduled, Follow-ups:** the button stands under its row, the
+- **Boxes** (P24.08): the head has the name, Search, New message and, last, **Close** (`[data-action="boxes-close"]`). Close, Back and
+  `Escape` lead to the list at the same place, with the focus on its heading; the wide New message button is not drawn here. At text size 2 the head may
+  wrap. Rows, account rows and the heading that folds are at least 44 px high; the tree is the only thing that scrolls (P22.37), and the
+  foot stands under a line. The drawer from 640 px on has no Close: the scrim, `Escape` and choosing a box close it.
+- **The strip** (P26.03): one row over the list, 44 px high; the open folder, and one that gets the focus, is scrolled into view.
+- **Selecting** (P26.09): a finger or a pen that rests on a row for 500 ms and moves less than 10 px ticks it, at every width; the box in place of the avatar does the same without a gesture. No click, menu or selected text follows, and a finger never drags. While
+  rows are ticked, a press on a row ticks or unticks it instead of opening it. The count and Clear stand in place of the list head, and in place of the bar under the list "Move to folder", archive, delete, read / unread and More, each action once; the strip is off (`inert`).
+- **Move to folder** (P26.09, `features/folders/MoveSheet.tsx`): from that bar and from the reader the list of the Move menu is a sheet with the messages on a card, the search, the groups and a close button; Archive, Spam and Trash are three buttons in one row. With a finger the focus is on
+  the card, so that no keyboard covers the folders; with a mouse it is in the search. When the keyboard or a turned phone leaves up to 448 px, the card gives way. After the move the list is on the screen with the focus on its heading, also when the message stays in it.
+- **The question after a move** (P26.09) is a sheet at the lower edge, at most 92 % high, and no dialog: the list over it scrolls, a message opens, and the question goes along. Its button stays at the lower edge while the middle scrolls. It covers the bar there, which is off meanwhile; over
+  ticked rows it stands above their bar. Back and the close button end it as "Only this message"; each touch in it starts its 10 s again. A window that becomes wide or narrow keeps the question and the answer as far as it was given. A long press in the web view of a real iPhone (text loupe, preview): NOT RUN (MV-11).
+- **A mailbox that needs a sign-in** is named over the list, with the way to sign in, and has its state in Boxes too.
+- **Snoozed, Scheduled, Follow-ups:** the button stands under its row, the
   mailbox beside the name, and a time is not broken.
 - **Settings** is its list of pages first; a page leads back to it (`data-stage`).
 - **Sizes:** a control is 48 px high, everything else a finger can press at least 44 px, a link too: its text keeps its place and the
   area around it takes the press; text in a field is at least 16 px, because iOS
   zooms into smaller text. The edges of the screen keep the insets of the device free.
 - **Search filters** (P22.46, at every width): the fields scroll, the Search button under them is always whole on screen.
-- Tests: `apps/client/tests/{app-phone,keyboard-inset}.test.*`; `apps/client/e2e/{phone,small-phone,narrow-heads}.spec.ts`; `apps/client/e2e/overflow.spec.ts` measures every screen from 360 to 1440 px, in English and
+- Tests: `apps/client/tests/{app-phone,app-phone-move,keyboard-inset}.test.*`, `gestures.test.ts`, the pictures `phone-*` of `design-visual.spec.ts`; `apps/client/e2e/{phone,small-phone,narrow-heads}.spec.ts`; `apps/client/e2e/overflow.spec.ts` measures every screen from 360 to 1440 px, in English and
   Turkish, right to left and at text size 2; `e2e/states.spec.ts` runs axe on every screen at 390 px.
 
 ### States
@@ -811,12 +899,13 @@ What a pane shows without content (P22.08): an icon, what happened, one sentence
 
 | State | What it says | Action |
 |---|---|---|
-| Empty list | In the words of that list: inbox, folder, Starred, Sent, Drafts, Snoozed, Scheduled, Follow-ups | none |
+| Empty list | In the words of that list: inbox, folder, Starred, Sent, Archive, Spam, Trash, Drafts, Snoozed, Scheduled, Follow-ups | none |
 | First read of a list | Rows without text, as high as rows, after 200 ms; never over rows that are there | none |
 | The list cannot be read | The copy on the device failed, the mail is safe on the server. Rows that are there stay, under a notice | Try again |
 | Reminders cannot be loaded | They are kept on the server. Scheduled says it of scheduled messages, and that those waiting on this device are shown (P22.36) | Try again |
 | Offline | A neutral notice with the last sync and the number of waiting changes; reading and organizing go on. The composer says that Send queues the message | Retry now |
 | Sign-in needed | The address of the mailbox; an inbox without rows is then not called empty | Reconnect |
+| Reader, no message open | "Select a message to read it." with the keys; while rows are ticked "{count} messages selected" without them (P26.18). An open message stays | none |
 | No active mailbox | Connect one. Without any account the app shows onboarding instead | none |
 | Search, not started | What is searched | none |
 | Search that could not run | The same as a list that cannot be read, never "no result" | Try again (runs the search again) |
@@ -834,6 +923,7 @@ Locked by `apps/client/tests/{app-states,app-waiting}.test.tsx`, `apps/client/e2
   for it. One that failed says what did not happen and why ("Not snoozed. This needs a connection."), stays until it is closed or
   the next action comes (P22.34), and leaves nothing for `Z`. Of several messages only those the server took leave the list, and
   the notice counts the rest. An Undo that failed says so and stays.
+- **A move to a folder of the user (P26.06)** is no action on the mailbox, but `Z` treats it as one: it takes back the last thing done, whichever kind that was, and nothing older. "Undone. {count} messages are back where they were."
 - **Archive and Delete work only where they change something (P22.17):** not Delete in Trash, not Archive for a message
   that is already archived. The buttons keep their place there and are off (P22.32), so a second click on Archive never meets
   Delete. Their keys do nothing, and in a mixed selection only the messages that move are counted. A mailbox without a folder to
@@ -848,6 +938,10 @@ Locked by `apps/client/tests/{app-states,app-waiting}.test.tsx`, `apps/client/e2
   of their text; where that does not decide, the line says so and offers the Drafts list instead of opening one by a guess. That
   includes a short draft whose whole text is the beginning that the server cut from a longer one (P22.38), and two that differ only in the
   signature or the quoted text, which the server leaves out of the beginning.
+- **Which row leaves the list (P24.05)** is decided for each message by the folders it has after the action. An archived message leaves
+  Spam, Sent and its own folder at once, because the provider moves it to Archive; on Gmail it keeps its labels, so its row stays in
+  them. In a selection over several accounts some rows may leave and others stay; the notice counts them all, and the open message
+  moves on only when its own row left (`leavesShown` in `mailActions.ts`, `belongsTo` in `store/importance.ts`).
 - **An action on a search result (P22.32)** takes the row away only when the message no longer fits: in one folder as in that
   folder's list, else only when it goes to Trash or Spam and those were not searched.
 - Shift with a second checkbox gives the rows between the state that one gets (P22.17).

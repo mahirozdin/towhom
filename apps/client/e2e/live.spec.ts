@@ -2,7 +2,7 @@
 // The live acceptance run (P23.01c, P23.05; checklist and expected results: docs/development/live-mvp/p23-live-acceptance.md).
 // Started by a person with infra/compose/live/live.sh walk, on the projects `web` and `desktop` of playwright.live.config.ts;
 // never by verify:smoke. Each test is one step; its title starts with the step's number and surfaces, and the reporter shows
-// only the number. Steps 1–8 run with `walk --local` only, on a mail server of their own. Steps 9–32 (P23.09) are written for the
+// only the number. Steps 1–8 run with `walk --local` only, on a mail server of their own. Steps 9–33 (P23.09, P24.08) are written for the
 // live account and run on that server too: live-run.ts holds what differs, the mailbox seen from outside and the peer. Where the
 // local form of a step shows less than Gmail does, the step says so. A step that is red is a finding (docs/quality/live-acceptance.md), never a reason to expect less.
 import { createHash, randomBytes } from 'node:crypto';
@@ -10,7 +10,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, test, type Page, type Request } from '@playwright/test';
 import {
-  HOST, MAILBOX, OWN, PEER, USER, bodyOf, bulk, changePassword, foldersOf, held, mailPassword, note, openFolder, openInbox,
+  HOST, OWN, PEER, USER, bodyOf, bulk, changePassword, foldersOf, held, mailPassword, note, openInbox,
   refusedLogins, row, seed, startMail, stopMail, tick,
   listLength, wholeList,
 } from './live-local';
@@ -19,7 +19,7 @@ import {
   roles, serverMessages, startService, stop, stopService, stopWhenRefused, storedCredentials, writeLetters, SEARCHED,
 } from './live-run';
 import {
-  OutageWatch, type Surface, TAG, act, attach, compose, discard, forgetProfile, notified, openDesktop, openDraft, openMessage, openNotified,
+  FOLDER, MAILBOX, OutageWatch, type Surface, TAG, act, attach, compose, discard, forgetProfile, notified, openDesktop, openDraft, openFolder, openMessage, openNotified,
   openWeb, pressFile, pressKey, recordNotifications, reply,
   requireManualMarkOnOpen, send, shot, stateDir,
 } from './live-support';
@@ -231,7 +231,6 @@ if (process.env['LIVE_LOCAL'] === '1') {
     const spam = named('İstenmeyen');
     const folder = 'Projeler';
     for (const subject of [...three, spam]) seed({ subject });
-    const archiveIn = (page: Page) => page.locator(`${MAILBOX} [data-role="archive"]`);
     const places = () => three.map((s) => foldersOf(s).join('+'));
     const inInbox = three.map(() => 'INBOX');
     await on(async (page) => {
@@ -239,21 +238,28 @@ if (process.env['LIVE_LOCAL'] === '1') {
       for (const s of [...three, spam]) await expect(row(page, s)).toHaveCount(1, { timeout: 180_000 });
       await requireManualMarkOnOpen(page);
       await openFolder(page, 'inbox');
-      if (await archiveIn(page).count() === 0) {
-        // a new mailbox of this server has no folder to archive to: Archive is not offered (F2)
-        await tick(page, three);
-        await expect(page.locator('.mail-actions-bulk [data-action="archive"]')).toHaveAttribute('aria-disabled', 'true');
-        await expect(page.locator('.mail-actions-bulk [data-action="trash"]')).not.toHaveAttribute('aria-disabled', 'true');
-        await page.locator('.mail-actions-bulk [data-action="clear-selection"]').click();
-        note(`step 5 ${surface()}: without a folder to archive to Archive is not offered`);
-      }
+      // a new mailbox of this server has no folder to archive to: Archive is not offered (F2). The box Archive is there all the
+      // same, so the provider is asked, not the app
+      const archives = audit('archive-folder').out.trim();
+      expect(archives).toMatch(/^(yes|no)$/);
+      await tick(page, three);
+      const archive = page.locator('.mail-actions-bulk [data-action="archive"]');
+      if (archives === 'no') await expect(archive).toHaveAttribute('aria-disabled', 'true');
+      else await expect(archive).not.toHaveAttribute('aria-disabled', 'true', { timeout: 180_000 });
+      await expect(page.locator('.mail-actions-bulk [data-action="trash"]')).not.toHaveAttribute('aria-disabled', 'true');
+      note(`step 5 ${surface()}: a folder to archive to: ${archives}; Archive is ${archives === 'no' ? 'off' : 'offered'}`);
+      await page.locator('.mail-actions-bulk [data-action="clear-selection"]').click();
       // a folder of the user's own, and one to archive to
-      for (const f of [folder, 'Archive']) seed({ subject: named('Klasör'), folder: f });
+      const archived = named('Klasör');
+      seed({ subject: named('Klasör'), folder });
+      seed({ subject: archived, folder: 'Archive' });
       const notice = page.locator('.mail-notice');
       const text = notice.locator('[role="status"]');
-      const target = page.locator(`${MAILBOX} [data-kind="folder"]`, { hasText: folder });
+      const target = page.locator(FOLDER, { hasText: folder });
       await expect(target).toHaveCount(1, { timeout: 180_000 });
-      await expect(archiveIn(page)).toHaveCount(1, { timeout: 180_000 });
+      await openFolder(page, 'archive');
+      await expect(row(page, archived)).toHaveCount(1, { timeout: 180_000 });
+      await openFolder(page, 'inbox');
       const targetId = await target.getAttribute('data-folder-id') ?? '';
 
       for (const [action, said] of [['archive', 'Archived: 3 messages'], ['trash', 'Moved to Trash: 3 messages'], ['move', 'Moved: 3 messages']] as const) {
@@ -561,16 +567,13 @@ async function openLetter(page: Page, letter: Letter): Promise<void> {
   for (const line of letter.lines) await expect(bodyOf(page)).toContainText(line, { timeout: 60_000 });
 }
 
-const folderOf = (page: Page, ...wanted: string[]) => page.locator(wanted.map((r) => `${MAILBOX} [data-kind="folder"][data-role="${r}"]`).join(', ')).first();
-const folderId = async (page: Page, ...wanted: string[]) => await folderOf(page, ...wanted).getAttribute('data-folder-id') ?? '';
-
-/** Moves the letter from the folder it is in back to the inbox, and shows the inbox. */
-async function backToInbox(page: Page, subject: string, ...from: string[]): Promise<void> {
-  await folderOf(page, ...from).click();
+/** Moves the letter from the box it is in back to the inbox, and shows the inbox. */
+async function backToInbox(page: Page, subject: string, from: 'archive' | 'trash'): Promise<void> {
+  await openFolder(page, from);
   await reveal(page, subject);
   await openMessage(page, subject, own());
   await expect(page.locator('#reader-subject')).toHaveText(subject);
-  await act(page, 'move', await folderId(page, 'inbox'), own());
+  await act(page, 'move', 'role:inbox', own());
   await expectPlace(subject, AT.inbox);
   await openFolder(page, 'inbox');
   await reveal(page, subject);
@@ -678,7 +681,7 @@ test('11 [W D] opening a message will not mark it read', async () => {
 test('12 [W D] the first screen', async () => {
   test.setTimeout(300_000);
   await walk(async (_, page) => {
-    await expect(page.locator('.workspace')).toHaveAttribute('data-selection', 'view:all', { timeout: 60_000 });
+    await expect(page.locator('.workspace')).toHaveAttribute('data-selection', 'view:primary', { timeout: 60_000 });
     await expect(page.locator(MAILBOX)).toHaveAttribute('data-state', 'connected', { timeout: 60_000 });
     await expect(page.locator(`${MAILBOX} .tree-mailbox-name`)).toHaveText(accountAddress());
     await expect(page.locator('.mail-list .inbox-row').first()).toBeVisible({ timeout: 60_000 });
@@ -760,6 +763,25 @@ test('13 [W] the first sync is complete', async () => {
     }
     expect(new Set(ids).size, 'different messages in the inbox and its rows').toBe(size);
     noted(`step 13: ${serverMessages()} messages in ToWhom and at the provider, ${size} in the inbox`);
+  });
+});
+
+// P24.08, read-only and with counts only: no message is opened or named
+test('33 [W] Archive holds what the provider holds as archived', async () => {
+  test.setTimeout(1_800_000);
+  const archived = () => Number(audit('archived').out);
+  await walk(async (_, page) => {
+    await openInbox(page);
+    await expect.poll(serverMessages, { timeout: 900_000, intervals: [5_000] }).toBe(Number(audit('count').out));
+    await expect(page.locator('[data-sync-foot]')).toHaveAttribute('data-level', 'ok', { timeout: 180_000 });
+    const before = archived();
+    await openFolder(page, 'archive');
+    const nothing = page.locator('.mail-list [data-inbox="empty"]');
+    await expect(page.locator('.mail-list .inbox-item').or(nothing).first()).toBeVisible({ timeout: 60_000 });
+    // what the server has just told the device may still be on its way into the list; a difference that stays is a defect
+    await expect.poll(async () => (await nothing.isVisible() ? 0 : wholeList(page)), { timeout: 120_000, intervals: [5_000] }).toBe(before);
+    expect(archived(), 'new mail came in between: repeat the step').toBe(before);
+    noted(`step 33: ${before} messages in Archive, in ToWhom and at the provider`);
   });
 });
 
@@ -884,7 +906,7 @@ test('19 [W D] archive stays, and the way back', async () => {
     await neverTwice(page, a.subject, 90_000);
     await expect(row(page, a.subject)).toHaveCount(0);
     expect(roles(a.subject)).toBe(AT.archived);
-    await backToInbox(page, a.subject, 'archive', 'all');
+    await backToInbox(page, a.subject, 'archive');
     await neverTwice(page, a.subject, 10_000);
   });
 });
@@ -1114,7 +1136,7 @@ test('26 [W D] work done offline is done once', async () => {
     await expect(row(s.page, a.subject)).toHaveCount(0);
     // the letter is readable without a network
     await requireManualMarkOnOpen(s.page);
-    await folderOf(s.page, 'archive', 'all').click();
+    await openFolder(s.page, 'archive');
     await openLetter(s.page, a);
     expect([roles(a.subject), roles(subject)], 'nothing has left the device').toEqual([AT.inbox, '']);
     await s.offline(false);
@@ -1122,7 +1144,7 @@ test('26 [W D] work done offline is done once', async () => {
     await expectPlace(subject, AT.sent);
     await s.page.waitForTimeout(30_000); // a second try of either would come now
     expect(roles(a.subject)).toBe(AT.archived);
-    await backToInbox(s.page, a.subject, 'archive', 'all');
+    await backToInbox(s.page, a.subject, 'archive');
     // last: A is back for the next surface, whatever the peer says
     const got = await peer.received(subject, `${surface()} 26: one mail "Çevrimdışı ${surface()}"; subject "${subject}"`);
     if (got) {

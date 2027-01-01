@@ -71,6 +71,7 @@ import { I18nProvider, useLoadedLocale } from '../i18n/I18nProvider';
 import { type MessageKey, resolveLocale, translate } from '../i18n';
 import { applyDocumentLanguage } from '../i18n/document';
 import { NEW_MAIL_SETTING, NOTIFY_ASKED_SETTING, announcesNewMail } from '../features/settings/notificationMode';
+import type { ListOnScreen } from '../features/mail/MailWorkspace';
 import type { SignedInOnboarding } from '../features/signin/SignedInView';
 import type { DeviceSecurityProps } from '../features/security/DeviceSecurity';
 import type { ApprovalQueueProps } from '../features/approvals/ApprovalQueue';
@@ -94,7 +95,7 @@ import { type SessionEnd, beginSignIn, pendingServerAddress, wipesStore } from '
 import { createTokenEndpoint } from '../session/tokenEndpoint';
 import { startLocalStoreWorker } from '../store/client';
 import { knownProfiles, markWipe } from '../store/knownProfiles';
-import { MailHints } from '../sync/hints';
+import { FolderResults, MailHints } from '../sync/hints';
 import { type WebSocketCtor, createBackendClient } from '../sync/network';
 import type { ConnectivityEvents } from '../sync/runtime';
 import type { MailRuntimeStore, MailRuntimes, UnsentWork } from './mailRuntimes';
@@ -235,13 +236,22 @@ class RuntimeKick {
   /** Every mailbox, or the one a mail action was queued for (P21.02). */
   readonly kick = (accountId?: string): void => void this.current?.kick(accountId);
 
+  /** "Retry now" (P26.21). */
+  readonly retryNow = async (): Promise<void> => this.current?.retryNow();
+
+  /** The user's own folders (P25.05). */
+  readonly kickFolders = (now?: boolean): void => this.current?.kickFolders(now);
+
+  /** The numbers of the sidebar change often now (P25.06). */
+  readonly filling = (): boolean => this.current?.filling === true;
+
   /** P20.08: the messages on screen now. */
   readonly showing = (messageIds: readonly string[]): void => this.current?.showing(messageIds);
 
-  /** P21.09: whose inbox is on screen: a mailbox, 'all', or null. */
-  inbox: string | null = null;
-  readonly showingInbox = (inbox: string | null): void => {
-    this.inbox = inbox;
+  /** P26.02: the list on screen that new mail can come into, with its account filter, or null. */
+  list: ListOnScreen | null = null;
+  readonly showingList = (list: ListOnScreen | null): void => {
+    this.list = list;
   };
 }
 
@@ -270,6 +280,7 @@ export function App({
   const records = useMemo(() => (surface.capabilities.secureKeyStorage ? new SessionRecords(surface.keyStore()) : null), [surface]);
   const openDrafts = useMemo(() => new OpenDrafts(), []);
   const mailHints = useMemo(() => new MailHints(), []);
+  const folderResults = useMemo(() => new FolderResults(), []);
   const [startStep, setStartStep] = useState<StartStep | 'ready'>(() => (records || surface.activeTab ? 'starting' : 'ready'));
   const start = useRef(startStep);
   const setStep = useCallback((step: StartStep | 'ready') => {
@@ -684,19 +695,25 @@ export function App({
   const [mailRefresh, setMailRefresh] = useState(0);
   // P21.02: the session's mail runtimes, for the sync health line.
   const [mailRuntimes, setMailRuntimes] = useState<MailRuntimes['runtimes']>([]);
-  const mailHealth = useMemo(() => ({ runtimes: mailRuntimes, storage: () => surface.storageStatus() }), [mailRuntimes, surface]);
+  const mailHealth = useMemo(() => ({ runtimes: mailRuntimes, retry: runner.retryNow, storage: () => surface.storageStatus(), filling: runner.filling }), [mailRuntimes, surface, runner]);
   // P21.09: what a clicked new-mail notification asks for, until the mail area took it (it may be behind the app lock).
   const [arrival, setArrival] = useState<{ messageId: string | null } | null>(null);
-  const arrivals = useMemo(() => ({ wanted: arrival, done: () => setArrival(null), showing: runner.showingInbox }), [arrival, runner]);
+  const arrivals = useMemo(() => ({ wanted: arrival, done: () => setArrival(null), showing: runner.showingList }), [arrival, runner]);
   // The answer to "Turn on notifications", until the store has it: that may still be opening then.
   const [notifyAnswer, setNotifyAnswer] = useState<{ newMail: boolean } | null>(null);
   // P22.02: new messages came in this session: the shell may ask about notifications.
   const [mailArrived, setMailArrived] = useState(false);
   /** The server does not sort mail, as its latest handshake said. */
   const announces = useRef(false);
+  /** The server keeps the user's own folders (P25.05), as its latest handshake said. */
+  const keepsFolders = useRef(false);
   const kickMail = useCallback((accountId?: string) => {
     runner.kick(accountId);
     openDrafts.changed(); // work was queued: on a public computer it exists only here until it left
+  }, [runner, openDrafts]);
+  const kickFolders = useCallback((now?: boolean) => {
+    runner.kickFolders(now);
+    openDrafts.changed();
   }, [runner, openDrafts]);
   useEffect(() => {
     void loadRuntimes().catch(() => undefined); // fetch the chunk while the user signs in
@@ -734,7 +751,7 @@ export function App({
               if (!ended) setMailArrived(true);
             },
             active: () => announces.current,
-            watching: (id) => globalThis.document.hasFocus() && (runner.inbox === 'all' || runner.inbox === id),
+            watching: () => (globalThis.document.hasFocus() ? runner.list : null),
             notify: (n) => surface.notify({ ...n, background: true }),
             text: (key, params) => translate(localeNow.current, key, params),
             open: (messageId) => {
@@ -744,9 +761,12 @@ export function App({
           ...(webSocket || !fetchFn ? { live: {
             endpoint: signedIn.server.endpoint, token: () => signedIn.tokens.accessToken(), webSocket, page: globalThis.document,
           } } : {}),
+          session: signedIn.tokens,
           openDrafts,
           onChange: () => setMailRefresh((k) => k + 1),
           onHint: mailHints.tell,
+          userFolders: () => keepsFolders.current,
+          onFolderResult: folderResults.tell,
           ...(signedIn.organizationId === undefined ? {} : { organizationId: signedIn.organizationId }),
           onRuntimes: (all) => {
             if (!ended) setMailRuntimes(all);
@@ -785,7 +805,7 @@ export function App({
       else if (wipes && !publicComputer) void after.then(loadRuntimes).then((m) => m.finishWipes(sessionStore, profiles)).then(markClosed, () => markClosed(false));
       else void after.then(() => markClosed(true));
     };
-  }, [signedIn, api, publicComputer, localStoreClient, connectivity, surface, runner, openDrafts, mailHints, fetchFn, webSocket]);
+  }, [signedIn, api, publicComputer, localStoreClient, connectivity, surface, runner, openDrafts, mailHints, folderResults, fetchFn, webSocket]);
   useEffect(() => {
     if (signedIn || aside) return undefined;
     let live = true;
@@ -935,7 +955,9 @@ export function App({
     : checkedServer?.instanceId === signedIn.server.instanceId && signedIn.restored ? checkedServer : signedIn.server;
   useEffect(() => {
     announces.current = server !== null && announcesNewMail(server);
-  }, [server]);
+    keepsFolders.current = server !== null && offers(server, 'user_folders');
+    if (server !== null) runner.kickFolders(); // also when it keeps none any more
+  }, [server, runner]);
   useEffect(() => {
     if (!notifyAnswer || !mailStore) return;
     const { store: kept } = mailStore;
@@ -1019,7 +1041,7 @@ export function App({
   }, [server, api, surface, publicComputer, locale]);
   const notifyAsk = useMemo(() => (mailArrived ? { enable: enableNotifications } : undefined), [mailArrived, enableNotifications]);
   const mail = api && mailStore ? (shell: Shell): ReactNode => (
-      <MailArea shell={shell} api={api} organizationId={mailStore.organizationId} store={mailStore.store} features={server?.features ?? NO_FEATURES} refreshKey={mailRefresh} hints={mailHints} kick={kickMail} onVisible={runner.showing} arrivals={arrivals} {...(notifyAsk ? { notifyAsk } : {})} health={mailHealth} surface={surface} publicComputer={publicComputer}
+      <MailArea shell={shell} api={api} organizationId={mailStore.organizationId} store={mailStore.store} features={server?.features ?? NO_FEATURES} refreshKey={mailRefresh} hints={mailHints} kick={kickMail} kickFolders={kickFolders} folderResults={folderResults} onVisible={runner.showing} arrivals={arrivals} {...(notifyAsk ? { notifyAsk } : {})} health={mailHealth} surface={surface} publicComputer={publicComputer}
         {...(server ? { push: { server, publicComputer } } : {})}
         {...(settings ? { settings } : {})} onSwitchServer={switchServer} onAccountDeleted={accountDeleted} />
   ) : undefined;

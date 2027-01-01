@@ -258,6 +258,10 @@ typed_id! {
     MailboxAccountId,
     /// A folder (or label) of a mailbox account.
     FolderId,
+    /// A folder of a user, made by the client; unique per user, not globally (ADR-0037).
+    UserFolderId,
+    /// A card or an "Except" row of a folder's filter, made by the client; unique in its definition.
+    FilterEntryId,
     /// A message's ToWhom ID (stable across folder moves; the provider key may change).
     MessageId,
     /// A ToWhom thread, always inside one mailbox account.

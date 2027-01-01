@@ -11,7 +11,7 @@
 //! The IMAP and JMAP adapters ([`crate::adapters`]) and the production connector ([`crate::production`]) came with
 //! P8.22; tests use a fake.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::future::Future;
 use std::time::{Duration, Instant};
@@ -88,7 +88,9 @@ pub trait MailboxAdapter: ProviderAdapter + Send + Sync {
 
 /// The provider's mailboxes for an account whose stored folders are `known` (P20.12). When one of them is missing, the
 /// list is asked for a second time at once and both are taken together, the second one first, so only a folder missing
-/// from both is missing in the result. Two empty lists for an account that has folders are a temporary error.
+/// from both is missing in the result. A folder whose path the second list does not tell, because the folder or one
+/// above it is missing there, takes the path of the first list only when [`unmoved`]; otherwise it has none until the
+/// next list (P24.10, P24.12). Two empty lists for an account that has folders are a temporary error.
 pub async fn list_confirmed<A: MailboxAdapter>(
     adapter: &A,
     account: &AccountRef,
@@ -100,19 +102,50 @@ pub async fn list_confirmed<A: MailboxAdapter>(
         return Ok(first);
     }
     let mut both = MailboxAdapter::list_folders(adapter, account).await?;
-    let again: HashSet<String> = both
+    let old = by_id(&first);
+    let new = by_id(&both);
+    let kept: HashMap<String, Vec<String>> = first
         .iter()
-        .map(|f| f.provider_id.as_str().to_owned())
+        .filter(|f| unmoved(f, &old, &new))
+        .filter_map(|f| Some((f.provider_id.as_str().to_owned(), f.path.clone()?)))
         .collect();
-    both.extend(
-        first
-            .into_iter()
-            .filter(|f| !again.contains(f.provider_id.as_str())),
-    );
+    let missing: Vec<RemoteFolder> = first
+        .iter()
+        .filter(|f| !new.contains_key(f.provider_id.as_str()))
+        .map(|f| RemoteFolder {
+            path: None,
+            ..f.clone()
+        })
+        .collect();
+    both.extend(missing);
+    for f in both.iter_mut().filter(|f| f.path.is_none()) {
+        f.path = kept.get(f.provider_id.as_str()).cloned();
+    }
     if both.is_empty() {
         return Err(ProviderError::new(ProviderErrorKind::Transient));
     }
     Ok(both)
+}
+
+fn by_id(list: &[RemoteFolder]) -> HashMap<&str, &RemoteFolder> {
+    list.iter().map(|f| (f.provider_id.as_str(), f)).collect()
+}
+
+/// Whether `folder` of the list `old` and every folder above it have the same name and the same parent in the list
+/// `new`, as far as `new` has them: then the path from `old` still tells where the folder is.
+fn unmoved(
+    folder: &RemoteFolder,
+    old: &HashMap<&str, &RemoteFolder>,
+    new: &HashMap<&str, &RemoteFolder>,
+) -> bool {
+    // A folder with a path has no more levels than that; the bound ends a cycle.
+    let levels = folder.path.as_ref().map_or(0, Vec::len);
+    std::iter::successors(Some(folder), |f| old.get(f.parent.as_deref()?).copied())
+        .take(levels)
+        .all(|f| {
+            new.get(f.provider_id.as_str())
+                .is_none_or(|n| n.name == f.name && n.parent == f.parent)
+        })
 }
 
 /// Why an account could not be opened.

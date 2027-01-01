@@ -10,7 +10,7 @@ import AxeBuilder from '@axe-core/playwright';
 import { expect, type Page } from '@playwright/test';
 import { BOXES, DesignBackend, TIME_ZONE, openDesign, row } from './design-support';
 import { API_VERSION } from '../src/generated/api';
-import { test } from './network-change';
+import { ownReloadsEnded, ridesOutNetworkChange, test } from './network-change';
 
 const good = async (page: Page) => {
   const r = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa']).analyze();
@@ -31,7 +31,7 @@ test.use({ timezoneId: TIME_ZONE, reducedMotion: 'reduce' });
 for (const [locale, name, official] of [['en-GB', 'Self-hosted server: Kuzey Atölye', /official/i], ['tr-TR', 'Kuzey Atölye', /resm[iî]/i]] as const) {
   test(`the page of one's own server: its host, then its name, never the cloud (live-1, ${locale})`, async ({ browser }) => {
     const context = await browser.newContext({ locale, viewport: { width: 360, height: 740 } });
-    const page = await context.newPage();
+    const page = ridesOutNetworkChange(await context.newPage());
     let answer = (): void => undefined;
     const asked = new Promise((done) => { answer = () => done(null); });
     await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
@@ -52,6 +52,7 @@ for (const [locale, name, official] of [['en-GB', 'Self-hosted server: Kuzey At�
     await expect(page.locator('.signin')).not.toContainText(official);
     expect(await sideways(page)).toBeLessThanOrEqual(0);
     await good(page);
+    expect(await ownReloadsEnded(page)).toEqual([]);
     await context.close();
   });
 }
@@ -103,7 +104,7 @@ test.describe('the Turkish list heading (recheck-10)', () => {
         return text.getBoundingClientRect().width - x.getBoundingClientRect().width;
       })).toBeLessThanOrEqual(0.05);
       await expect(page.locator('.unified-filter .icon')).toBeVisible();
-      await expect(page.getByRole('combobox', { name: 'Posta kutusu' })).toBeVisible();
+      await expect(page.getByRole('combobox', { name: 'Hesap' })).toBeVisible();
       expect(await sideways(page)).toBeLessThanOrEqual(0);
     });
   }
@@ -112,7 +113,7 @@ test.describe('the Turkish list heading (recheck-10)', () => {
 for (const [locale, width] of [['en-GB', 640], ['tr-TR', 640], ['en-GB', 767]] as const) {
   test(`the head of an older message at ${width} px: each address on one line, the date under them (recheck-11, ${locale})`, async ({ browser }) => {
     const context = await browser.newContext({ locale, timezoneId: TIME_ZONE, reducedMotion: 'reduce', viewport: { width, height: 900 } });
-    const page = await context.newPage();
+    const page = ridesOutNetworkChange(await context.newPage());
     const boxes = BOXES();
     const selin = boxes[0]?.mails.find((m) => m.subject.startsWith('Sergi'));
     if (!selin) throw new Error('no message');
@@ -127,6 +128,7 @@ for (const [locale, width] of [['en-GB', 640], ['tr-TR', 640], ['en-GB', 767]] a
     expect(date?.y).toBeGreaterThanOrEqual((who?.y ?? 0) + (who?.height ?? 0));
     expect(date?.x).toBeCloseTo(who?.x ?? 0, 0);
     expect(await sideways(page)).toBeLessThanOrEqual(0);
+    expect(await ownReloadsEnded(page)).toEqual([]);
     await context.close();
   });
 }

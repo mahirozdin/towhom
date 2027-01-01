@@ -236,6 +236,7 @@ async fn read_messages(
                 .map(|f| parse_id(f))
                 .collect::<Result<_, _>>()?,
             classification: None,
+            placement: None,
         });
     }
     let ids: Vec<MessageId> = out.iter().map(|m| m.message).collect();
@@ -257,7 +258,7 @@ impl Service {
         require_read(&mut auth, account).await?;
         self.charge(&auth, Some(account))?;
         let rows = sqlx::query(
-            "SELECT id::text, name, role, revision FROM folders
+            "SELECT id::text, name, role, revision, path FROM folders
               WHERE mailbox_account_id = $1::uuid AND deleted_at IS NULL ORDER BY id",
         )
         .bind(account.to_string())
@@ -270,6 +271,7 @@ impl Service {
                     name: r.get(1),
                     role: r.get(2),
                     revision: r.get(3),
+                    path: r.get(4),
                 })
             })
             .collect()

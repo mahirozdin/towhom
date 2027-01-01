@@ -11,7 +11,7 @@
 //   - purge is one transaction, followed by crypto-erase (the key pair is dropped and, unless the profile is being
 //     signed out, replaced); a store whose keys are gone or do not match is wiped on open, never half-read;
 //   - sign-out deletes the cache by default; "keep locked offline archive" keeps file and keys.
-import type { AccountSummary, ChangePage, FolderMeta, MessageFlags, MessageMeta, Snapshot } from '../generated/api';
+import type { AccountSummary, ChangePage, FolderMeta, MessageFlags, MessageMeta, Snapshot, UserFolder } from '../generated/api';
 import { MAX_CACHED_HTML_BYTES, type BodyInput, type CachedBody, type HeaderList, type InlinePart } from './bodyCache';
 import { seal, sealJson, TokenHasher, unseal, unsealJson, type LocalKeys } from './crypto';
 import { createKeys, type KeyStore } from './keyStore';
@@ -25,10 +25,10 @@ import {
 import { asBytes, run, transaction, type SqlDb, type SqlValue } from './sql';
 import {
   applyChangePageTx, applySnapshotPageTx, applySyncedScreenerTx, markResync, readSyncState, rekeyStaleTx, senderKeysOf,
-  setScreenerTx, storeClassificationTx, writeAccount, writeFolder, writeMessage, type ChangePageResult, type SnapshotPageResult, type SyncState,
+  setScreenerTx, storeClassificationTx, writeAccount, writeFolder, writeMessage, type ChangePageResult, type SealedFolder, type SnapshotPageResult, type SyncState,
 } from './syncApply';
 import {
-  CANCELLABLE_STATES, ROLLED_BACK_STATES, cancelActionTx, claimNextTx, compensationFor, dismissActionTx, enqueueActionTx, foldersAreLabels, maybeApplied,
+  CANCELLABLE_STATES, ROLLED_BACK_STATES, allMailFolders, cancelActionTx, claimNextTx, compensationFor, dismissActionTx, enqueueActionTx, foldersAreLabels, maybeApplied,
   listActionsTx, readAction, reconcileTx, recoverInFlightTx, retryActionTx, settleActionTx, requestOf, validateNewAction, wakeActionsTx, dropConfirmedTx,
   type ActionOutcome, type LocalAction, type NewAction, type UndoOutcome, type UndoRequest,
 } from './outboxApply';
@@ -39,11 +39,11 @@ import {
   type DraftSaveNote, type LocalDraft, NO_SEND, placedAt, saveNote, type SendAnswer, sendOutcome, type SendOutcome, withSaveNote,
 } from './drafts';
 import {
-  checkClassification, importanceOf, inboxWhere, type ClassificationInput, type Importance, type ImportanceDecision, type InboxCounts, type InboxQuery,
+  ACTIVE_ACCOUNT, type Arrivals, FOLDERS_OFF_SETTING, ARRIVALS_NEAR, IN_USER_FOLDER, archiveCandidates, checkClassification, importanceOf, inboxWhere, type ClassificationInput, type Importance, type ImportanceDecision, type InboxCounts, type InboxQuery,
   type MailboxAccount, type BoxCounts, type SmartCategory, HAS_REASON, IN_CATEGORY, IS_POSSIBLY_MISSED, IS_REVIEW, POSSIBLY_MISSED_DAYS,
   SMART_CATEGORIES, daysAgo,
 } from './importance';
-import { IN_FOLDER, type MailboxFolder, identitySetting, nameAskedSetting, sortFolders } from './mailboxes';
+import { type FolderRef, IN_FOLDER, type MailboxFolder, identitySetting, nameAskedSetting, sortFolders } from './mailboxes';
 import {
   SCREENER_DENIED, SCREENER_OFF, SCREENER_SETTING, SCREENER_WAITING, ScreenerError, isScreenerChoice, screenerSetting,
   screenerWaitingBind,
@@ -55,6 +55,20 @@ import {
   type KnownRecipient,
 } from './attachments';
 import { parseMailbox } from '../reader/sender';
+import { covers, evaluate, mailFacts } from './folderFilter';
+import {
+  type FolderFilter, type FolderScanProgress, type HiddenMail, type InUserFolders, type MailPlace, type MailSpot, type PreviewChunk, type PreviewRow, type ScanChunk, type UserFolderQuery, PREVIEW_ROWS, asksForAttachments, filterChangedTx, folderFilter,
+  PLACED, foldersOfMail, foldersOfMessage, foldersOfMessages, foldersOfPage, hasFilter, mailArrives, messagesInFolder, nextScanStep, previewOf, previewStep, scanProgress, unreadByFolder, userFolderPage, writeMatchesTx, writeScanStepTx,
+} from './folderMembers';
+import { type SenderMailAnswer, type SenderMailAsk, type SenderRow, type Writer, asksMore, alsoInPrimary, asksToCc, countSender, mailOfSenders, releasable, writerOf, writers } from './senderMail';
+import {
+  type EnqueuedFolderOp, type FolderOp, type FolderOpOutcome, type FolderOpState, type Folders, type QueuedFolderOp, type SealedOp, type UndoneMessages, type UserFolderView,
+  type FolderPatch,
+  answered, applyFolderOp, clearServerFolderTx, distinct, foldersOf, mergedFilter, movedBack, numbered, projectPlacementsTx, queued, readFilter, seen, serverPlaces, serverPlacesOf, targetOf, undoneMessages,
+  pinPlaceOf, placesPin, withoutRefused,
+  writeServerPlacementsTx,
+} from './userFolders';
+import { type FolderLog, NO_LOG, confirmed, forgotten, leaving, pinnedByHand, undoneIn } from './folderLog';
 import {
   FALLBACK_SCOPE, SYNC_PROBLEMS, isOfflineScope, scopeCutoff, scopeFromDays, scopeToDays, type MailboxScope, type OfflineScope,
   type ScopeChange, type SyncHealthRecord, type SyncProblem, type SyncResult,
@@ -84,6 +98,17 @@ export type EnvelopeStep = 'headers' | 'preview';
 const ENVELOPE_STATES: Readonly<Record<EnvelopeState, number>> = { headers: 1, complete: 2, preview_unavailable: 3 };
 /** No envelope, and the backend has none (P22.32): the next runtime asks once more, but nobody waits for it. */
 const ENVELOPE_MISSING = -1;
+
+/** One envelope as `putEnvelopes` takes it. */
+export interface EnvelopeInput {
+  messageId: string;
+  envelope: MessageEnvelope;
+  participants?: Participant[];
+  /** Default: `complete`. */
+  state?: EnvelopeState;
+}
+/** Envelopes written in one transaction, at most. */
+const ENVELOPES_AT_ONCE = 50;
 
 /** One message a correspondent appears in (P11.08 history), with the roles they had in it. */
 export interface ContactHistoryItem {
@@ -117,6 +142,8 @@ export interface StoredMessage {
   pending: boolean;
   /** The backend decision model's result for this message (P11.01); `pending` until one arrived. */
   importance: Importance;
+  /** P25.09, P26.01: only in a list of `listUserFolder` or of Primary: which of the user's folders have the message, and whether the user put it there. */
+  userFolders?: InUserFolders;
   /** Never set by the store: a search result only the server has (P21.03). It can be read and answered, nothing else. */
   remoteOnly?: true;
 }
@@ -141,6 +168,13 @@ export interface ListQuery {
   limit?: number;
   /** Keyset cursor: return messages strictly older than this one (newest first). */
   before?: { receivedAt: string; messageId: string };
+}
+
+/** One list over provider folders of any mailboxes (P24.03): each message once. No folder = no message. */
+export interface GroupListQuery {
+  folders: readonly FolderRef[];
+  limit?: number;
+  before?: ListQuery['before'];
 }
 
 export type SignOutMode = 'delete' | 'keep_locked_archive';
@@ -202,6 +236,14 @@ export class LocalStore {
   private hasher: TokenHasher;
   private closed = false;
   private queue: Promise<unknown> = Promise.resolve();
+  /** Who wrote mail, by the keyed hash of the address: read once in a session (P26.07). */
+  private readonly writers = new Map<string, Writer | null>();
+  /** What `readFilters` read; null once a folder changed. */
+  private filters: readonly FolderFilter[] | null = null;
+  /** The server's operation for each deletion of this session, by its entry of the queue: what its undo names. */
+  private readonly deletions = new Map<string, string>();
+  /** Where the user's messages were before an undo of the queue was sent, by its entry (P25.09). */
+  private readonly undoing = new Map<string, ReadonlyMap<number, string>>();
 
   private constructor(
     private readonly db: SqlDb,
@@ -239,7 +281,11 @@ export class LocalStore {
     // unrecorded profile from another server's; a profile from before the stamp gets it on its next open.
     if (readSetting(db, SERVER_STAMP_SETTING) === null) writeSetting(db, SERVER_STAMP_SETTING, te.encode(await serverStamp(profile.instanceId)));
     // A previous session that died mid-send left IN_FLIGHT actions: resend them with the same idempotency key.
-    transaction(db, () => recoverInFlightTx(db, new Date().toISOString()));
+    transaction(db, () => {
+      recoverInFlightTx(db, new Date().toISOString());
+      // P26.05: the question after a move ended with the page, unanswered: it is "only this message".
+      run(db, "UPDATE pending_folder_ops SET state = 'queued' WHERE state = 'held'");
+    });
     // Too many stale-keyed rows (a cache from before the time keys, or drifted instants) send every search down the
     // full-sort path: give them time keys now; the search index follows through _fts_reindex below (P11 review r1).
     const stale = Number(db.selectValue('SELECT count(*) FROM (SELECT 1 FROM messages WHERE key_stale = 1 LIMIT ?)', [MAX_STALE_KEYS + 1]));
@@ -374,7 +420,7 @@ export class LocalStore {
     return this.serial(async () => {
       const sealed = await this.sealFolders(folders);
       transaction(this.db, () => {
-        for (const [f, name] of sealed) writeFolder(this.db, accountId, f, name, null);
+        for (const f of sealed) writeFolder(this.db, accountId, f, null);
       });
     });
   }
@@ -423,31 +469,66 @@ export class LocalStore {
   /**
    * Stores the decrypted-on-read envelope and participants of a cached message and indexes them for search, the
    * attachment explorer and the correspondents (P11.08). Attachment metadata is validated (attachments.ts). Headers
-   * (`state`, P20.08) never replace an envelope that is past that step.
+   * (`state`, P20.08) never replace an envelope that is past that step. The filters of the user's folders are asked in
+   * the same transaction (P25.06).
    */
-  putEnvelope(messageId: string, input: MessageEnvelope, participants: Participant[] = [], state: EnvelopeState = 'complete'): Promise<void> {
+  putEnvelope(messageId: string, envelope: MessageEnvelope, participants: Participant[] = [], state: EnvelopeState = 'complete'): Promise<void> {
     return this.serial(async () => {
-      const id = this.requireRow(messageId);
-      if (state === 'headers' && Number(this.db.selectValue('SELECT envelope_state FROM messages WHERE id = ?', [id])) > ENVELOPE_STATES.headers) return;
-      const envelope = normalizeEnvelope(input);
-      const env = await sealJson(this.keys, `messages:${messageId}`, envelope);
-      const parts = await Promise.all(participants.map((p, i) =>
-        sealJson(this.keys, `participants:${messageId}:${i}`, p).then((blob) => [p.role, blob] as const)));
-      const body = await this.readBody(id, messageId);
-      const fts = await this.ftsColumns(envelope, participants, body);
-      const derived = await this.derive(messageId, envelope, participants);
-      const attachments = envelope.hasAttachments === undefined ? null : envelope.hasAttachments ? 1 : 0;
-      transaction(this.db, () => {
-        run(this.db, 'UPDATE messages SET envelope = ?, envelope_state = ?, has_attachments = ? WHERE id = ?',
-          [env, ENVELOPE_STATES[state], attachments, id]);
+      this.commitEnvelopes([await this.sealEnvelope({ messageId, envelope, participants, state }, await this.readFilters())]);
+    });
+  }
+
+  /**
+   * The envelopes of one answer (P25.06): sealed first, then up to 50 in one transaction with one clean-up. Resolves to the
+   * messages whose envelope the store refuses (gone meanwhile, metadata out of bounds): they are left out alone.
+   */
+  putEnvelopes(items: readonly EnvelopeInput[]): Promise<string[]> {
+    return this.serial(async () => {
+      const filters = await this.readFilters();
+      const refused: string[] = [];
+      for (let i = 0; i < items.length; i += ENVELOPES_AT_ONCE) {
+        const sealed = await Promise.all(items.slice(i, i + ENVELOPES_AT_ONCE).map((item) => this.sealEnvelope(item, filters).catch(() => {
+          refused.push(item.messageId);
+          return null;
+        })));
+        this.commitEnvelopes(sealed.filter((e) => e !== null));
+      }
+      return refused;
+    });
+  }
+
+  private async sealEnvelope({ messageId, envelope: input, participants = [], state = 'complete' }: EnvelopeInput, filters: readonly FolderFilter[]): Promise<SealedEnvelope> {
+    const id = this.requireRow(messageId);
+    const envelope = normalizeEnvelope(input);
+    const env = await sealJson(this.keys, `messages:${messageId}`, envelope);
+    const parts = await Promise.all(participants.map((p, i) =>
+      sealJson(this.keys, `participants:${messageId}:${i}`, p).then((blob) => [p.role, blob] as const)));
+    const fts = await this.ftsColumns(envelope, participants, await this.readBody(id, messageId));
+    const derived = await this.derive(messageId, envelope, participants);
+    const [accountId, receivedAt, size] = filters.length === 0 ? [] : this.db.selectArrays('SELECT account_id, received_at, size FROM messages WHERE id = ?', [id])[0] ?? [];
+    const folders = filters.length === 0 ? null : foldersOfMail(filters, mailFacts({
+      accountId: String(accountId), receivedAt: String(receivedAt), size: Number(size), from: envelope.sender, subject: envelope.subject,
+      toCc: participants.filter((p) => p.role === 'to' || p.role === 'cc').map((p) => p.address), hasAttachment: envelope.hasAttachments,
+    }));
+    return { id, state: ENVELOPE_STATES[state], env, parts, fts, derived, attachments: envelope.hasAttachments === undefined ? null : Number(envelope.hasAttachments), folders };
+  }
+
+  private commitEnvelopes(envelopes: readonly SealedEnvelope[]): void {
+    if (envelopes.length === 0) return;
+    transaction(this.db, () => {
+      const now = new Date().toISOString();
+      for (const { id, state, env, parts, fts, derived, attachments, folders } of envelopes) {
+        if (state === ENVELOPE_STATES.headers && Number(this.db.selectValue('SELECT envelope_state FROM messages WHERE id = ?', [id])) > state) continue;
+        run(this.db, 'UPDATE messages SET envelope = ?, envelope_state = ?, has_attachments = ? WHERE id = ?', [env, state, attachments, id]);
         run(this.db, 'DELETE FROM participants WHERE message = ?', [id]);
         parts.forEach(([role, blob]) => run(this.db, 'INSERT INTO participants (message, role, address) VALUES (?, ?, ?)', [id, role, blob]));
         this.writeFts(id, fts);
         this.writeDerived(id, derived);
         // P10.10: a Screener choice that arrived with the classification before the sender was known applies now.
-        applySyncedScreenerTx(this.db, id, new Date().toISOString());
-        pruneCorrespondents(this.db);
-      });
+        applySyncedScreenerTx(this.db, id, now);
+        if (folders) writeMatchesTx(this.db, id, folders);
+      }
+      pruneCorrespondents(this.db);
     });
   }
 
@@ -552,26 +633,54 @@ export class LocalStore {
     });
   }
 
-  /** A page of an account (optionally one folder), newest first, decrypted. */
-  listMessages(q: ListQuery): Promise<StoredMessage[]> {
+  /**
+   * A page of an account (optionally one folder), or of folders of several (P24.03), newest first, decrypted. Several
+   * accounts: the page of each, by the statement one folder has, and of these the newest. The folders of an account
+   * are asked together, so no message comes twice.
+   */
+  listMessages(q: ListQuery | GroupListQuery): Promise<StoredMessage[]> {
     return this.serial(async () => {
       const limit = Math.min(Math.max(1, Math.floor(q.limit ?? DEFAULT_PAGE)), MAX_PAGE);
-      const where = ['m.account_id = ?'];
-      const bind: SqlValue[] = [q.accountId];
-      if (q.folderId !== undefined) {
-        where.push(`(CASE WHEN o.has_locations = 1
-          THEN EXISTS (SELECT 1 FROM overlay_locations l WHERE l.message = m.id AND l.folder_id = ?)
-          ELSE EXISTS (SELECT 1 FROM message_locations l WHERE l.message = m.id AND l.folder_id = ?) END)`);
-        bind.push(q.folderId, q.folderId);
-      }
-      if (q.before) {
-        where.push('(m.received_at < ? OR (m.received_at = ? AND m.message_id < ?))');
-        bind.push(q.before.receivedAt, q.before.receivedAt, q.before.messageId);
-      }
-      const rows = this.db.selectArrays(`SELECT ${MSG_COLS} FROM ${MSG_FROM} WHERE ${where.join(' AND ')}
-        ORDER BY m.received_at DESC, m.message_id DESC LIMIT ?`, [...bind, limit]);
+      const asked = new Map<string, string[] | null>();
+      if ('folders' in q) for (const f of q.folders) asked.set(f.accountId, [...new Set([...(asked.get(f.accountId) ?? []), f.folderId])]);
+      else asked.set(q.accountId, q.folderId === undefined ? null : [q.folderId]);
+      const pages = [...asked].map(([accountId, folderIds]) => this.accountPage(accountId, folderIds, q.before, limit, asked.size > 1));
+      const [first, ...more] = pages;
+      if (!first) return [];
+      const rows = more.length === 0 ? this.db.selectArrays(first.sql, first.bind)
+        : this.db.selectArrays(`${pages.map((p) => `SELECT * FROM (${p.sql})`).join(' UNION ALL ')} ORDER BY ${RECEIVED_AT_COL} DESC, ${MESSAGE_ID_COL} DESC LIMIT ?`,
+          [...pages.flatMap((p) => p.bind), limit]);
       return Promise.all(rows.map((r) => this.toMessage(r)));
     });
+  }
+
+  /**
+   * The statement of a page of one account: all its mail (`null`) or what is in any of the folders, pending moves included.
+   * It walks the account from its newest message. `amongOthers` (P24.03): several such pages make one list, and a walk that
+   * finds little reads the whole account each time; folders with at most FEW_IN_FOLDER messages are therefore read as a set.
+   */
+  private accountPage(
+    accountId: string, folderIds: readonly string[] | null, before: ListQuery['before'], limit: number, amongOthers: boolean,
+  ): { sql: string; bind: SqlValue[] } {
+    const where = ['m.account_id = ?'];
+    const bind: SqlValue[] = [accountId];
+    if (folderIds !== null) {
+      const is = folderIds.length === 1 ? '= ?' : `IN (${folderIds.map(() => '?').join(', ')})`;
+      where.push(`(CASE WHEN o.has_locations = 1
+          THEN EXISTS (SELECT 1 FROM overlay_locations l WHERE l.message = m.id AND l.folder_id ${is})
+          ELSE EXISTS (SELECT 1 FROM message_locations l WHERE l.message = m.id AND l.folder_id ${is}) END)`);
+      bind.push(...folderIds, ...folderIds);
+      if (amongOthers && Number(this.db.selectValue(`SELECT count(*) FROM (SELECT 1 FROM message_locations l WHERE l.folder_id ${is} LIMIT ${FEW_IN_FOLDER + 1})`, [...folderIds])) <= FEW_IN_FOLDER) {
+        where.push(`m.id IN (SELECT l.message FROM message_locations l WHERE l.folder_id ${is} UNION SELECT l.message FROM overlay_locations l WHERE l.folder_id ${is})`);
+        bind.push(...folderIds, ...folderIds);
+      }
+    }
+    if (before) {
+      where.push('(m.received_at < ? OR (m.received_at = ? AND m.message_id < ?))');
+      bind.push(before.receivedAt, before.receivedAt, before.messageId);
+    }
+    return { sql: `SELECT ${MSG_COLS} FROM ${MSG_FROM} WHERE ${where.join(' AND ')}
+        ORDER BY m.received_at DESC, m.message_id DESC LIMIT ?`, bind: [...bind, limit] };
   }
 
   getMessage(messageId: string): Promise<StoredMessage | null> {
@@ -869,7 +978,7 @@ export class LocalStore {
    */
   listMailboxFolders(): Promise<MailboxFolder[]> {
     return this.serial(async () => {
-      const rows = this.db.selectArrays(`SELECT f.account_id, f.folder_id, f.role, f.name,
+      const rows = this.db.selectArrays(`SELECT f.account_id, f.folder_id, f.role, f.name, f.path,
           (SELECT count(*) FROM messages m LEFT JOIN message_overlay o ON o.message = m.id
             WHERE m.account_id = f.account_id AND coalesce(o.seen, m.seen) = 0 AND ${IN_FOLDER}),
           (SELECT count(*) FROM messages m LEFT JOIN message_overlay o ON o.message = m.id
@@ -877,10 +986,12 @@ export class LocalStore {
         FROM folders f JOIN accounts a ON a.account_id = f.account_id
         WHERE a.connection_state <> 'disabled' ORDER BY f.account_id`);
       const labelled = new Set([...new Set(rows.map((r) => String(r[0])))].filter((id) => foldersAreLabels(this.db, id)));
-      const folders = await Promise.all(rows.map(async ([account, id, role, name, unread, total]): Promise<MailboxFolder> => ({
+      const folders = await Promise.all(rows.map(async ([account, id, role, name, path, unread, total]): Promise<MailboxFolder> => ({
         accountId: String(account),
         folderId: String(id),
         name: await unseal(this.keys, `folders:${String(id)}`, asBytes(name) ?? new Uint8Array()),
+        ...(path === null || path === undefined ? {}
+          : { path: JSON.parse(await unseal(this.keys, `folders.path:${String(id)}`, asBytes(path) ?? new Uint8Array())) as string[] }),
         role: role === null || role === undefined ? null : String(role) as MailboxFolder['role'],
         unread: Number(unread),
         total: Number(total),
@@ -893,16 +1004,34 @@ export class LocalStore {
   }
 
   /**
-   * A page of the Important view, the review surface (P11.01, UX-01) or All Inbox (P11.02, UX-02) across every active mailbox or one account,
-   * newest first, keyset-paged like `listMessages`. Read-only: views never touch provider state (I-07).
+   * A page of the Important view, the review surface (P11.01, UX-01), All Inbox (P11.02, UX-02) or any other view across every active mailbox
+   * or one account, newest first, keyset-paged like `listMessages`. Read-only: views never touch provider state (I-07).
+   * Archive (P24.01) looks at the next ARCHIVE_NEAR messages first. Only when they do not fill the page, so when little is
+   * archived there, it reads the set of what can be: alone, that set would cost the most where nearly all mail is archived.
    */
   listInbox(q: InboxQuery): Promise<StoredMessage[]> {
     return this.serial(async () => {
       const limit = Math.min(Math.max(1, Math.floor(q.limit ?? DEFAULT_PAGE)), MAX_PAGE);
-      const { where, bind } = inboxWhere(q, q.view, (await this.readScreener()).since);
-      const rows = this.db.selectArrays(`SELECT ${MSG_COLS} FROM ${MSG_FROM} WHERE ${where}
-        ORDER BY m.received_at DESC, m.message_id DESC LIMIT ?`, [...bind, limit]);
-      return Promise.all(rows.map((r) => this.toMessage(r)));
+      const allMail = q.view === 'archive' ? allMailFolders(this.db) : [];
+      const { where, bind } = inboxWhere(q, q.view, (await this.readScreener()).since, allMail);
+      const page = (more: string, moreBind: readonly SqlValue[]) => this.db.selectArrays(`SELECT ${MSG_COLS} FROM ${MSG_FROM} WHERE ${more}${where}
+        ORDER BY m.received_at DESC, m.message_id DESC LIMIT ?`, [...moreBind, ...bind, limit]);
+      let rows: unknown[][] | null = null;
+      if (q.view === 'archive') {
+        const end = this.db.selectValue(`SELECT received_at FROM messages WHERE received_at <= ?
+          ORDER BY received_at DESC, message_id DESC LIMIT 1 OFFSET ${ARCHIVE_NEAR}`, [q.before?.receivedAt ?? '9999']);
+        if (end !== undefined && end !== null) {
+          rows = page('m.received_at >= ? AND ', [String(end)]);
+          if (rows.length < limit) {
+            const set = archiveCandidates(allMail);
+            rows = page(`${set.sql} AND `, set.bind);
+          }
+        }
+      }
+      rows ??= page('', []);
+      if (q.view !== 'primary') return Promise.all(rows.map((r) => this.toMessage(r)));
+      const why = foldersOfPage(this.db, rows.map((r) => Number(r[0])));
+      return Promise.all(rows.map(async (r) => ({ ...await this.toMessage(r), userFolders: why.get(Number(r[0])) ?? NOWHERE_ELSE })));
     });
   }
 
@@ -937,8 +1066,12 @@ export class LocalStore {
    * Required, Awaiting Reply, Possibly missed (its default window), All Inbox unread, the Screener while on, and unread
    * mail per Smart box (null while no message in scope has decided categories). Same scope as the views: provider
    * inbox of the active mailboxes; while the Screener is on, waiting and screened-out mail is counted only there.
+   * The unread mail of Archive, Spam and Trash (P24.01) is not in that scope: a second statement of the same step counts
+   * it with the clauses of their lists, over every active mailbox also when `accountId` names one. So it does with Primary
+   * (P26.01), which leaves out what the live snoozes hide (`snoozed`). `arrivals` (P26.21, P26.23): also the newest mail of
+   * Primary one by one, from the same step, so that the screen can say the number of the rows it shows.
    */
-  boxCounts(accountId?: string, now: Date = new Date()): Promise<BoxCounts> {
+  boxCounts(accountId?: string, now: Date = new Date(), snoozed?: HiddenMail, arrivals = false): Promise<BoxCounts> {
     return this.serial(async () => {
       const { where, bind } = inboxWhere(accountId === undefined ? {} : { accountId }, null);
       const { since } = await this.readScreener();
@@ -960,17 +1093,49 @@ export class LocalStore {
             m.received_at AS received_at, coalesce(o.seen, m.seen) AS seen,
             ${on ? SCREENER_WAITING : '0'} AS w, ${on ? SCREENER_DENIED : '0'} AS d
           FROM ${MSG_FROM} WHERE ${where}) c`, [missedSince, ...(on ? screenerWaitingBind(since) : []), ...bind]);
+      const allMail = allMailFolders(this.db);
+      const primary = inboxWhere(snoozed ? { snoozed } : {}, 'primary', since);
+      const near = arrivals ? this.readArrivals(primary) : null;
+      // all of its unread mail is named: no second walk for their number
+      const named = near?.from === null ? near.mail.filter((m) => m.unread).length : null;
+      const boxes = [...(['archive', 'junk', 'trash'] as const).map((view) => inboxWhere({}, view, null, allMail)), ...(named === null ? [primary] : [])];
+      const [shared] = this.db.selectArrays(`SELECT ${boxes.map((b) =>
+        `(SELECT count(*) FROM ${MSG_FROM} WHERE coalesce(o.seen, m.seen) = 0 AND ${b.where})`).join(', ')}`, boxes.flatMap((b) => b.bind));
       const n = (i: number) => Number(r?.[i] ?? 0);
       const categorized = n(7) > 0;
       return {
         importantUnread: n(0), review: n(1),
         ...(on ? { screener: n(6) } : {}),
-        actionRequired: n(2), awaitingReply: n(3), possiblyMissed: n(4), allUnread: n(5),
+        actionRequired: n(2), awaitingReply: n(3), possiblyMissed: n(4), allUnread: n(5), primaryUnread: named ?? Number(shared?.[3] ?? 0),
+        archiveUnread: Number(shared?.[0] ?? 0), junkUnread: Number(shared?.[1] ?? 0), trashUnread: Number(shared?.[2] ?? 0),
         categories: categorized
           ? Object.fromEntries(SMART_CATEGORIES.map((c, i) => [c, n(8 + i)])) as Record<SmartCategory, number>
           : null,
+        ...(near ? { arrivals: near } : {}),
       };
     });
+  }
+
+  /** `primary`: the clause of its list. However much newer mail lies outside Primary, the newest of Primary are named. */
+  private readArrivals(primary: ReturnType<typeof inboxWhere>): Arrivals {
+    const unread = 'coalesce(o.seen, m.seen) = 0';
+    const loading = 'm.envelope IS NULL AND m.envelope_state = 0';
+    const named = (time: string, bind: SqlValue[], end = '') => this.db.selectArrays(`SELECT m.message_id, m.account_id, m.received_at, m.size, ${loading} AND NOT ${PLACED}, ${unread}
+      FROM messages m INDEXED BY messages_received_idx LEFT JOIN message_overlay o ON o.message = m.id
+      WHERE ${time} AND (${unread} OR (${loading})) AND ${primary.where} ${end}`, [...bind, ...primary.bind]);
+    let mail = named('1', [], `ORDER BY m.received_at DESC, m.message_id DESC LIMIT ${ARRIVALS_NEAR + 1}`);
+    const from = mail.length > ARRIVALS_NEAR ? String(mail.at(-1)?.[2]) : null;
+    // all that came at that second
+    if (from !== null) mail = [...mail.filter((m) => String(m[2]) !== from), ...named('m.received_at = ?', [from])];
+    const missing = Number(this.db.selectValue(`SELECT count(*) FROM (SELECT 1 FROM messages INDEXED BY messages_unindexed_idx
+      WHERE envelope IS NULL AND envelope_state = 0 LIMIT ${FILL_FROM + 1})`));
+    return {
+      mail: mail.map(([id, account, at, size, waits, isUnread]) => ({
+        messageId: String(id), accountId: String(account), receivedAt: String(at), size: Number(size), waits: Number(waits) === 1, unread: Number(isUnread) === 1,
+      })),
+      from,
+      live: missing > FILL_FROM ? [] : this.db.selectArrays("SELECT account_id FROM sync_cursors WHERE phase = 'live'").map(([id]) => String(id)),
+    };
   }
 
   /** The Screener switch (P10.06, UX-10): off by default. */
@@ -1078,10 +1243,12 @@ export class LocalStore {
   applySnapshotPage(accountId: string, page: Snapshot, first: boolean): Promise<SnapshotPageResult> {
     return this.serial(async () => {
       const sealed = await this.sealFolders(page.folders);
+      const own = await this.waitingFolders();
       return transaction(this.db, () => {
         const now = new Date().toISOString();
         const res = applySnapshotPageTx(this.db, accountId, page, first, sealed, now);
         reconcileTx(this.db, accountId, now);
+        if (own) projectPlacementsTx(this.db, own.server, own.queue, own.log);
         if (res.done) pruneCorrespondents(this.db);
         return res;
       });
@@ -1090,13 +1257,527 @@ export class LocalStore {
 
   /** Applies one change page and advances the cursor in one transaction (syncApply.ts). */
   applyChangePage(accountId: string, page: ChangePage): Promise<ChangePageResult> {
-    return this.serial(() => transaction(this.db, () => {
-      const now = new Date().toISOString();
-      const res = applyChangePageTx(this.db, accountId, page, now);
-      reconcileTx(this.db, accountId, now);
-      pruneCorrespondents(this.db);
-      return res;
-    }));
+    return this.serial(async () => {
+      const own = await this.waitingFolders();
+      return transaction(this.db, () => {
+        const now = new Date().toISOString();
+        const res = applyChangePageTx(this.db, accountId, page, now);
+        reconcileTx(this.db, accountId, now);
+        if (own) projectPlacementsTx(this.db, own.server, own.queue, own.log);
+        pruneCorrespondents(this.db);
+        return res;
+      });
+    });
+  }
+
+  // ── The user's own folders (P25.05, userFolders.ts) ─────────────────────────────────────────────────────────────
+
+  /** The server's list of the user's folders takes the place of the last one; the queue stays. Whether what the user sees changed. */
+  applyUserFolders(folders: readonly UserFolder[]): Promise<boolean> {
+    return this.serial(async () => {
+      const was = await this.readFolders();
+      return this.writeFolders(was, foldersOf(folders), was.queue);
+    });
+  }
+
+  private foldersOff(): boolean {
+    return readSetting(this.db, FOLDERS_OFF_SETTING) !== null;
+  }
+
+  /**
+   * Whether the server keeps folders, by its latest handshake. While it does not, the folders of this device stay stored, with what waits,
+   * but take no mail out of Primary: nothing on the screen would lead to it. Kept without any folder here too: a list that was asked
+   * for before can come after it. Whether that changed what the user sees.
+   */
+  setFoldersKept(kept: boolean): Promise<boolean> {
+    return this.serial(async () => {
+      if (kept !== this.foldersOff()) return false;
+      if (kept) run(this.db, 'DELETE FROM settings WHERE k = ?', [FOLDERS_OFF_SETTING]);
+      else writeSetting(this.db, FOLDERS_OFF_SETTING, new Uint8Array([1])); // only its presence says something
+      return this.db.selectValue('SELECT 1 FROM user_folders LIMIT 1') !== undefined;
+    });
+  }
+
+  /** The user's folders as they are with the waiting operations, in the user's order. */
+  listUserFolders(): Promise<UserFolderView[]> {
+    return this.serial(async () => {
+      const asked = new Map<string, string[]>();
+      for (const { id, op } of (await this.readFolderOps()).filter((q) => q.conflict)) {
+        if (op.kind === 'filter') asked.set(op.folder, [...(asked.get(op.folder) ?? []), id]);
+      }
+      const rows = this.db.selectArrays(`SELECT folder_id, body, icon, color, position, pin_position, paused_at, notify, revision
+        FROM user_folders WHERE shown = 1 ORDER BY position`);
+      return Promise.all(rows.map(async ([id, body, icon, color, position, pin, paused, notify, revision]) => {
+        const folderId = String(id);
+        const { name, definition } = await unsealJson<Pick<UserFolder, 'name' | 'definition'>>(this.keys, `user_folders:${folderId}`, asBytes(body) ?? new Uint8Array());
+        return {
+          folderId, name, definition, icon: String(icon), color: Number(color), editable: readFilter(definition)?.editable ?? false, filtered: hasFilter(definition),
+          pausedAt: paused === null ? null : String(paused), position: Number(position), pinPosition: pin === null ? null : Number(pin),
+          notify: Number(notify) === 1, revision: Number(revision), conflicts: asked.get(folderId) ?? [],
+        };
+      }));
+    });
+  }
+
+  /**
+   * Keeps what the user did with folders and shows it at once; nothing waits for the network. Refused, and nothing changed, when
+   * it cannot count on what is known here: a name in use, a folder that is gone, a saved filter whose entry changed meanwhile. The
+   * answer to a deletion has the operation that takes it back. `answers`: the saved filters that waited for the user's answer
+   * (`UserFolderView.conflicts`); this one is the answer and takes their place. `held`: a move whose question stands on the screen; it
+   * is not sent before `answerFolderOp`, the next operation or the next start of the app. An operation that never left this device is
+   * dropped by its undo.
+   */
+  enqueueFolderOp(asked: FolderOp, answers: readonly string[] = [], held = false): Promise<EnqueuedFolderOp> {
+    return this.serial(async () => {
+      const was = await this.readFolders();
+      const waiting = was.queue.filter((q) => !(q.conflict && answers.includes(q.id))).map((q) => (q.state === 'held' ? { ...q, state: 'queued' as const } : q));
+      let op: FolderOp = asked.kind === 'operation' ? { kind: 'operation', changes: distinct(asked.changes) } : asked;
+      if (op.kind === 'undelete') {
+        const { of } = op;
+        const operationId = this.deletions.get(of);
+        // deleted, and this device does not know by what: another one was faster, or it is long ago
+        if (operationId === undefined && !was.queue.some((q) => q.id === of)) return { refused: 'not_found' };
+        op = operationId === undefined ? op : { ...op, operationId };
+      }
+      if (op.kind === 'undo') { // pressed twice: one undo
+        const { operationId } = op;
+        const same = was.queue.find((q) => q.op.kind === 'undo' && q.op.operationId === operationId);
+        if (same) return { id: same.id, notPinned: [] };
+      }
+      if (op.kind === 'revert') {
+        const { of } = op;
+        const same = was.queue.find((q) => q.op.kind === 'revert' && q.op.of === of);
+        if (same) return { id: same.id, notPinned: [] };
+        const own = waiting.find((q) => q.id === of && q.op.kind === 'operation');
+        if (own?.state === 'queued') {
+          await this.writeFolders(was, was.server, waiting.filter((q) => q !== own), undefined, forgotten(was.log, (o) => o.id === of));
+          return { id: of, notPinned: [] };
+        }
+        const operationId = was.log.ops.find((o) => o.id === of)?.operationId;
+        if (!own && operationId === undefined) return { refused: 'not_found' }; // taken back already, refused, or long ago
+        op = operationId === undefined ? op : { ...op, operationId };
+      }
+      if (op.kind === 'filter' && !(readFilter(op.base)?.editable && readFilter(op.definition)?.editable)) return { refused: 'not_editable' };
+      const now = seen(was.server, waiting, was.log);
+      const r = applyFolderOp(now, op);
+      if (r.refused !== undefined) return { refused: r.refused };
+      const entry: QueuedFolderOp = {
+        seq: (was.queue.at(-1)?.seq ?? 0) + 1, id: crypto.randomUUID(), opKey: crypto.randomUUID(), op, conflict: false, attempts: 0, notBefore: null, pauseUntil: null,
+        state: held && op.kind === 'operation' ? 'held' : 'queued', ...named(op, now),
+      };
+      let queue = queued(was.server, waiting, entry, was.log);
+      // not through `queued`: a setting from before the deletion must not take it, and both are kept in one write
+      const place = r.notPinned.length > 0 || now.list.some((f) => 'folder' in op && f.folder_id === op.folder) ? null : pinPlaceOf(op);
+      if (place) queue = [...queue, { ...entry, seq: entry.seq + 1, id: crypto.randomUUID(), opKey: crypto.randomUUID(), op: place }];
+      const folder = op.kind === 'delete' ? numbered(now).find((f) => f.folder_id === op.folder) : undefined;
+      const undo = op.kind === 'operation' ? wayBack(entry) : folder && { undo: {
+        kind: 'undelete' as const, folder: folder.folder_id, of: entry.id, was: folder,
+        messages: this.db.selectArrays('SELECT m.message_id FROM folder_placements p JOIN messages m ON m.id = p.message WHERE p.placed = 1 AND p.folder_id = ?', [folder.folder_id]).map(([id]) => String(id)),
+      } };
+      await this.writeFolders(was, was.server, queue);
+      return { id: queue.find((q) => q.opKey === entry.opKey)?.id ?? entry.id, notPinned: r.notPinned, ...undo };
+    });
+  }
+
+  /**
+   * The question after a held move ended (P26.05): it is sent as it is, or as `changes`, the move together with what the user chose. Those
+   * replace it whole or are refused whole, and then the message is back where it was. `not_held`: it was released before.
+   */
+  answerFolderOp(id: string, changes?: readonly FolderPatch[]): Promise<EnqueuedFolderOp> {
+    return this.serial(async () => {
+      const was = await this.readFolders();
+      const own = was.queue.find((q) => q.id === id && q.state === 'held');
+      if (!own) return { refused: 'not_held' };
+      const others = was.queue.filter((q) => q !== own);
+      const op: FolderOp = changes === undefined ? own.op : { kind: 'operation', changes: distinct(changes) };
+      const now = seen(was.server, others, was.log);
+      const r = applyFolderOp(now, op);
+      if (r.refused !== undefined && changes !== undefined) {
+        await this.writeFolders(was, was.server, others);
+        return { refused: r.refused };
+      }
+      // what cannot count here any more is refused by the server, which says why
+      const next: QueuedFolderOp = { ...own, op, state: 'queued', ...named(op, now) };
+      await this.writeFolders(was, was.server, [...others, next]);
+      return { id, notPinned: r.refused === undefined ? r.notPinned : [], ...wayBack(next) };
+    });
+  }
+
+  /** The waiting operations in order, with the saved filters that wait for an answer. */
+  listFolderOps(): Promise<QueuedFolderOp[]> {
+    return this.serial(() => this.readFolderOps());
+  }
+
+  /**
+   * The next operation to send, or none: one goes after the other, and one that waits holds the later ones back. `woken`: the
+   * connection is back, which ends every wait the server did not ask for. A saved filter gets its request here, from what the
+   * server has now; one that needs an answer of the user is set aside (`changed`). The answer has the entry as it was: `queued` = this is
+   * its first request that can arrive.
+   */
+  claimFolderOp(now: string, woken = false): Promise<{ op: QueuedFolderOp | null; changed: boolean }> {
+    return this.serial(async () => {
+      const was = await this.readFolders();
+      let { queue } = was;
+      const changed = (log = was.log) => (queue !== was.queue || log !== was.log) && this.writeFolders(was, was.server, queue, undefined, log);
+      /** An edit was set aside: no folder looks different, but its line says that a change waits. */
+      let asks = false;
+      const take = async (q: QueuedFolderOp) => {
+        // written before the request leaves: from now on the server may know it
+        queue = queue.map((o) => (o.seq === q.seq && o.state !== 'sending' ? { ...q, state: 'sending' } : o));
+        const log = q.state === 'sending' ? was.log : leaving(was.log, q, { ...was.server, placements: serverPlacesOf(this.db, q.op) });
+        const other = await changed(log);
+        return { op: q, changed: other || asks };
+      };
+      for (const q of was.queue) {
+        if (q.conflict || q.state === 'held') continue;
+        const wait = woken ? q.pauseUntil : q.notBefore;
+        if (wait !== null && wait > now) break;
+        // before the request leaves: its result can come with the sync before its answer does
+        if ((q.op.kind === 'undo' || q.op.kind === 'revert') && !this.undoing.has(q.id)) this.undoing.set(q.id, serverPlaces(this.db));
+        if (q.op.kind !== 'filter' || q.sent) return take(q);
+        const { op } = q;
+        const folder = was.server.list.find((f) => f.folder_id === op.folder);
+        // Not on the server any more: it says so itself.
+        const definition = folder ? mergedFilter(op, folder.definition) : op.definition;
+        const next: QueuedFolderOp = definition === null ? { ...q, conflict: true } : { ...q, sent: { definition, revision: folder?.revision ?? 1 } };
+        queue = queue.map((o) => (o === q ? next : o));
+        if (!next.conflict) return take(next);
+        asks = true;
+      }
+      const other = await changed();
+      return { op: null, changed: other || asks };
+    });
+  }
+
+  /**
+   * What became of the request with this key. A refused operation goes, and with a folder that could not be made the later ones
+   * that name it (`dropped`), or with its undo that waits; `back`: so many messages are back where they were. An answer to a request that a newer setting took the place of still says what the server has. For an
+   * undo it says what became of the messages.
+   */
+  settleFolderOp(opKey: string, outcome: FolderOpOutcome): Promise<{ changed: boolean; dropped: FolderOp[]; back?: number; undone?: UndoneMessages }> {
+    return this.serial(async () => {
+      const was = await this.readFolders();
+      const { server } = was;
+      const own = was.queue.find((q) => q.opKey === opKey);
+      const put = (q: QueuedFolderOp) => this.writeFolders(was, server, was.queue.map((o) => (o === own ? q : o)));
+      if (outcome.type === 'done') {
+        const r = own && applyFolderOp(server, own.op);
+        const now = answered(r === undefined || r.refused !== undefined ? server : { ...r.state, placements: server.placements }, outcome.folders ?? []);
+        const { operationId } = outcome;
+        const undone = own?.op.kind === 'undo' || own?.op.kind === 'revert' ? { undone: undoneMessages(this.db, this.undoing.get(own.id) ?? serverPlaces(this.db), outcome.placements ?? []) } : {};
+        if (own) this.undoing.delete(own.id);
+        if (own?.op.kind === 'delete' && operationId !== undefined) this.deletions.set(own.id, operationId);
+        const back = own?.op.kind === 'undelete' ? own.op.folder : null;
+        const unpinned = back !== null && !now.pins.includes(back); // no place was free there
+        const rest = was.queue.filter((q) => q !== own && !(unpinned && placesPin(q.op, back)))
+          .map((q) => (operationId !== undefined && (q.op.kind === 'undelete' || q.op.kind === 'revert') && q.op.of === own?.id ? { ...q, op: { ...q.op, operationId } } : q));
+        const changed = await this.writeFolders(was, now, rest, () => {
+          if (own?.op.kind === 'delete') clearServerFolderTx(this.db, own.op.folder);
+          writeServerPlacementsTx(this.db, outcome.placements ?? []);
+        }, own ? logAfter(was.log, own, outcome, undoneIn(was.queue)) : was.log);
+        return { changed, dropped: [], ...undone };
+      }
+      if (!own) return { changed: false, dropped: [] };
+      if (outcome.type === 'refused') {
+        this.undoing.delete(own.id);
+        const { queue, dropped } = withoutRefused(was.queue, own);
+        const back = movedBack(this.db, own.op, queue);
+        return { changed: await this.writeFolders(was, server, queue, undefined, forgotten(was.log, (o) => o.id === own.id)), dropped, ...(back > 0 ? { back } : {}) };
+      }
+      if (outcome.type === 'stale') {
+        const { sent: _sent, ...rest } = own;
+        void _sent;
+        return { changed: await put({ ...rest, state: 'queued', opKey: crypto.randomUUID(), notBefore: outcome.notBefore ?? null, pauseUntil: null }), dropped: [] };
+      }
+      const { notBefore, pauseUntil = null, uncounted, unsent = false } = outcome;
+      return { changed: await put({ ...own, state: unsent ? 'queued' : own.state, attempts: own.attempts + (uncounted ? 0 : 1), notBefore, pauseUntil }), dropped: [] };
+    });
+  }
+
+  // ── What is in them (P25.06, folderMembers.ts) ──────────────────────────────────────────────────────────────────
+
+  /**
+   * A page of one of the user's folders over every active mailbox or one, newest first, keyset-paged like `listInbox`: what its
+   * filter matches and the user put nowhere, and what the user put there. Never Spam, Trash or mail that was only sent; the
+   * Screener as in All Inbox; `snoozed` = what the live snoozes hide.
+   */
+  listUserFolder(q: UserFolderQuery): Promise<StoredMessage[]> {
+    return this.serial(async () => {
+      const page = userFolderPage(this.db, q, Math.min(Math.max(1, Math.floor(q.limit ?? DEFAULT_PAGE)), MAX_PAGE), (await this.readScreener()).since);
+      if (page.length === 0) return [];
+      const why = new Map(page.map((p) => [p.id, { byHand: p.byHand, folders: p.folders }]));
+      const rows = this.db.selectArrays(`SELECT ${MSG_COLS} FROM ${MSG_FROM} WHERE m.id IN (SELECT value FROM json_each(?))
+        ORDER BY m.received_at DESC, m.message_id DESC`, [JSON.stringify(page.map((p) => p.id))]);
+      return Promise.all(rows.map(async (r) => ({ ...await this.toMessage(r), userFolders: why.get(Number(r[0])) ?? NOWHERE_ELSE })));
+    });
+  }
+
+  /** How many messages lie in one of the user's folders, read ones and snoozed ones too, over every active mailbox. */
+  countUserFolder(folderId: string): Promise<number> {
+    return this.serial(async () => messagesInFolder(this.db, folderId, (await this.readScreener()).since));
+  }
+
+  /** How many messages the filter of this folder holds that Primary shows now (P26.04): what its pin kept away. `snoozed` as in `listInbox`. */
+  countFolderInPrimary(folderId: string, snoozed?: HiddenMail): Promise<number> {
+    return this.serial(async () => {
+      const { where, bind } = inboxWhere(snoozed ? { snoozed } : {}, 'primary', (await this.readScreener()).since);
+      return Number(this.db.selectValue(`SELECT count(*) FROM ${MSG_FROM} WHERE m.id IN (SELECT message FROM folder_matches WHERE folder_id = ?)
+        AND NOT ${PLACED} AND ${where}`, [folderId, ...bind]));
+    });
+  }
+
+  /** Who wrote the mail that the user's folders can hold, with the number of messages: what a new folder is suggested from. */
+  listSenders(): Promise<{ address: string; messages: number }[]> {
+    return this.serial(async () => {
+      const rows = this.db.selectArrays(`SELECT c.addr_key, c.info, count(*) FROM correspondents c
+          JOIN message_correspondents mc ON mc.correspondent = c.id AND mc.role = 'from' JOIN messages m ON m.id = mc.message
+          LEFT JOIN message_overlay o ON o.message = m.id
+        WHERE ${IN_USER_FOLDER} AND ${ACTIVE_ACCOUNT} GROUP BY c.id`);
+      return Promise.all(rows.map(async ([key, info, n]) => {
+        const { address } = await unsealJson<{ address: string }>(this.keys, `correspondents:${String(key)}`, asBytes(info) ?? new Uint8Array());
+        return { address, messages: Number(n) };
+      }));
+    });
+  }
+
+  /** Unread messages of each of the user's folders over every active mailbox, by the clause of `listUserFolder`. */
+  userFolderCounts(snoozed?: HiddenMail): Promise<Record<string, number>> {
+    return this.serial(async () => unreadByFolder(this.db, (await this.readScreener()).since, snoozed));
+  }
+
+  /** In which lists the message is now (P26.02): Primary and the user's folders, by the clauses of their lists; null = it is gone. */
+  mailPlace(messageId: string): Promise<MailPlace | null> {
+    return this.serial(async () => {
+      if (this.db.selectValue('SELECT 1 FROM messages WHERE message_id = ?', [messageId]) === undefined) return null;
+      const { since } = await this.readScreener();
+      const { where, bind } = inboxWhere({}, 'primary', since);
+      const primary = this.db.selectValue(`SELECT 1 FROM ${MSG_FROM} WHERE m.message_id = ? AND ${where}`, [messageId, ...bind]) !== undefined;
+      return { primary, ...foldersOfMessage(this.db, messageId, this.foldersOff() ? [] : await this.readFilters(), since) };
+    });
+  }
+
+  /** The same for the messages of a move by hand (P26.06): what the Move menu offers for them, and where a move took them from. One that is gone has no entry. */
+  mailSpots(messageIds: readonly string[]): Promise<Record<string, MailSpot>> {
+    return this.serial(async () => {
+      const { since } = await this.readScreener();
+      const ids = JSON.stringify(messageIds);
+      const { where, bind } = inboxWhere({}, 'primary', since);
+      const read = (sql: string, more: readonly SqlValue[] = []) => this.db.selectArrays(sql, [ids, ...more]).map(([id]) => String(id));
+      const primary = new Set(read(`SELECT m.message_id FROM ${MSG_FROM} WHERE m.message_id IN (SELECT value FROM json_each(?)) AND ${where}`, bind));
+      const folders = foldersOfMessages(this.db, messageIds, since);
+      return Object.fromEntries(read('SELECT message_id FROM messages WHERE message_id IN (SELECT value FROM json_each(?))')
+        .map((id) => [id, { primary: primary.has(id), folders: folders.get(id) ?? [] }]));
+    });
+  }
+
+  /** The mail of some senders for the question after a move by hand (P26.07). */
+  senderMail(ask: SenderMailAsk): Promise<SenderMailAnswer> {
+    return this.serial(async () => {
+      const filters = ask.questions.map((q) => (q.definition === null ? null : readFilter(q.definition)?.definition ?? null));
+      const found = new Map<number, Writer>();
+      await Promise.all(writers(this.db).map(async ({ id, key, info }) => {
+        const writer = this.writers.get(key) ?? writerOf((await unsealJson<{ address: string }>(this.keys, `correspondents:${key}`, info)).address);
+        this.writers.set(key, writer);
+        if (writer !== null && ask.questions.some((q) => covers(q.sender, writer.sender))) found.set(id, writer);
+      }));
+      const { since } = await this.readScreener();
+      const all = mailOfSenders(this.db, [...found.keys()], ask.source, since);
+      const envelope = async (id: number, messageId: string): Promise<Pick<MessageEnvelope, 'sender' | 'subject'> | null> => {
+        const blob = asBytes(this.db.selectValue('SELECT envelope FROM messages WHERE id = ?', [id]));
+        return blob === null ? null : unsealJson<MessageEnvelope>(this.keys, `messages:${messageId}`, blob);
+      };
+      const more = filters.some(asksMore);
+      const toCc = filters.some(asksToCc);
+      const rows = await Promise.all(all.map(async ([writer, rid, mid, account, received, size, attachments, placed, folder, matches, inbox, pinned]): Promise<SenderRow> => {
+        const [id, messageId, own] = [Number(rid), String(mid), found.get(Number(writer)) as Writer];
+        const mail = more ? await envelope(id, messageId) : null;
+        // who wrote it is read once for all of their mail
+        const facts = { ...mailFacts({
+          accountId: String(account), receivedAt: String(received), size: Number(size), subject: mail?.subject,
+          hasAttachment: attachments === null ? undefined : Number(attachments) === 1, ...(toCc ? { toCc: await this.readAddresses(id, messageId, ['to', 'cc']) } : {}),
+        }), from: own.from };
+        return {
+          writer: own.sender, messageId, receivedAt: String(received), placed: Number(placed) === 1, folder: folder === null ? null : String(folder), inSource: Number(matches) === 1,
+          inbox: Number(inbox) === 1, pinned: JSON.parse(String(pinned)) as string[],
+          takes: (d) => evaluate(d, facts).in,
+        };
+      }));
+      const releases = releasable(ask, rows);
+      const senders = await Promise.all(ask.questions.map(async (q) => {
+        const n = countSender(q, ask, rows, releases);
+        return { ...n, latest: await Promise.all(n.latest.map(async (messageId) => {
+          const row = all.find((r) => r[2] === messageId);
+          return { messageId, subject: (await envelope(Number(row?.[1]), messageId))?.subject ?? '', receivedAt: String(row?.[4]) };
+        })) };
+      }));
+      return { senders, inPrimary: alsoInPrimary(ask, rows, releases), partial: mailArrives(this.db, false) };
+    });
+  }
+
+  /** How much of the mail each filter has seen: until it is `complete`, a number reads "at least". */
+  folderScanProgress(): Promise<FolderScanProgress[]> {
+    return this.serial(async () => scanProgress(this.db, new Set((await this.readFilters()).filter(asksForAttachments).map((f) => f.folderId))));
+  }
+
+  /**
+   * One step of the scan (sync/folderScan.ts): messages whose facts changed, else the next `limit` messages for the filters that
+   * have not seen them. Its place is stored, so it goes on after a restart; other calls get their turn between two steps.
+   */
+  scanFolderChunk(limit: number): Promise<ScanChunk> {
+    return this.serial(async () => {
+      const filters = await this.readFilters();
+      const step = nextScanStep(this.db, filters, Math.max(1, Math.floor(limit)));
+      if (step === null) return { more: false, scanned: false, changed: false };
+      const toCc = step.filters.some((f) => f.toCc);
+      const found = new Map(await Promise.all(step.rows.map(async ([rid, mid, account, received, size, attachments, blob]) => {
+        const [id, messageId, envelope] = [Number(rid), String(mid), asBytes(blob)];
+        if (envelope === null) return [id, new Set<string>()] as const;
+        const { sender, subject } = await unsealJson<MessageEnvelope>(this.keys, `messages:${messageId}`, envelope);
+        return [id, foldersOfMail(step.filters, mailFacts({
+          accountId: String(account), receivedAt: String(received), size: Number(size), from: sender, subject,
+          hasAttachment: attachments === null ? undefined : Number(attachments) === 1,
+          ...(toCc ? { toCc: await this.readAddresses(id, messageId, ['to', 'cc']) } : {}),
+        }))] as const;
+      })));
+      const changed = transaction(this.db, () => writeScanStepTx(this.db, step, found));
+      return { more: true, scanned: step.range !== null, changed };
+    });
+  }
+
+  /**
+   * One step of the preview of a filter (P25.08): what saving `definition` in the folder (null = a new one) would do to the
+   * messages before `before`. Nothing is written; the page asks step by step, so other calls get their turn.
+   */
+  previewFolderChunk(definition: string, folderId: string | null, before: number | null, limit: number): Promise<PreviewChunk> {
+    return this.serial(async () => {
+      const own = folderId === null ? undefined : this.db.selectArrays('SELECT body, paused_at FROM user_folders WHERE folder_id = ? AND shown = 1', [folderId])[0];
+      const now = own ? (await unsealJson<Pick<UserFolder, 'definition'>>(this.keys, `user_folders:${String(folderId)}`, asBytes(own[0]) ?? new Uint8Array())).definition : null;
+      const paused = own?.[1] === undefined || own[1] === null ? null : String(own[1]);
+      const next = folderFilter('', definition, paused);
+      const old = now === null ? null : folderFilter('', now, paused);
+      const size = Math.max(1, Math.floor(limit));
+      const rows = previewStep(this.db, (await this.readScreener()).since, before, size);
+      const n = { now: 0, in: 0, out: 0, blocked: 0, byHand: 0 };
+      const kept = { in: 0, out: 0, stay: 0 };
+      const shown: PreviewRow[] = [];
+      const toCc = next.toCc || old?.toCc === true;
+      const read = await Promise.all(rows.map(async (row) => {
+        const [rid, mid, account, received, bytes, attachments, blob] = row;
+        const envelope = asBytes(blob);
+        if (envelope === null) return null;
+        const messageId = String(mid);
+        const { sender, subject } = await unsealJson<MessageEnvelope>(this.keys, `messages:${messageId}`, envelope);
+        return { sender, subject, facts: mailFacts({
+          accountId: String(account), receivedAt: String(received), size: Number(bytes), from: sender, subject,
+          hasAttachment: attachments === null ? undefined : Number(attachments) === 1,
+          ...(toCc ? { toCc: await this.readAddresses(Number(rid), messageId, ['to', 'cc']) } : {}),
+        }) };
+      }));
+      rows.forEach(([, mid, account, received, , , , inList, blocked, placed, where], i) => {
+        const mail = read[i];
+        const is = mail ? evaluate(next.definition, mail.facts, paused) : { in: false, by: null };
+        const at = { shown: Number(inList) === 1, blocked: Number(blocked) === 1, placed: Number(placed) === 1, here: folderId !== null && where === folderId };
+        const what = previewOf(at, is, mail !== null && mail !== undefined && old !== null && evaluate(old.definition, mail.facts, paused).in);
+        if (what === null) return;
+        if (what === 'blocked' || what === 'byHand') {
+          n[what]++;
+          return;
+        }
+        if (what !== 'in') n.now++;
+        if (what !== 'stay') n[what]++;
+        if (++kept[what] > PREVIEW_ROWS) return;
+        shown.push({ messageId: String(mid), accountId: String(account), receivedAt: String(received), sender: mail?.sender ?? '', subject: mail?.subject ?? '', change: what, by: at.placed ? null : is.by });
+      });
+      const last = rows.length < size;
+      return { ...n, rows: shown, next: last ? null : Number(rows.at(-1)?.[0]), partial: last && mailArrives(this.db, [next, old].some((f) => f !== null && asksForAttachments(f))) };
+    });
+  }
+
+  /** The filters of the folders the user sees, read once until one changes. */
+  private async readFilters(): Promise<readonly FolderFilter[]> {
+    if (this.filters === null) {
+      const rows = this.db.selectArrays('SELECT u.folder_id, u.body, u.paused_at FROM user_folders u JOIN folder_scans s ON s.folder_id = u.folder_id WHERE u.shown = 1');
+      this.filters = await Promise.all(rows.map(async ([id, body, paused]) => {
+        const { definition } = await unsealJson<Pick<UserFolder, 'definition'>>(this.keys, `user_folders:${String(id)}`, asBytes(body) ?? new Uint8Array());
+        return folderFilter(String(id), definition, paused === null ? null : String(paused));
+      }));
+    }
+    return this.filters;
+  }
+
+  private async readFolderOps(): Promise<QueuedFolderOp[]> {
+    const rows = this.db.selectArrays('SELECT seq, op_key, op, conflict, attempts, not_before, pause_until, state FROM pending_folder_ops ORDER BY seq');
+    return Promise.all(rows.map(async ([seq, key, op, conflict, attempts, notBefore, pauseUntil, state]) => ({
+      ...await unsealJson<SealedOp>(this.keys, `pending_folder_ops:${String(key)}`, asBytes(op) ?? new Uint8Array()),
+      seq: Number(seq), opKey: String(key), conflict: Number(conflict) === 1, attempts: Number(attempts),
+      notBefore: notBefore === null ? null : String(notBefore), pauseUntil: pauseUntil === null ? null : String(pauseUntil),
+      state: String(state) as FolderOpState,
+    })));
+  }
+
+  /** What the server said last, without the places of messages, the queue, and what this device sent. */
+  private async readFolders(): Promise<{ server: Folders; queue: QueuedFolderOp[]; log: FolderLog }> {
+    const rows = this.db.selectArrays('SELECT folder_id, server_body FROM user_folders WHERE server_body IS NOT NULL');
+    const folders = await Promise.all(rows.map(([id, body]) =>
+      unsealJson<UserFolder>(this.keys, `user_folders.server:${String(id)}`, asBytes(body) ?? new Uint8Array())));
+    const log = readSetting(this.db, FOLDER_LOG_SETTING);
+    return { server: foldersOf(folders), queue: await this.readFolderOps(), log: log === null ? NO_LOG : await unsealJson<FolderLog>(this.keys, `settings:${FOLDER_LOG_SETTING}`, log) };
+  }
+
+  /** The same while something waits, for a sync page to apply the queue again on the places it wrote. */
+  private async waitingFolders(): Promise<{ server: Folders; queue: QueuedFolderOp[]; log: FolderLog } | null> {
+    return this.db.selectValue('SELECT 1 FROM pending_folder_ops WHERE conflict = 0 LIMIT 1') === undefined ? null : this.readFolders();
+  }
+
+  /**
+   * Writes the server's part, the queue and what the user sees of them in one transaction; `inTx` writes the places the server
+   * has. Whether the folders the user sees changed. A filter that waits for an answer goes with its folder.
+   */
+  private async writeFolders(was: { server: Folders; queue: readonly QueuedFolderOp[]; log: FolderLog }, server: Folders, waiting: readonly QueuedFolderOp[], inTx: () => void = () => undefined, log = was.log): Promise<boolean> {
+    const byId = (s: Folders) => new Map(numbered(s).map((f) => [f.folder_id, f]));
+    const here = new Set(server.list.map((f) => f.folder_id));
+    const queue = waiting.filter(({ conflict, op }) => !conflict || op.kind !== 'filter' || here.has(op.folder));
+    const [serverWas, serverNow] = [byId(was.server), byId(server)];
+    const [seenWas, seenNow] = [byId(seen(was.server, was.queue, was.log)), byId(seen(server, queue, log))];
+    let changed = false;
+    const rows: [string, SqlValue[] | null][] = [];
+    const filtered = new Map<string, boolean>();
+    for (const id of new Set([...serverWas.keys(), ...serverNow.keys(), ...seenWas.keys(), ...seenNow.keys()])) {
+      const [own, shown] = [serverNow.get(id), seenNow.get(id)];
+      const other = JSON.stringify(shown) !== JSON.stringify(seenWas.get(id));
+      changed ||= other;
+      const before = seenWas.get(id);
+      if (shown?.definition !== before?.definition || shown?.paused_at !== before?.paused_at) filtered.set(id, shown !== undefined && hasFilter(shown.definition));
+      if (!other && JSON.stringify(own) === JSON.stringify(serverWas.get(id))) continue;
+      const f = shown ?? own;
+      rows.push([id, f === undefined ? null : [
+        id, Number(shown !== undefined), await sealJson(this.keys, `user_folders:${id}`, { name: f.name, definition: f.definition }), f.icon, f.color, f.position,
+        f.pin_position ?? null, f.paused_at ?? null, Number(f.notify), f.revision, own ? await sealJson(this.keys, `user_folders.server:${id}`, own) : null,
+      ]]);
+    }
+    const gone = was.queue.filter((q) => !queue.includes(q));
+    const added = await Promise.all(queue.filter((q) => !was.queue.includes(q)).map(async ({ seq, opKey, conflict, attempts, notBefore, pauseUntil, state, ...op }): Promise<SqlValue[]> =>
+      [seq, opKey, await sealJson(this.keys, `pending_folder_ops:${opKey}`, op satisfies SealedOp), Number(conflict), attempts, notBefore, pauseUntil, state]));
+    const sent = log === was.log ? null : await sealJson(this.keys, `settings:${FOLDER_LOG_SETTING}`, log);
+    transaction(this.db, () => {
+      for (const [id, row] of rows) {
+        run(this.db, 'DELETE FROM user_folders WHERE folder_id = ?', [id]);
+        if (row) {
+          run(this.db, `INSERT INTO user_folders (folder_id, shown, body, icon, color, position, pin_position, paused_at, notify, revision, server_body)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, row);
+        }
+      }
+      for (const q of gone) run(this.db, 'DELETE FROM pending_folder_ops WHERE seq = ?', [q.seq]);
+      for (const row of added) {
+        run(this.db, 'INSERT INTO pending_folder_ops (seq, op_key, op, conflict, attempts, not_before, pause_until, state) VALUES (?, ?, ?, ?, ?, ?, ?, ?)', row);
+      }
+      if (sent) writeSetting(this.db, FOLDER_LOG_SETTING, sent);
+      for (const [id, has] of filtered) filterChangedTx(this.db, id, has);
+      inTx();
+      projectPlacementsTx(this.db, server, queue, log);
+    });
+    if (filtered.size > 0) this.filters = null;
+    return changed;
   }
 
   /**
@@ -1678,6 +2359,7 @@ export class LocalStore {
   purgeAll(): Promise<void> {
     return this.serial(async () => {
       wipeRows(this.db, this.profile, [SERVER_STAMP_SETTING]);
+      this.filters = null;
       await this.keyStore.drop(this.profile);
       const fresh = await createKeys(this.keyStore, this.profile);
       this.keys = fresh;
@@ -1771,8 +2453,11 @@ export class LocalStore {
     for (const [id, cols] of fts) this.writeFts(id, cols);
   }
 
-  private sealFolders(folders: readonly FolderMeta[]): Promise<(readonly [FolderMeta, Uint8Array])[]> {
-    return Promise.all(folders.map(async (f) => [f, await seal(this.keys, `folders:${f.folder_id}`, f.name)] as const));
+  private sealFolders(folders: readonly FolderMeta[]): Promise<SealedFolder[]> {
+    return Promise.all(folders.map(async (f) => [
+      f, await seal(this.keys, `folders:${f.folder_id}`, f.name),
+      f.path === undefined || f.path.length === 0 ? null : await seal(this.keys, `folders.path:${f.folder_id}`, JSON.stringify(f.path)),
+    ] as const));
   }
 
   private rowId(messageId: string): number | null {
@@ -1837,10 +2522,14 @@ export class LocalStore {
 
   /** Whom a message goes to: To, else Cc and Bcc (`StoredMessage.recipients`). */
   private async readRecipients(id: number, messageId: string): Promise<string[]> {
-    const rows = this.db.selectArrays('SELECT role, address FROM participants WHERE message = ? ORDER BY id', [id]).map(([role, blob], i) => ({ role, blob, i }));
-    const to = rows.filter((r) => r.role === 'to');
-    const shown = to.length > 0 ? to : rows.filter((r) => r.role === 'cc' || r.role === 'bcc');
-    return Promise.all(shown.map(async ({ blob, i }) =>
+    const to = await this.readAddresses(id, messageId, ['to']);
+    return to.length > 0 ? to : this.readAddresses(id, messageId, ['cc', 'bcc']);
+  }
+
+  /** The participants in these roles, as header values; the others stay sealed. */
+  private async readAddresses(id: number, messageId: string, roles: readonly Participant['role'][]): Promise<string[]> {
+    const rows = this.db.selectArrays('SELECT role, address FROM participants WHERE message = ? ORDER BY id', [id]).map(([role, blob], i) => ({ role: String(role), blob, i }));
+    return Promise.all(rows.filter((r) => roles.some((x) => x === r.role)).map(async ({ blob, i }) =>
       (await unsealJson<Participant>(this.keys, `participants:${messageId}:${i}`, asBytes(blob) ?? new Uint8Array())).address));
   }
 
@@ -1952,12 +2641,52 @@ export class LocalStore {
   }
 }
 
+/** What this device sent about folders (`FolderLog`), sealed: it names messages and senders. */
+const FOLDER_LOG_SETTING = 'user_folders.sent';
+/** The name of the folder an operation puts messages in, for the time when it may be gone. */
+function named(op: FolderOp, now: Folders): { target?: string } {
+  if (op.kind === 'revert') return op.target === undefined ? {} : { target: op.target };
+  const id = targetOf(op);
+  const target = id === null ? undefined : now.list.find((f) => f.folder_id === id)?.name;
+  return target === undefined ? {} : { target };
+}
+/** What takes an operation back. */
+const wayBack = ({ id, target }: QueuedFolderOp): { undo: FolderOp } => ({ undo: { kind: 'revert', of: id, ...(target === undefined ? {} : { target }) } });
+/** What this device sent, after the server did `own`. */
+function logAfter(log: FolderLog, { id, op }: QueuedFolderOp, answer: Extract<FolderOpOutcome, { type: 'done' }>, undone: ReadonlySet<string>): FolderLog {
+  const { operationId, appliedAt, notPinned = [] } = answer;
+  switch (op.kind) {
+    case 'operation':
+    case 'delete':
+      return operationId === undefined ? forgotten(log, (o) => o.id === id) : confirmed(log, id, { operationId, appliedAt, notPinned }, undone);
+    case 'undelete':
+    case 'undo':
+    case 'revert':
+      return op.operationId === undefined ? log : forgotten(log, (o) => o.operationId === op.operationId);
+    case 'setting':
+      return op.set.pinned === undefined ? log : pinnedByHand(log, [op.folder, ...(op.set.replaces === undefined ? [] : [op.set.replaces])]);
+    default:
+      return log;
+  }
+}
+
+const NOWHERE_ELSE: InUserFolders = { byHand: false, folders: [] };
+
 /** Most messages one thread view loads (P11.03). */
 export const MAX_THREAD = 200;
 
 // Reads show the optimistic projection: overlay flags and, when the overlay moved the message, overlay locations.
 const MSG_COLS = `m.id, m.message_id, m.account_id, m.thread_id, m.received_at, coalesce(o.seen, m.seen), coalesce(o.flagged, m.flagged),
   m.answered, m.draft, m.size, m.revision, m.envelope, o.message, o.has_locations, c.decision, c.reasons, m.envelope_state`;
+/** The places of `m.message_id` and `m.received_at` in MSG_COLS, counted from 1: to order a UNION of such rows. */
+const MESSAGE_ID_COL = 2;
+const RECEIVED_AT_COL = 5;
+/** Up to this many messages in its folders, an account's part of a merged list is read from the folders (P24.03). */
+const FEW_IN_FOLDER = 2000;
+/** How many messages from the start of a page a list of Archive looks at before it reads the whole set (P24.01). */
+const ARCHIVE_NEAR = 5000;
+/** With more messages than this without headers the device fills, and none of them is new mail (P26.21). */
+const FILL_FROM = 1000;
 const MSG_FROM = 'messages m LEFT JOIN message_overlay o ON o.message = m.id LEFT JOIN classifications c ON c.message = m.id';
 
 interface SealedAttachment {
@@ -1969,6 +2698,18 @@ interface SealedAttachment {
 interface Derived {
   attachments: { ord: number; kind: AttachmentKind; size: number; inline: number; meta: Uint8Array; terms: string }[];
   correspondents: { key: string; named: boolean; roles: CorrespondentRole[]; info: Uint8Array; terms: string }[];
+}
+
+/** An envelope ready to be written; `folders`: those whose filter lets it in, null when no folder has one. */
+interface SealedEnvelope {
+  id: number;
+  state: number;
+  env: Uint8Array;
+  parts: readonly (readonly [Participant['role'], Uint8Array])[];
+  fts: [string, string, string, string];
+  derived: Derived;
+  attachments: number | null;
+  folders: ReadonlySet<string> | null;
 }
 
 /** Validated envelope: attachment metadata checked; `hasAttachments` follows it unless given. */

@@ -147,6 +147,8 @@ export default defineConfig({
     include: ['tests/**/*.test.{ts,tsx}', 'src/**/*.test.{ts,tsx}'],
     environment: 'node',
     setupFiles: ['tests/setup.ts'],
+    // for a test that hangs; work of a second takes several on a machine that shares its processors (P22.09)
+    testTimeout: 30_000,
     // verify:batch (P4.04): test files run in parallel worker threads; half the cores, because the Rust lane
     // (clippy, cargo test) runs at the same time.
     pool: 'threads',

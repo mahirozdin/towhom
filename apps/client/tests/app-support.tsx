@@ -6,7 +6,7 @@
 // The test file sets `// @vitest-environment jsdom` and calls `cleanUpApps()` once.
 import { StrictMode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, beforeEach, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, vi } from 'vitest';
 import { App } from '../src/app/App';
 import type { MailRuntimeStore } from '../src/app/mailRuntimes';
 import { API_VERSION, ApiError, type AccountSummary, type AttachmentPart, type FolderMeta, type MailActionRequest, type MessageEnvelope, type MessageMeta } from '../src/generated/api';
@@ -23,6 +23,16 @@ import { account, memDb, message, wrapDb } from './store-support';
 import { type Step, cleanUpStep, endSteps, idleTurns, startSteps, step } from './act-support';
 import { FakeBackend } from './sync-support';
 
+// The panel after a move and the settled notices leave after 10 s of real time. Here they stay until they are closed: otherwise a test passes
+// or fails with the time the machine takes for its steps. A test about the leaving itself asks for the time (`leavingOnTime`).
+const leaves = vi.hoisted(() => ({ onTime: false }));
+vi.mock('../src/features/shell/useLeaveAfter', async (original) => {
+  const { useLeaveAfter } = await original<typeof import('../src/features/shell/useLeaveAfter')>();
+  return { useLeaveAfter: ((card, ms, ...rest) => useLeaveAfter(card, leaves.onTime ? ms : null, ...rest)) as typeof useLeaveAfter };
+});
+/** What leaves by itself does so after its time, in this test. */
+export const leavingOnTime = () => { leaves.onTime = true; };
+
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 export const PAGE = 'https://app.towhom.example';
@@ -30,6 +40,7 @@ export const SERVER = 'https://mail.example.org';
 export const ORG = '01900000-0000-7000-8000-00000000a0b2';
 export const ACC = '01900000-0000-7000-8000-00000000acb1';
 export const ACC2 = '01900000-0000-7000-8000-00000000acb2';
+export const ACC3 = '01900000-0000-7000-8000-00000000acb3';
 
 /** A store Worker (host ↔ client) over one in-memory database (as in app-mail-runtimes.test.tsx). */
 export async function storeDevice() {
@@ -90,6 +101,8 @@ export interface Net {
   push?: Record<string, unknown>;
   /** Asked in order before the built-in answers. */
   routes?: Route[];
+  /** Answers a refresh of the session (null = no answer); default: a new token, also while `online` is false. */
+  refresh?: () => Response | null;
   /** The mailboxes of `mailbox()` by account ID: a mail action is applied to the one it names. */
   feeds?: Map<string, FakeBackend>;
 }
@@ -131,6 +144,11 @@ export function backend(seen: Seen[], net: Net): typeof fetch {
     }
     if (url === `${SERVER}/health`) return new Response('{"status":"ok","provider":"fake"}', { status: 200 });
     if (url === `${SERVER}/v1/auth/token`) {
+      if (net.refresh && String(init?.body).includes('"refresh_token"')) {
+        const answer = net.refresh();
+        if (answer === null) throw new TypeError('Failed to fetch');
+        if (!answer.ok) return answer;
+      }
       return json({ access_token: 'twa_access', token_type: 'Bearer', expires_in: 600, refresh_token: 'twr_refresh', refresh_expires_in: 2_592_000 });
     }
     if (!net.online) throw new TypeError('Failed to fetch');
@@ -253,6 +271,41 @@ export function mailbox(net: Net, accountId: string, content: { folders: FolderM
   };
 }
 
+/**
+ * Three mailboxes known by their address (P24.04), with one message each in the inbox (`a1`, `g1`, `j1`, newest first): ACC is IMAP
+ * with an Archive folder, ACC2 Gmail, ACC3 JMAP. All have "Faturalar" and Spam, only ACC has "Vergi" and "Işık". `more` is further
+ * mail by the ID of its folder: the letter before the dash says whose it is.
+ */
+export function threeMailboxes(net: Net, more: readonly Mail[] = []) {
+  const at = (id: string, path: string[], role?: FolderMeta['role']): FolderMeta =>
+    ({ folder_id: id, name: path.join('/'), path, revision: 1, ...(role === undefined ? {} : { role }) });
+  const mail = (id: string, minute: number, folders: string[]): Mail =>
+    ({ id, receivedAt: `2026-12-20T09:${minute}:00Z`, folders, from: { name: 'Ayşe', address: 'ayse@example.com' }, subject: `Konu ${id}`, seen: true });
+  const of = [
+    { summary: account(ACC), address: 'deniz@kuzeyatolye.example', mail: mail('a1', 50, ['a-in']),
+      folders: [at('a-in', ['INBOX'], 'inbox'), at('a-ar', ['Archive'], 'archive'), at('a-ju', ['Junk'], 'junk'), at('a-tr', ['Trash'], 'trash'), at('a-fa', ['Faturalar']), at('a-ve', ['Vergi']), at('a-is', ['Işık'])] },
+    { summary: { ...account(ACC2), provider_preset: 'gmail' }, address: 'deniz.aksoy@posta.example', mail: mail('g1', 40, ['g-in', 'g-all']),
+      folders: [at('g-in', ['INBOX'], 'inbox'), at('g-all', ['[Gmail]', 'All Mail'], 'all'), at('g-ju', ['[Gmail]', 'Spam'], 'junk'), at('g-tr', ['[Gmail]', 'Trash'], 'trash'), at('g-fa', ['FATURALAR'])] },
+    { summary: { ...account(ACC3), protocol: 'jmap' as const, provider_preset: 'fastmail' }, address: 'iletisim@kiyidernegi.example', mail: mail('j1', 30, ['j-in']),
+      folders: [at('j-in', ['Inbox'], 'inbox'), at('j-ar', ['Archive'], 'archive'), at('j-ju', ['Junk'], 'junk'), at('j-tr', ['Trash'], 'trash'), at('j-fa', ['faturalar'])] },
+  ];
+  const feeds = of.map((x) => {
+    const { feed } = mailbox(net, x.summary.account_id, { folders: x.folders, mails: [x.mail, ...more.filter((m) => m.folders[0]?.startsWith(`${x.mail.id[0]}-`))] });
+    feed.account = x.summary;
+    feed.idTag = x.mail.id;
+    return feed;
+  });
+  net.accounts = of.map((x) => x.summary.account_id);
+  net.routes?.push(
+    { method: 'GET', path: '/v1/accounts', answer: () => ({ accounts: of.map((x) => x.summary) }) },
+    { method: 'GET', path: /^\/v1\/accounts\/[^/]+\/sender-addresses/, answer: (s) => ({
+      declarable: true, addresses: [{ address: of.find((x) => s.path.includes(x.summary.account_id))?.address, source: 'account', status: 'verified', usable: true }],
+    }) },
+  );
+  /** Where the messages are at their providers. */
+  return { places: () => feeds.map((f, i) => f.messages.get(of[i]?.mail.id ?? '')?.folder_ids) };
+}
+
 export function surface(path: string, over: Partial<PlatformAdapter> = {}) {
   const assigned: string[] = [];
   const scope: WebScope = {
@@ -294,6 +347,9 @@ export function notifications(permission: string, answer = 'granted') {
 
 export const settle = () => idleTurns(50);
 
+/** The longest wait for something that comes in the end: several times what a machine that shares its processors took. */
+const WAIT_MS = 15_000;
+
 let host: HTMLDivElement | undefined;
 let root: Root | undefined;
 
@@ -309,6 +365,7 @@ export async function unmount(by: Step = step) {
 export function cleanUpApps() {
   beforeEach(() => {
     startSteps();
+    leaves.onTime = false;
     localStorage.clear();
     sessionStorage.clear();
     new ServerAddressStore(localStorage).save(parseServerAddress(SERVER));
@@ -317,6 +374,8 @@ export function cleanUpApps() {
     await endSteps();
     await unmount(cleanUpStep);
   });
+  // what the last app still reads answers before the page of the file is gone: React then asks for `window`
+  afterAll(settle);
 }
 
 /** How the user gets from one screen to another (P22.02). */
@@ -326,7 +385,7 @@ export function ways(el: HTMLElement) {
     if (!x) throw new Error(`no ${selector} in ${el.innerHTML.slice(0, 600)}`);
     x.click();
   });
-  const appears = async (selector: string, ms = 3000) => {
+  const appears = async (selector: string, ms = WAIT_MS) => {
     for (const end = Date.now() + ms; Date.now() < end && !el.querySelector(selector);) await step(() => new Promise((res) => setTimeout(res, 50)));
   };
   /** Settings, at its first page or at the one asked for (P22.07). */
@@ -391,9 +450,9 @@ export async function mount(app: React.ReactElement) {
     if (!b) throw new Error(`no button "${text}" in ${el.innerHTML}`);
     b.click();
   });
-  /** Lets the app run until `done` holds (at most 3 s): the lazily loaded mail chunk takes real time. */
+  /** Lets the app run until `done` holds (at most WAIT_MS): the lazily loaded mail chunk takes real time. */
   const until = async (done: () => boolean) => {
-    for (let i = 0; i < 60 && !done(); i++) await step(() => new Promise((res) => setTimeout(res, 50)));
+    for (const end = performance.now() + WAIT_MS; performance.now() < end && !done();) await step(() => new Promise((res) => setTimeout(res, 50)));
   };
   const type = (selector: string, value: string) => step(async () => {
     const input = el.querySelector(selector) as HTMLInputElement | HTMLTextAreaElement;
@@ -453,7 +512,7 @@ export async function openApp(net: Net, o: SignInOptions = {}) {
   const b = await signedIn(store, seen, net, c, o);
   await b.until(() => b.el.querySelector(SCREEN) !== null);
   /** The accounts of the mail tree, in order. */
-  const tree = () => [...b.el.querySelectorAll('[data-section="mailbox"]')].map((x) => x.getAttribute('data-account'));
+  const tree = () => [...b.el.querySelectorAll('[data-section="accounts"] [data-account]')].map((x) => x.getAttribute('data-account'));
   return { ...b, store, seen, net, c, tree };
 }
 

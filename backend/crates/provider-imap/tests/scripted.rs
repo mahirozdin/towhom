@@ -1271,3 +1271,29 @@ async fn a_list_without_inbox_is_a_temporary_error() {
         assert_eq!(adapter.list_folders(&owner()).await.unwrap().len(), 2);
     }
 }
+
+/// P24.02: the adapter passes the path of a mailbox on, whatever the delimiter of the server is.
+#[tokio::test]
+async fn listed_folders_carry_their_path() {
+    let cert = test_cert(&[HOST]);
+    let (script, _) = envelope_script(vec![1], vec![]);
+    let list =
+        "* LIST () \".\" INBOX\r\n* LIST () \".\" \"&ATABXw-.Fatura\"\r\n* LIST () NIL \"a/b\"\r\n";
+    let srv = start(script.once("LIST", list, "OK done"), &cert).await;
+    let mut config = AdapterConfig::new(server(srv.port, Security::ImplicitTls), None);
+    config.trust = cert.trust();
+    let adapter = ImapAdapter::new(owner(), Arc::new(loopback_guard()), config, TestLogin);
+    let listed = adapter.list_folders(&owner()).await.expect("list folders");
+    let paths: Vec<Option<Vec<&str>>> = listed
+        .iter()
+        .map(|m| Some(m.path.as_ref()?.iter().map(String::as_str).collect()))
+        .collect();
+    assert_eq!(
+        paths,
+        [
+            Some(vec!["INBOX"]),
+            Some(vec!["\u{130}\u{15f}", "Fatura"]),
+            Some(vec!["a/b"])
+        ]
+    );
+}

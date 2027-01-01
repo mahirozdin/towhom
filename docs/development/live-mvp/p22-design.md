@@ -1,6 +1,6 @@
 # P22 — Design, direction B: task specifications
 
-> Last updated: 2026-12-27 — P22.21, P22.08, P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P22.00
+> Last updated: 2026-12-31 — P26.20, P24.07, P22.21, P22.08, P22.07, P22.06, P22.05, P22.04, P22.03, P22.02, P22.01, P22.00
 > Source: owner decision of 2026-12-24 (direction B, "airy and warm"); [live run of 2026-12-24](../../quality/live-gmail-2026-12-24.md) (L14–L16); code reading at `c33a74d` · Owner of: the design specification (tokens, measures, states) and the task specifications P22.01–P22.08
 
 P22 changes appearance, layout and the application shell. The behaviour comes from [P21](p21-wiring.md), whose [shared
@@ -409,7 +409,7 @@ neither place is added here first, in both languages; the implementer does not i
 | `mail.reader.unsubscribeTitle` | Unsubscribe from {sender}? | {sender} listesinden çıkılsın mı? |
 | `mail.empty.title`, `.body` | Your inbox is empty, New mail will show up here. | Gelen kutunuz boş, Yeni ileti geldiğinde burada görünür. |
 | `mail.listError.title`, `.body` | Messages cannot be shown, The copy on this device could not be read. Your mail is safe on the server. | İletiler gösterilemiyor, Bu cihazdaki kopya okunamadı. İletileriniz sunucuda güvende. |
-| `mail.search.scope` | Searches all accounts. Spam and Trash are left out. | Bütün hesaplarda aranır. Spam ve Çöp Kutusu dışarıda kalır. |
+| `mail.search.scope` | Searches all accounts. Spam and Trash are left out. | Tüm hesaplarda aranır. Spam ve Çöp Kutusu dışarıda kalır. |
 | `mail.search.close`, `.removeFilters` | Close search, Remove filters | Aramayı kapat, Filtreleri kaldır |
 | `mail.search.chip.from`, `.date`, `.files`, `.unread`, `.account` | From, Date, Files, Unread, Account | Kimden, Tarih, Ekli, Okunmamış, Hesap |
 | `mail.compose.saveClose`, `.minimize`, `.expand`, `.shrink`, `.open`, `.delete` | Save and close, Minimize, Expand, Make smaller, Open draft, Delete draft | Kaydet ve kapat, Küçült, Büyüt, Daralt, Taslağı aç, Taslağı sil |
@@ -449,7 +449,7 @@ neither place is added here first, in both languages; the implementer does not i
 | `onboarding.gmail.blockedAdmin.messageLabel` | A message you can send to your admin | Yöneticinize gönderebileceğiniz ileti |
 | `settings.signature.save` | Save signature | İmzayı kaydet |
 | `settings.page.accounts`, `.appearance`, `.reading`, `.signature`, `.privacy`, `.devices` | Accounts, Appearance and language, Reading and writing, Signature, Privacy and data, Devices and lock | Hesaplar, Görünüm ve dil, Okuma ve yazma, İmza, Gizlilik ve veri, Cihazlar ve kilit |
-| `settings.manage`, `.manageNamed`, `.allAccounts`, `.addAccount` | Manage, Manage {mailbox}, All accounts, Add account | Yönet, {mailbox} hesabını yönet, Bütün hesaplar, Hesap ekle |
+| `settings.manage`, `.manageNamed`, `.allAccounts`, `.addAccount` | Manage, Manage {mailbox}, All accounts, Add account | Yönet, {mailbox} hesabını yönet, Tüm hesaplar, Hesap ekle |
 | `settings.account.signIn`, `.lastSync`, `.offline` | Sign-in, Last synced {when}, Offline: {window} | Giriş, Son eşitleme: {when}, Çevrimdışı: {window} |
 | `settings.offline.refused`, `settings.notSaved` | The server could not be asked for older mail, so nothing changed. Try again., This could not be saved on this device. Try again. | Sunucudan daha eski postalar istenemedi, bu yüzden bir şey değişmedi. Yeniden deneyin., Bu cihaza kaydedilemedi. Yeniden deneyin. |
 | `settings.group.reading`, `settings.undo.hint`, `settings.shortcuts.change`, `settings.signature.saved` | Reading, The message is not sent until this time is up., Change shortcuts, Signature saved. | Okuma, Bu süre dolana kadar ileti gönderilmez., Kısayolları değiştir, İmza kaydedildi. |
@@ -789,6 +789,8 @@ CSS: the tree and foot of §3, all of §4, the search part of §7.
   | `focus` | "Focus" | only with a decision model: Important, Needs review, Action Required, Awaiting Reply, Possibly missed |
   | `smart`, `library` | as today | as today, but Drafts is no longer in `library` |
   | `mailbox`, one per account | "Accounts" above the first | provider folders |
+
+  Since 2026-12-29 (P24.07) the table of [P24](../folders/p24-shared-boxes.md#sidebar) replaces this one, with the choice of open accounts below.
 
 - **b.** Views keep `data-view`; entries that are not a view have `data-library` = `unsent`, `snoozed`, `drafts`,
   `scheduled`, `followups`, `boxes`.

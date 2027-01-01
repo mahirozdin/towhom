@@ -243,6 +243,7 @@ if want surfaces; then
   fi  # after a red lane it runs at once: its own failure must show too, and the run is red whatever it measures
   start_lane feedback playwright_run feedback playwright.surfaces.config.ts --grep @timing
   finish_lane feedback "an action answered later than 50 ms, or its scenario failed" "action feedback within 50 ms (Chromium, Firefox, WebKit, Electron)"
+  grep -hoE 'action feedback measured at load .*' "$(lane_log feedback)" || true
 fi
 stop_server towhom-smoke-web
 fi

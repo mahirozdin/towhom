@@ -1329,16 +1329,16 @@ async fn stalwart_worker_adapter() {
     // Folder map: one ToWhom folder id per selectable mailbox.
     let listed = adapter.list_folders(&acct).await.expect("list folders");
     let mut map: Vec<(String, FolderId)> = Vec::new();
-    for (i, (id, _, _, _)) in listed.iter().enumerate() {
+    for (i, m) in listed.iter().enumerate() {
         let folder: FolderId = format!("01900000-0000-7000-8000-0000000010{i:02x}")
             .parse()
             .unwrap();
-        map.push((id.as_str().to_owned(), folder));
+        map.push((m.id.as_str().to_owned(), folder));
     }
     let folder_of = |name: &str| map.iter().find(|(n, _)| n == name).unwrap().1;
     let use_of = |u: SpecialUse| {
-        let (id, ..) = listed.iter().find(|(_, _, s, _)| *s == Some(u)).unwrap();
-        folder_of(id.as_str())
+        let m = listed.iter().find(|m| m.special_use == Some(u)).unwrap();
+        folder_of(m.id.as_str())
     };
     adapter.use_folder_map(map.iter().map(|(n, f)| (n.as_str(), *f)));
     let inbox_id = folder_of("INBOX");

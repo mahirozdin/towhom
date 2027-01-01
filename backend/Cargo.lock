@@ -586,7 +586,9 @@ dependencies = [
 name = "domain"
 version = "0.0.0"
 dependencies = [
+ "idna",
  "serde_json",
+ "unicode-normalization",
 ]
 
 [[package]]

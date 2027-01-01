@@ -313,6 +313,24 @@ def test_task_mode_runs_the_client_tests_once():
         assert r.returncode == 1 and 'FAIL client tests (3 paths)' in r.stdout, r.stdout
 
 
+def test_task_mode_runs_contract_examples_on_both_sides():
+    # P25.02: K1 for a contract whose example files both sides run runs both tests, once; another contract runs neither.
+    with tempfile.TemporaryDirectory() as d:
+        bindir = make_repo(d)
+        shutil.copy(os.path.join(HERE, 'affected.py'), os.path.join(d, 'infra', 'scripts', 'affected.py'))
+        env = {'PATH': bindir, 'HOME': d, 'TMPDIR': d, 'STUB_LOG': os.path.join(d, 'calls.log'),
+               'GIT_CEILING_DIRECTORIES': os.path.dirname(d)}
+        cmd = ['bash', os.path.join(d, 'infra', 'scripts', 'verify.sh'), 'task', '--']
+        r = subprocess.run(cmd + ['contracts', 'backend/crates/domain'], capture_output=True, text=True, env=env, cwd=d, timeout=60)
+        assert r.returncode == 0 and 'PASS cargo test -p domain (' in r.stdout, r.stdout + r.stderr
+        assert 'PASS client tests (1 paths) (' in r.stdout, r.stdout
+        calls = open(os.path.join(d, 'calls.log')).read()
+        assert 'vitest related --run --passWithNoTests tests/folder-filter.test.ts' in calls, calls
+        assert calls.count('--no-run') == 1, calls
+        r = subprocess.run(cmd + ['contracts/openapi.yaml'], capture_output=True, text=True, env=env, cwd=d, timeout=60)
+        assert r.returncode == 0 and 'cargo test' not in r.stdout and 'client tests' not in r.stdout, r.stdout + r.stderr
+
+
 def test_task_mode_runs_the_shell_package_tests():
     # P6.08: K1 for a shell path (apps/shell-electron/…) runs that package's own test script, not the client's.
     with tempfile.TemporaryDirectory() as d:
@@ -417,6 +435,7 @@ def main():
     test_task_mode_runs_the_bin_crate_tests()
     test_task_mode_runs_every_named_crate_once()
     test_task_mode_runs_the_client_tests_once()
+    test_task_mode_runs_contract_examples_on_both_sides()
     test_task_mode_runs_the_shell_package_tests()
     test_task_mode_runs_a_load_or_chaos_suite_target()
     test_task_mode_runs_the_security_suite()

@@ -3,8 +3,11 @@
 // budgets of docs/benchmarks/performance-budget.md, and the regression rule (median over baseline × load factor × 2 + 5 ms
 // fails; the load factor is this run's CPU calibration over the baseline's, never below 1; no baseline fails; the budget
 // fails only on a reference-device run). Expected values come from those rules.
-import { describe, expect, it } from 'vitest';
-import { BUDGET_MS, METRICS, OverBudget, judge, loadFactor, needsSecondRun, percentile, secondOpinion, stats, withSecondOpinion } from '../e2e/perf-gate';
+import { describe, expect, it, vi } from 'vitest';
+import { BUDGET_MS, METRICS, OverBudget, judge, loadFactor, needsSecondRun, percentile, secondOpinion, stats, untilQuiet, withSecondOpinion } from '../e2e/perf-gate';
+
+const host = vi.hoisted(() => ({ load: 0 }));
+vi.mock('node:os', async (real) => ({ ...(await real<typeof import('node:os')>()), loadavg: () => [host.load, host.load, host.load] }));
 
 const GATE = { enforceBudget: false, requireBaseline: true };
 
@@ -32,7 +35,8 @@ describe('percentile (nearest rank)', () => {
 
 describe('budgets', () => {
   it('match performance-budget.md', () => {
-    expect(BUDGET_MS).toEqual({ list: 50, openCached: 100, openHtml: 100, searchSimple: 100, searchComplex: 300, frame: 16.7 });
+    expect(BUDGET_MS).toEqual({ list: 50, openCached: 100, openHtml: 100, searchSimple: 100, searchComplex: 300, frame: 16.7,
+      folderMany: 50, folderFew: 50, folderNone: 50, listWhileScan: 100, primary: 50 });
     expect([...METRICS]).toEqual(Object.keys(BUDGET_MS));
   });
 });
@@ -142,6 +146,16 @@ describe('second opinion for timing failures', () => {
       throw new OverBudget(`attempt ${n} over`);
     })).rejects.toThrow('attempt 2 over');
   });
+  // P24.14: five attempts on a busy machine let a slow action pass; the load never adds one
+  it('withSecondOpinion: a busy machine gets no third attempt', async () => {
+    host.load = 400;
+    const attempts: number[] = [];
+    await expect(withSecondOpinion(async (n) => {
+      attempts.push(n);
+      if (n < 3) throw new OverBudget(`attempt ${n} over`);
+    })).rejects.toThrow('attempt 2 over');
+    expect(attempts).toEqual([1, 2]);
+  });
   it('withSecondOpinion: any other failure fails at once, without a second attempt', async () => {
     const attempts: number[] = [];
     await expect(withSecondOpinion(async (n) => {
@@ -156,5 +170,48 @@ describe('second opinion for timing failures', () => {
       attempts.push(n);
     });
     expect(attempts).toEqual([1]);
+  });
+});
+
+// P24.14: a busy machine is waited for before the first timed window, once and with an end; nothing is measured again.
+describe('waiting for a quiet machine', () => {
+  /** A machine whose load is `at(seconds since the start)`; its clock moves only while the wait sleeps. */
+  const machine = (at: (s: number) => number, cpus = 24) => {
+    let ms = 5_000_000;
+    const start = ms;
+    const lines: string[] = [];
+    let reads = 0;
+    return {
+      lines, reads: () => reads,
+      o: { cpus, load: () => (reads++, at((ms - start) / 1000)), now: () => ms, sleep: async (d: number) => { ms += d; }, say: (l: string) => { lines.push(l); } },
+    };
+  };
+  it('a load at the number of processors is quiet: no wait, no line', async () => {
+    const m = machine(() => 24);
+    expect(await untilQuiet(m.o)).toEqual({ quiet: true, load: 24, cpus: 24, waitedMs: 0 });
+    expect(m.lines).toEqual([]);
+    expect(m.reads()).toBe(1);
+  });
+  it('waits until the load is down, with a line per minute, and says the load it measures at', async () => {
+    const m = machine((s) => (s < 130 ? 40 : 23.5));
+    const q = await untilQuiet(m.o);
+    expect(q).toMatchObject({ quiet: true, load: 23.5 });
+    expect(q.waitedMs).toBeGreaterThanOrEqual(130_000);
+    expect(q.waitedMs).toBeLessThan(140_000);
+    expect(m.lines).toHaveLength(3); // at 0, 1 and 2 minutes
+    expect(m.lines[0]).toContain('load 40.0 on 24 processors');
+  });
+  it('just over the number of processors is not quiet', async () => {
+    expect((await untilQuiet(machine((s) => (s < 1 ? 24.01 : 24)).o)).waitedMs).toBeGreaterThan(0);
+  });
+  it('a machine that never gets quiet is measured after ten minutes, and the record says so', async () => {
+    const m = machine(() => 60);
+    expect(await untilQuiet(m.o)).toEqual({ quiet: false, load: 60, cpus: 24, waitedMs: 600_000 });
+    expect(m.lines).toHaveLength(10);
+  });
+  it('a sleep that lasts too long does not start the ten minutes again', async () => {
+    const m = machine(() => 60);
+    const o = { ...m.o, sleep: () => m.o.sleep(420_000) };
+    expect((await untilQuiet(o)).waitedMs).toBe(840_000);
   });
 });

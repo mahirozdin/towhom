@@ -1229,6 +1229,35 @@ impl PgSyncStore {
         Ok(())
     }
 
+    /// Gives the row of `old` the key `new`, under which the same page names the message again (`Self::commit_changes`).
+    /// `false` when there is no such key or row, or when another live row has it.
+    async fn follow(
+        &self,
+        conn: &mut PgConnection,
+        old: &ProviderKey,
+        new: Option<&ProviderKey>,
+    ) -> Result<bool, StoreError> {
+        let Some(new) = new else {
+            return Ok(false);
+        };
+        if new.account() != self.lease.account
+            || self.stored_row(conn, &key_text(new)).await?.is_some()
+        {
+            return Ok(false);
+        }
+        let done = sqlx::query(
+            "UPDATE messages SET provider_key = $3
+              WHERE mailbox_account_id = $1::uuid AND provider_key = $2 AND deleted_at IS NULL",
+        )
+        .bind(self.lease.account.to_string())
+        .bind(key_text(old))
+        .bind(key_text(new))
+        .execute(&mut *conn)
+        .await
+        .map_err(unavailable)?;
+        Ok(done.rows_affected() == 1)
+    }
+
     async fn remove(
         &self,
         conn: &mut PgConnection,
@@ -1260,15 +1289,21 @@ impl PgSyncStore {
     ) -> Result<(FolderMap, FolderChanges), StoreError> {
         let mut tx = self.fenced(account).await?;
         let rows = sqlx::query(
-            "SELECT id::text, provider_id, name, role, uidvalidity FROM folders
+            "SELECT id::text, provider_id, name, role, uidvalidity, path FROM folders
               WHERE mailbox_account_id = $1::uuid AND deleted_at IS NULL FOR UPDATE",
         )
         .bind(self.lease.account.to_string())
         .fetch_all(&mut *tx)
         .await
         .map_err(unavailable)?;
-        let mut stored: HashMap<String, (Uuid, String, Option<String>, Option<i64>)> =
-            HashMap::new();
+        type Stored = (
+            Uuid,
+            String,
+            Option<String>,
+            Option<i64>,
+            Option<Vec<String>>,
+        );
+        let mut stored: HashMap<String, Stored> = HashMap::new();
         for r in rows {
             stored.insert(
                 r.get(1),
@@ -1277,6 +1312,7 @@ impl PgSyncStore {
                     r.get(2),
                     r.get(3),
                     r.get(4),
+                    r.get(5),
                 ),
             );
         }
@@ -1288,23 +1324,29 @@ impl PgSyncStore {
                 continue; // listed twice: the first entry wins
             }
             let name = f.stored_name();
+            let path = f.stored_path();
             let role = f.role.map(FolderRole::code);
             let uidvalidity = f.uidvalidity.map(|v| i64::from(v.get()));
             match stored.remove(&provider_id) {
-                Some((id, old_name, old_role, old_uv)) => {
+                Some((id, old_name, old_role, old_uv, old_path)) => {
                     map.insert(provider_id, FolderId::from_uuid(id));
-                    if old_name == name && old_role.as_deref() == role && old_uv == uidvalidity {
+                    if old_name == name
+                        && old_role.as_deref() == role
+                        && old_uv == uidvalidity
+                        && old_path.as_deref() == path
+                    {
                         changes.unchanged += 1;
                         continue;
                     }
                     let r = sqlx::query(
-                        "UPDATE folders SET name = $2, role = $3, uidvalidity = $4 WHERE id = $1::uuid
+                        "UPDATE folders SET name = $2, role = $3, uidvalidity = $4, path = $5 WHERE id = $1::uuid
                          RETURNING revision, uuidv7()::text",
                     )
                     .bind(id.to_string())
                     .bind(&name)
                     .bind(role)
                     .bind(uidvalidity)
+                    .bind(path)
                     .fetch_one(&mut *tx)
                     .await
                     .map_err(unavailable)?;
@@ -1320,8 +1362,8 @@ impl PgSyncStore {
                 None => {
                     let r = sqlx::query(
                         "INSERT INTO folders (id, organization_id, mailbox_account_id, provider_id, name, role,
-                                              uidvalidity)
-                         VALUES (uuidv7(), $1::uuid, $2::uuid, $3, $4, $5, $6)
+                                              uidvalidity, path)
+                         VALUES (uuidv7(), $1::uuid, $2::uuid, $3, $4, $5, $6, $7)
                          RETURNING id::text, revision, uuidv7()::text",
                     )
                     .bind(self.lease.organization.to_string())
@@ -1330,6 +1372,7 @@ impl PgSyncStore {
                     .bind(&name)
                     .bind(role)
                     .bind(uidvalidity)
+                    .bind(path)
                     .fetch_one(&mut *tx)
                     .await
                     .map_err(unavailable)?;
@@ -1422,6 +1465,22 @@ impl PgSyncStore {
     }
 }
 
+/// The key a Gmail message gets later in the page that takes `old` away: another copy became the canonical one, because
+/// another program moved the message into or out of Trash or Spam. Gmail names the message itself (`X-GM-MSGID`), so it
+/// stays one row, and what hangs on the row stays too (ADR-0031, P25.04).
+fn successor<'c>(old: &ProviderKey, later: &'c [RemoteChange]) -> Option<&'c ProviderKey> {
+    let gmail = |key: &ProviderKey| match key {
+        ProviderKey::Imap(k) => k.gm_msgid,
+        ProviderKey::Jmap(_) => None,
+    };
+    let id = gmail(old)?;
+    later
+        .iter()
+        .find(|c| gmail(c.key()) == Some(id))
+        .filter(|c| matches!(c, RemoteChange::Upsert(_)) && c.key() != old)
+        .map(RemoteChange::key)
+}
+
 impl SyncStore for PgSyncStore {
     async fn checkpoint(&self, account: &AccountRef) -> Result<Option<Checkpoint>, StoreError> {
         if !self.covers(account) {
@@ -1499,12 +1558,17 @@ impl SyncStore for PgSyncStore {
             live: true,
         };
         let mut applied = Applied::default();
-        for change in changes {
+        for (i, change) in changes.iter().enumerate() {
             match change {
                 RemoteChange::Upsert(m) => {
                     self.upsert(&mut tx, &page, m, &mut applied).await?;
                 }
-                RemoteChange::Vanished(key) => self.remove(&mut tx, key, &mut applied).await?,
+                RemoteChange::Vanished(key) => {
+                    let new = successor(key, &changes[i + 1..]);
+                    if !self.follow(&mut tx, key, new).await? {
+                        self.remove(&mut tx, key, &mut applied).await?;
+                    }
+                }
             }
         }
         self.write_checkpoint(&mut tx, next).await?;

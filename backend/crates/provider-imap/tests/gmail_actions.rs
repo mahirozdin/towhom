@@ -133,7 +133,7 @@ async fn adapter(
     adapter.use_folder_map(
         listed
             .iter()
-            .map(|(id, ..)| (id.as_str(), folder_id(id.as_str()))),
+            .map(|m| (m.id.as_str(), folder_id(m.id.as_str()))),
     );
     (srv, adapter)
 }

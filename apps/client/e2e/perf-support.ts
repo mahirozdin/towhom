@@ -5,13 +5,24 @@
 // (perf-electron.spec.ts), all four in verify:smoke (playwright.perf.config.ts). Each metric is the p95 of its samples
 // (nearest rank) after two warm-up runs:
 //   list        click a mailbox view or folder → the frame in which its newest rows are in the DOM          ≤ 50 ms
+//   primary     as list, for Primary with 70 % of the mail in eight pinned folders (P26.01)                ≤ 50 ms
 //   starred     as list, for the view Starred with 100 starred messages among 100,000 (P22.03): recorded, without a verdict
+//   archive, gmailArchive   the store's answer with the first page of the shared Archive, 100 archived among 100,000, with an archive folder and
+//               with Gmail's labels; and `boxCounts` of the same stores (P24.01): recorded, without a verdict
+//   groupFew, groupMost   the store's answer with the first page of one folder row over three mailboxes, 100 or 90,000 of 100,000 messages in it (P24.03):
+//               recorded, without a verdict
+//   folderMany, folderFew, folderNone   the store's answer with the first page of one of the user's own folders with half the mail, 50
+//               messages or none in it (P25.06)                                                             ≤ 50 ms
+//   listWhileScan   the store's answer to a list while a filter is run over all mail (P25.06)                ≤ 100 ms
+//               beside them, without a verdict: how long one filter and two together take, and all numbers of the sidebar
 //   openCached  click a row whose body is cached → its body frame loaded, next frame                         ≤ 100 ms
 //   openHtml    click a row the device has no body for → realistic HTML (golden-corpus newsletter) fetched
 //               from an instant source, cached, sanitized, laid out in the sandboxed frame, next frame       ≤ 100 ms
 //   searchSimple   one word over the 100k-message index, top 50 → results and coverage in the frame          ≤ 100 ms
 //   searchComplex  word + from + unread + date range + mailbox + folder → results in the frame              ≤ 300 ms
 //   frame       one scroll step of the list: new rows rendered and laid out (main-thread work of a frame)    ≤ 16.7 ms
+//   dragFrame   one frame while a row is dragged over the sidebar, the strip and the list (P26.08): from the move of the pointer to the end of its frame's
+//               work, layout included; [TARGET] 16.7 ms, recorded, without a verdict
 // The verdict (perf-gate.ts): a median over the baseline of e2e/perf-baseline.json × load factor × 2 + 5 ms fails (load
 // factor: an in-page CPU calibration timed between the scenarios, over the baseline run's, at least 1), a missing baseline
 // fails; the p95 is recorded against the budget and fails only with PERF_ENFORCE_BUDGET=1 (reference device, P17.14).
@@ -34,7 +45,9 @@ export const ROWS = Number(process.env['PERF_ROWS'] ?? GATE_ROWS);
 const here = dirname(fileURLToPath(import.meta.url));
 export const BASELINE_FILE = join(here, 'perf-baseline.json');
 
-type Samples = Record<Metric, number[]>;
+type FolderMetric = 'folderMany' | 'folderFew' | 'folderNone' | 'listWhileScan';
+/** What `pageBench` measures. */
+type Samples = Record<Exclude<Metric, FolderMetric>, number[]>;
 
 export function readBaselines(): Baselines {
   return existsSync(BASELINE_FILE) ? (JSON.parse(readFileSync(BASELINE_FILE, 'utf8')) as Baselines) : {};
@@ -80,7 +93,7 @@ export async function openHarness(page: Page, url: string): Promise<{ errors: st
   await page.goto(url);
   await expect(page.locator('#app-root')).toHaveAttribute('data-seeded', 'true', { timeout: 900_000 });
   await expect(page.locator('.inbox-row').first()).toBeVisible();
-  await expect(page.locator('[data-folder-id="ar"]')).toBeVisible({ timeout: 60_000 });
+  await expect(page.locator('[data-section="accounts"] [data-account]').first()).toBeVisible({ timeout: 60_000 });
   const seedMs = await page.evaluate(() => (globalThis as unknown as { __towhomE2E: { timings: { seedMs: number } } }).__towhomE2E.timings.seedMs);
   return { errors, seedMs };
 }
@@ -92,7 +105,7 @@ export const BENCH: BenchConfig = { listRuns: 20, openRuns: 24, searchRuns: 20, 
  * Runs every scenario inside the page (no protocol round trip in a measurement) and returns the raw samples.
  * Self-contained: Playwright serializes it into the page.
  */
-export function pageBench(cfg: BenchConfig): Promise<Samples & { starred: number[]; searchHits: number[]; calibration: number[] }> {
+export function pageBench(cfg: BenchConfig & { primaryNewest: string }): Promise<Samples & { starred: number[]; searchHits: number[]; calibration: number[] }> {
   const WARMUP = 2;
   const $ = <T extends Element = HTMLElement>(sel: string) => {
     const el = document.querySelector<T>(sel);
@@ -153,12 +166,13 @@ export function pageBench(cfg: BenchConfig): Promise<Samples & { starred: number
 
   return (async () => {
     const out = { list: [] as number[], openCached: [] as number[], openHtml: [] as number[], searchSimple: [] as number[],
-      searchComplex: [] as number[], frame: [] as number[], starred: [] as number[], searchHits: [] as number[], calibration: [] as number[] };
+      searchComplex: [] as number[], frame: [] as number[], primary: [] as number[], starred: [] as number[], searchHits: [] as number[], calibration: [] as number[] };
     calibrate(out.calibration);
 
-    // list: archive folder (newest p9) ↔ All Inbox / Important / provider inbox (newest p0), so every switch changes rows
-    const targets: [string, string][] = [['[data-folder-id="ar"]', 'p9'], ['[data-view="all"]', 'p0'], ['[data-folder-id="ar"]', 'p9'],
-      ['[data-view="important"]', 'p0'], ['[data-folder-id="ar"]', 'p9'], ['[data-folder-id="in"]', 'p0']];
+    // list: Archive (newest p9) ↔ All Inbox / Important (newest p0), so every switch changes rows. Inbox and Archive of one
+    // mailbox have no row since P24.07
+    const targets: [string, string][] = [['[data-view="archive"]', 'p9'], ['[data-view="all"]', 'p0'], ['[data-view="archive"]', 'p9'],
+      ['[data-view="important"]', 'p0'], ['[data-view="archive"]', 'p9'], ['[data-view="all"]', 'p0']];
     for (let i = 0; i < cfg.listRuns + WARMUP; i++) {
       const [sel, newest] = targets[i % targets.length] as [string, string];
       const btn = $<HTMLButtonElement>(sel);
@@ -175,6 +189,20 @@ export function pageBench(cfg: BenchConfig): Promise<Samples & { starred: number
       keep(out.starred, i, await timeUntil(() => $<HTMLButtonElement>('[data-view="starred"]').click(), () => firstRow() === 'p500' && listReady(), 'list starred'));
       await settle();
     }
+
+    // Primary can begin with the newest row of All Inbox: Archive stands between the two, so that each switch is seen
+    const throughArchive = async () => {
+      $<HTMLButtonElement>('[data-view="archive"]').click();
+      for (let n = 0; n < 600 && !(firstRow() === 'p9' && listReady()); n++) await nextFrame();
+      await settle();
+    };
+    for (let i = 0; i < cfg.listRuns + WARMUP; i++) {
+      await throughArchive();
+      const btn = $<HTMLButtonElement>('[data-view="primary"]');
+      keep(out.primary, i, await timeUntil(() => btn.click(), () => btn.getAttribute('aria-current') === 'page' && firstRow() === cfg.primaryNewest && listReady(), 'list primary'));
+      await settle();
+    }
+    await throughArchive();
 
     calibrate(out.calibration);
     // open: All Inbox; even messages < 400 have a cached body, odd ones are fetched as HTML (archived ones are not listed). The row is scrolled to the top
@@ -303,6 +331,89 @@ export function pageBench(cfg: BenchConfig): Promise<Samples & { starred: number
   })();
 }
 
+type SharedBoxes = Record<'archive' | 'gmailArchive', { list: ReturnType<typeof stats>; boxCounts: ReturnType<typeof stats> }>;
+
+/** The shared Archive (P24.01), in two stores of their own beside the measured page (`sharedBox`, harness/perf.tsx). */
+export async function measureSharedBoxes(page: Page, runs: number): Promise<SharedBoxes> {
+  const one = async (kind: keyof SharedBoxes) => {
+    const raw = await page.evaluate(([k, n]) => (globalThis as unknown as {
+      __towhomE2E: { sharedBox(kind: string, runs: number): Promise<{ list: number[]; counts: number[]; first: string | null }> };
+    }).__towhomE2E.sharedBox(k, n), [kind, runs] as const);
+    expect(raw.first, `${kind}: the newest archived message`).toBe('p500');
+    return { list: stats(raw.list), boxCounts: stats(raw.counts) };
+  };
+  return { archive: await one('archive'), gmailArchive: await one('gmailArchive') };
+}
+
+/** One folder row over three mailboxes (P24.03), in two stores of their own (`groupList`, harness/perf.tsx). */
+export async function measureGroups(page: Page, runs: number): Promise<Record<'few' | 'most', ReturnType<typeof stats>>> {
+  const one = async (kind: 'few' | 'most') => {
+    const raw = await page.evaluate(([k, n]) => (globalThis as unknown as {
+      __towhomE2E: { groupList(kind: string, runs: number): Promise<{ list: number[]; first: string | null; rows: number }> };
+    }).__towhomE2E.groupList(k, n), [kind, runs] as const);
+    expect(raw.first, `${kind}: the newest message of the row`).toBe(kind === 'few' ? 'p500' : 'p0');
+    if (ROWS === GATE_ROWS) expect(raw.rows, `${kind}: a full page`).toBe(50);
+    return stats(raw.list);
+  };
+  return { few: await one('few'), most: await one('most') };
+}
+
+interface OwnFolders extends Record<FolderMetric, number[]> {
+  counts: number[]; ownCounts: number[]; scanAloneMs: number; scanTwoMs: number; rows: Record<string, number>; progress: { complete: boolean; done: number }[];
+}
+
+/** The user's own folders (P25.06), in the store of the gate after everything else in it was measured (`userFolders`, harness/perf.tsx). */
+export async function measureOwnFolders(page: Page, runs: number): Promise<OwnFolders> {
+  const raw = await page.evaluate((n) => (globalThis as unknown as { __towhomE2E: { userFolders(runs: number): Promise<OwnFolders> } }).__towhomE2E.userFolders(n), runs);
+  expect(raw.rows, 'rows of the first pages').toEqual({ folderMany: 50, folderFew: 50, folderNone: 0 });
+  expect(raw.progress.every((p) => p.complete && p.done === ROWS), 'every filter saw all mail').toBe(true);
+  return raw;
+}
+
+/** The frames of a drag over all the mail (P26.08): after the other measurements of the page, because the mail actions go on for it. */
+export async function measureDrag(page: Page, steps: number): Promise<ReturnType<typeof stats>> {
+  await page.evaluate(() => (globalThis as unknown as { __towhomE2E: { forDragging(): Promise<void> } }).__towhomE2E.forDragging());
+  await page.locator('.tree-item[data-view="all"]').click();
+  await expect(page.locator('.folder-strip')).toBeVisible();
+  await expect(page.locator('.inbox-row').nth(2)).toBeVisible();
+  const samples = await page.evaluate(async (n) => {
+    const middle = (el: Element | null) => {
+      if (!el) throw new Error('nothing to drag over');
+      const r = el.getBoundingClientRect();
+      return { clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 };
+    };
+    const send = (type: string, on: Element, at: { clientX: number; clientY: number }, buttons = 1) =>
+      on.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, pointerId: 1, pointerType: 'mouse', button: 0, buttons, ...at }));
+    const row = document.querySelectorAll('.inbox-row')[2] as HTMLElement;
+    const list = document.querySelector('.mail-list') as HTMLElement;
+    const from = middle(row);
+    send('pointerdown', row, from);
+    send('pointermove', list, { ...from, clientX: from.clientX + 20 });
+    await new Promise((r) => { setTimeout(r, 300); });
+    if (!document.querySelector('.drag-card')) throw new Error('nothing is dragged');
+    const targets = [...document.querySelectorAll('.folder-strip li:not([hidden]), .mailbox-tree .tree-item, .inbox-row')].map(middle).filter((p) => p.clientY < innerHeight);
+    const out: number[] = [];
+    for (let i = 0; i < n; i++) {
+      const at = targets[(i * 7) % targets.length] ?? from;
+      await new Promise(requestAnimationFrame);
+      let start = 0;
+      requestAnimationFrame(() => { start = performance.now(); }); // before the one the app asks for now
+      const t0 = performance.now();
+      send('pointermove', list, at);
+      const sent = performance.now() - t0;
+      out.push(await new Promise<number>((resolve) => {
+        requestAnimationFrame(() => { // after it, and after what it drew
+          void document.body.offsetHeight;
+          resolve(sent + performance.now() - start);
+        });
+      }));
+    }
+    send('pointercancel', list, from, 0);
+    return out;
+  }, steps);
+  return stats(samples);
+}
+
 /** Measures, records (attachment + JSON in the output dir + console line) and gates one surface. */
 export async function runBench(page: Page, surface: string, runtime: string, url: string, info: TestInfo): Promise<void> {
   const { errors, seedMs } = await openHarness(page, url);
@@ -314,12 +425,18 @@ export async function runBench(page: Page, surface: string, runtime: string, url
   const opts = { enforceBudget: process.env['PERF_ENFORCE_BUDGET'] === '1', requireBaseline: gate && !recordBaseline };
   const base = gate && !recordBaseline ? baselines[surface] : undefined;
   const measure = async () => {
-    const raw = await page.evaluate(pageBench, BENCH);
+    const { newest, pinned } = await page.evaluate(() => (globalThis as unknown as { __towhomE2E: { primaryFacts(): Promise<{ newest: string | null; pinned: number }> } }).__towhomE2E.primaryFacts());
+    expect(newest, 'the newest message of Primary').not.toBeNull();
+    if (ROWS === GATE_ROWS) expect(Math.round((pinned / ROWS) * 100), 'percent of the mail in pinned folders').toBe(70);
+    const bench = await page.evaluate(pageBench, { ...BENCH, primaryNewest: newest ?? '' });
+    const dragFrame = await measureDrag(page, BENCH.frameSteps);
+    const own = await measureOwnFolders(page, BENCH.listRuns);
+    const raw = { ...bench, ...own };
     const metrics = Object.fromEntries(METRICS.map((m) => [m, stats(raw[m])])) as Record<Metric, ReturnType<typeof stats>>;
     const calibration = stats(raw.calibration);
     const factor = loadFactor(calibration.median, base?.calibrationMs);
     const verdicts = METRICS.map((m) => judge(m, metrics[m], base?.metrics[m], { ...opts, loadFactor: factor }));
-    return { raw, metrics, calibration, factor, verdicts };
+    return { raw, metrics, calibration, factor, verdicts, dragFrame };
   };
   const first = await measure();
   const { raw, metrics, calibration, factor } = first;
@@ -331,18 +448,22 @@ export async function runBench(page: Page, surface: string, runtime: string, url
     await openHarness(page, url); // the first call's page-error listener still collects into `errors`
     second = await measure();
   }
+  const boxes = await measureSharedBoxes(page, BENCH.listRuns);
+  const groups = await measureGroups(page, BENCH.listRuns);
   const verdicts = secondOpinion(first.verdicts, second?.verdicts ?? null);
   const record = {
     surface, date: new Date().toISOString(), rows: ROWS, seedMs: Math.round(seedMs), env: environment(runtime),
     searchRowsShown: { min: Math.min(...raw.searchHits), max: Math.max(...raw.searchHits) },
-    starred: stats(raw.starred), calibration, baselineCalibrationMs: base?.calibrationMs ?? null, loadFactor: factor, metrics, verdicts,
+    dragFrame: first.dragFrame, starred: stats(raw.starred), archive: boxes.archive.list, gmailArchive: boxes.gmailArchive.list,
+    boxCounts: { archive: boxes.archive.boxCounts, gmailArchive: boxes.gmailArchive.boxCounts }, groupFew: groups.few, groupMost: groups.most,
+    ownFolders: { scanAloneMs: Math.round(raw.scanAloneMs), scanTwoMs: Math.round(raw.scanTwoMs), counts: stats(raw.counts), ownCounts: stats(raw.ownCounts) }, calibration, baselineCalibrationMs: base?.calibrationMs ?? null, loadFactor: factor, metrics, verdicts,
     secondRun: second ? { calibration: second.calibration, loadFactor: second.factor, metrics: second.metrics, verdicts: second.verdicts } : null,
   };
   const json = JSON.stringify(record, null, 2);
   writeFileSync(info.outputPath(`perf-${surface}.json`), json);
   await info.attach(`perf-${surface}.json`, { body: json, contentType: 'application/json' });
   const rerun = second ? `; second run for the metrics over the limit: calibration ${second.calibration.median} ms, load factor ${second.factor}` : '';
-  console.log(`perf ${surface} (${ROWS} rows, ${record.env.background}, calibration ${calibration.median} ms, load factor ${factor}${rerun}): starred ${record.starred.median} / ${record.starred.p95} ms; ${verdicts.map((v) =>
+  console.log(`perf ${surface} (${ROWS} rows, ${record.env.background}, calibration ${calibration.median} ms, load factor ${factor}${rerun}): dragFrame ${record.dragFrame.median} / ${record.dragFrame.p95} ms, starred ${record.starred.median} / ${record.starred.p95} ms, archive ${record.archive.median} / ${record.archive.p95} ms, gmailArchive ${record.gmailArchive.median} / ${record.gmailArchive.p95} ms, boxCounts ${record.boxCounts.archive.median} and ${record.boxCounts.gmailArchive.median} ms, groupFew ${record.groupFew.median} / ${record.groupFew.p95} ms, groupMost ${record.groupMost.median} / ${record.groupMost.p95} ms, one filter over all mail ${record.ownFolders.scanAloneMs} ms, two together ${record.ownFolders.scanTwoMs} ms, all numbers ${record.ownFolders.counts.median} / ${record.ownFolders.counts.p95} ms (folders ${record.ownFolders.ownCounts.median}); ${verdicts.map((v) =>
     `${v.metric} median ${v.median} / p95 ${v.p95} ms (budget ${v.budget}${v.overBudget ? ' OVER' : ''}, limit ${v.regressionLimit ?? '-'})`).join(' · ')}`);
   if (recordBaseline) {
     const next = readBaselines();
