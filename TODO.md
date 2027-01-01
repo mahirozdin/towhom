@@ -780,6 +780,10 @@ Full specification per task: [p26-primary-strip-drag.md](docs/development/folder
 - [x] **P26.24 — Move shows for the open message while another account is ticked.** The aliases of its account are not read then. Kaynak: P26 faz review.
 - [x] **P26.25 — The number of Primary never runs ahead of its new row.** A count that sees a message first rises before the list shows it. Kaynak: P26 faz review.
 - [x] **P26.26 — A waiting message does not hold the number of Primary still.** Another row appears, the number keeps the old total. Kaynak: P26 faz review.
+- [ ] **P26.27 — A new message does not shake the strip.** Until its headers are there every pinned number reads "at least", so names shift and folders can leave for "more". Kaynak: P26 walk 2.
+- [ ] **P26.28 — The name of the other folder is readable at 1024 px.** "Also in …" cuts it to a few letters although there is room in the row. Kaynak: P26 walk 2.
+- [ ] **P26.29 — The panel counts a message of two chosen senders once.** It says 1,001 where 1,000 are moved; the move itself is right. Kaynak: P26 walk 2.
+- [ ] **P26.30 — No 404 for the folders before a mailbox is connected.** `GET /v1/user-folders` right after the first sign-in, seen once, cause open. Kaynak: P26 walk 2.
 
 ### Kabul kriterleri
 - Primary and its count agree in every scenario; removing a pin brings filtered mail back.
