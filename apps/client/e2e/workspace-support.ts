@@ -26,7 +26,10 @@ const actions = (page: Page) => page.evaluate(async () => {
   return h.actions();
 });
 
-/** Opens the harness at `url` and waits for the seeded list; returns the page errors seen from then on. */
+/** The `folders` of the harness with a pinned folder: they have the strip (seedFolders in e2e/harness/workspace.tsx). */
+const PINNED: ReadonlySet<string> = new Set(['pinned', 'ninth', 'ask']);
+
+/** Opens the harness at `url` and waits for the seeded list, and for the folders when it has them; returns the page errors seen from then on. */
 export async function open(page: Page, url: string): Promise<string[]> {
   const errors: string[] = [];
   page.on('pageerror', (e) => errors.push(e.message));
@@ -34,6 +37,13 @@ export async function open(page: Page, url: string): Promise<string[]> {
   await expect(page.locator('#app-root')).toHaveAttribute('data-seeded', 'true', { timeout: 20_000 });
   // the first rows take under half a second; a machine out of memory once stood still for more than 15 s here (P25 review r2)
   await expect(page.locator('.inbox-row').first()).toBeVisible({ timeout: 45_000 });
+  // The app reads the folders beside the list and may have them later (P24.13): before that V moves nothing, and the places of the
+  // sidebar and the strip are not the ones a drag meets. Accounts, folders and numbers are drawn together.
+  const folders = new URL(page.url()).searchParams.get('folders');
+  if (folders !== null && await page.locator('.workspace').getAttribute('data-layout') === 'three') {
+    await expect(page.locator('.folder-row').first()).toBeVisible({ timeout: 45_000 });
+  }
+  if (folders !== null && PINNED.has(folders)) await expect(page.locator('.strip-items > li').nth(1)).toBeAttached({ timeout: 45_000 });
   return errors;
 }
 
