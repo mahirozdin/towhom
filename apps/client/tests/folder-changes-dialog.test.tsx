@@ -155,6 +155,20 @@ describe('the list of changes, read again', () => {
     expect([d.q('.notice'), d.rows()]).toEqual([null, ids(180, 71)]);
   });
 
+  // P26 close review
+  it('an older page fails: "Try again" asks for that page, until it comes', async () => {
+    const d = await open(120);
+    await d.press('changes-older');
+    d.s.broken = true;
+    d.s.asked.length = 0;
+    await d.press('changes-older');
+    await d.press('changes-again');
+    expect([d.q('.notice') !== null, d.rows()]).toEqual([true, ids(120, 21)]);
+    d.s.broken = false;
+    await d.press('changes-again');
+    expect([d.q('.notice'), d.rows(), d.s.asked]).toEqual([null, ids(120, 1), ['21', '21', '21']]);
+  });
+
   // P25.14
   describe('an older page that came after one that failed', () => {
     /** "Older" twice before the first answer: one request fails, the other brings the page. */

@@ -97,12 +97,14 @@ export function FolderChanges({ folder, history, days, said, onUndo, onClose }: 
   };
   const when = new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' });
   const trouble = unsent ? 'offline' : problem ?? olderProblem;
+  /** Asks for the page that did not come: the newest ones, or the one after the last row. */
+  const again = () => void (problem === null && next !== undefined ? older(next) : load());
   return (
     <Dialog wide title={t('folders.changes.title', { folder: folder.name })} className="folder-changes" described={false} onClose={onClose}
       actions={<button type="button" className="btn btn-secondary" data-autofocus="" data-action="changes-close" onClick={onClose}>{t('folders.close')}</button>}>
       <p className={said ? 'change-said' : 'visually-hidden'} role={said?.failed ? 'alert' : 'status'} data-failed={said?.failed ?? false}>{said?.text}</p>
       {trouble ? (
-        <Notice tone={trouble === 'offline' ? 'neutral' : 'danger'} {...(unsent ? {} : { action: <button type="button" className="btn btn-link" data-action="changes-again" onClick={() => void load()}>{t('folders.wrong.again')}</button> })}>
+        <Notice tone={trouble === 'offline' ? 'neutral' : 'danger'} {...(unsent ? {} : { action: <button type="button" className="btn btn-link" data-action="changes-again" onClick={again}>{t('folders.wrong.again')}</button> })}>
           {t(`folders.changes.${trouble}`)}
         </Notice>
       ) : !read ? <p className="muted">{t('folders.changes.loading')}</p> : items.length === 0 ? <p data-changes="none">{t('folders.changes.none', { days: days ?? 90 })}</p> : null}
