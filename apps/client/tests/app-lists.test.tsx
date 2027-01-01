@@ -60,6 +60,8 @@ async function start(o: { reminders?: Record<string, unknown>[]; sends?: Record<
   await shown('.inbox-row[data-message-id="n-a"]');
   return Object.assign(app, { server, has, shown, text });
 }
+// not "Next week": on a Sunday that is tomorrow, and the menu has it once
+const SNOOZE = '[data-reminder-picker="snooze"] [data-preset="tomorrow"]';
 const ROW = (id: string) => `.inbox-row[data-message-id="${id}"]`;
 
 describe('the lists of the tree (P22.03c)', () => {
@@ -68,7 +70,7 @@ describe('the lists of the tree (P22.03c)', () => {
     await app.press(ROW('m-a'));
     await app.shown('.workspace-reader [data-action="snooze"]');
     await app.press('.workspace-reader [data-action="snooze"]');
-    await app.press('[data-reminder-picker="snooze"] [data-preset="nextWeek"]');
+    await app.press(SNOOZE);
     await app.shown(ROW('m-a'), false);
     await app.press('[data-library="snoozed"]');
     await app.shown('.reminder-item');
@@ -121,7 +123,7 @@ describe('the lists of the tree (P22.03c)', () => {
     await app.press(ROW('m-a'));
     await app.shown('.workspace-reader [data-action="snooze"]');
     await app.press('.workspace-reader [data-action="snooze"]');
-    await app.press('[data-reminder-picker="snooze"] [data-preset="nextWeek"]');
+    await app.press(SNOOZE);
     await app.shown('.mail-notice[data-phase="failed"] [role="alert"]');
     expect(app.text('.mail-notice [role="alert"]')).toBe('Not snoozed. The server did not accept it. Try again.');
     expect(app.has(ROW('m-a'))).toBe(true);
