@@ -160,7 +160,7 @@ Rules around the table:
 - **12c in another mail program, on an account that is not Gmail:** the message comes back as a new one, so its placement is lost and the filters decide
   ([why](../adr/0037-user-folders-and-filters.md#consequences)).
 - **A moved message that was deleted meanwhile** is left out without a notice; the rest of the operation counts.
-- **`Z` and the panel** undo the last operation. Older ones are in "Changes" on the folder's page, as long as the history is kept.
+- **`Z` and the panel** undo the last operation. Older ones are in "Changes" on the folder's page, as long as the history is kept. When a page of it does not come, "Try again" asks for that page.
 
 ## Primary and the strip
 
